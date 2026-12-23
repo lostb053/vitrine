@@ -118,7 +118,7 @@ const TONGUES: &[&[&str]] = &[&["eng", "en"], &["jpn", "ja"], &["hin", "hi"], &[
 fn same_tongue(a: &str, b: &str) -> bool { a == b || TONGUES.iter().any(|t| t.contains(&a) && t.contains(&b)) }
 /// The lower, the better: the languages somebody wants in order, and tracks with only signs or songs last.
 fn rank(lang: &str, title: &str, want: &[String]) -> usize {
-    let t = title.to_lowercase(); let some = ["forced", "sign", "song", "commentary"].iter().any(|w| t.contains(w)); want.iter().position(|w| same_tongue(w, &lang.to_lowercase())).unwrap_or(want.len()) + if some { 100 } else { 0 }
+    let t = title.to_lowercase(); let some = ["forced", "sign", "song", "commentary"].iter().any(|w| t.contains(w)); let last = want.len(); want.iter().position(|w| same_tongue(w, &lang.to_lowercase())).unwrap_or(last) + if some { 100 } else { 0 }
 }
 /// Subtitle files that belong to a video, with their format and whatever stands between the name and the ending.
 fn beside(video: &Path) -> Vec<(PathBuf, String, String)> {
@@ -139,10 +139,11 @@ fn choose(info: &Value, files: Vec<(PathBuf, String, String)>, want: &[String]) 
 /// Runs ffprobe over one track and collects its lines. `stop` ends it early.
 fn read(exe: &Path, file: &Path, track: usize, kind: &str, stop: &dyn Fn() -> bool) -> Result<Vec<(f64, String)>> {
     const IDLE: u32 = 0x40; // the lowest priority
-    if stop() { bail!("Stopped"); }
+    let no = LET_GO.load(SeqCst); if stop() { bail!("Stopped"); }
     let mut child = Command::new(exe).args(["-v", "error", "-select_streams", &format!("s:{track}"), "-show_entries", "packet=pts_time,data", "-show_data", "-of", "default=nw=1"]).arg(file).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(NO_WINDOW | IDLE).spawn().context("ffprobe did not start")?;
     crate::win::adopt(&child); let mut out = Lines { kind, ..Lines::default() }; let pipe = child.stdout.take().context("ffprobe gave nothing")?;
-    let no = LET_GO.load(SeqCst); *READER.lock() = Some(child);
+    // Whoever asked for the file while this started found nothing to stop.
+    { let mut r = READER.lock(); if LET_GO.load(SeqCst) != no { let _ = child.kill(); } *r = Some(child); }
     for l in BufReader::new(pipe).split(b'\n') { let Ok(l) = l else { break }; out.take(&String::from_utf8_lossy(&l)); }
     out.end(); let ended = READER.lock().take().map(|mut c| c.wait()); if stop() || LET_GO.load(SeqCst) != no { bail!("Stopped"); }
     if !ended.context("ffprobe is gone")??.success() && out.said.is_empty() { bail!("ffprobe could not read it"); }

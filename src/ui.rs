@@ -29,7 +29,7 @@ enum Pending { None, Delete(Vec<Doomed>, String), Rename(i64), Place(i64), Tab(i
 struct Ui {
     app: App, cx: Cx, tabs: Vec<Tab>, tab: i64, query: String, entries: Vec<Entry>, order: Vec<i64>, rows: Vec<Rc<VecModel<Card>>>, at: HashMap<i64, (usize, usize)>, cols: usize, sig: u64,
     images: HashMap<i64, (String, Image)>, lru: VecDeque<i64>, asked: HashSet<i64>, decode: crossbeam_channel::Sender<(i64, String)>, wants: Vec<i64>, selected: i64, glow: String,
-    entry: i64, season: i32, row: row::Row, drives: drives::State, week: week::State, lines: lines::State, pending: Pending, found: Vec<meta::Candidate>, search_no: u64, have_seen: bool, host: Option<isize>, player: Option<Arc<Player>>, toast_no: u64, seed: u64, picked: HashSet<i64>, anchor: i64, /** Opened full screen and never been a window yet. */ unsized_yet: bool,
+    entry: i64, season: i32, row: row::Row, drives: drives::State, week: week::State, lines: lines::State, screen: screen::Screen, /** The video fills the screen. */ filled: bool, pending: Pending, found: Vec<meta::Candidate>, search_no: u64, have_seen: bool, host: Option<isize>, player: Option<Arc<Player>>, toast_no: u64, seed: u64, picked: HashSet<i64>, anchor: i64, /** Opened full screen and never been a window yet. */ unsized_yet: bool,
 }
 thread_local! { static UI: RefCell<Option<Ui>> = const { RefCell::new(None) }; }
 fn ui<R>(f: impl FnOnce(&mut Ui) -> R) -> Option<R> { UI.with(|u| match u.try_borrow_mut() { Ok(mut g) => g.as_mut().map(f), Err(_) => { note("interface was busy"); None } }) }
@@ -59,7 +59,7 @@ pub fn run(paths: Paths) -> Result<()> {
     let last: i64 = db.get("tab").parse().unwrap_or(1);
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64);
     let mut u = Ui { app: app.clone_strong(), cx: cx.clone(), tabs: vec![], tab: last, query: String::default(), entries: vec![], order: vec![], rows: vec![], at: HashMap::new(), cols: 0, sig: 0, images: HashMap::new(), lru: VecDeque::new(), asked: HashSet::new(), decode: dtx, wants: vec![],
-        selected: 0, glow: String::default(), entry: 0, season: -1, row: row::Row::default(), drives: drives::State::default(), week: week::State::default(), lines: lines::State::default(), pending: Pending::None, found: vec![], search_no: 0, have_seen: false, host: None, player: None, toast_no: 0, seed, picked: HashSet::new(), anchor: 0, unsized_yet: db.on("fullscreen") };
+        selected: 0, glow: String::default(), entry: 0, season: -1, row: row::Row::default(), drives: drives::State::default(), week: week::State::default(), lines: lines::State::default(), screen: screen::Screen::new(paths.screen()), filled: false, pending: Pending::None, found: vec![], search_no: 0, have_seen: false, host: None, player: None, toast_no: 0, seed, picked: HashSet::new(), anchor: 0, unsized_yet: db.on("fullscreen") };
     u.look(); u.reload();
     UI.with(|c| *c.borrow_mut() = Some(u));
     wire(&app);
@@ -77,7 +77,7 @@ pub fn run(paths: Paths) -> Result<()> {
     app.window().on_close_requested(closing);
     slint::run_event_loop_until_quit()?;
     if let Some(p) = ui(|u| u.player.take()).flatten() { p.close(); }
-    moving::stop();
+    ui(|u| u.screen.close()); moving::stop();
     Ok(())
 }
 /// Three threads that decode posters as they are asked for.
@@ -297,13 +297,18 @@ impl Ui {
         let paths = self.cx.paths.clone(); let full = self.app.get_full();
         std::thread::spawn(move || {
             let r = Player::play(&d, player::Setup { exe: &exe, config: &paths.config(), cache: &paths.cache(), wid: host, extra: vec![], full }, &e, first, from, |s| later(move |u| match s {
-                Signal::Playing => { win::focus_player(); }
+                Signal::Playing => { win::focus_player(); u.match_screen(); }
                 Signal::Window(a) => u.window(&a),
-                Signal::Fullscreen(b) => { u.app.window().set_fullscreen(b); if !b && std::mem::take(&mut u.unsized_yet) { u.app.window().set_size(slint::LogicalSize::new(1280.0, 800.0)); } Timer::single_shot(Duration::from_millis(80), || { win::focus_player(); }); }
+                Signal::Fullscreen(b) => { u.filled = b; u.match_screen(); u.app.window().set_fullscreen(b); if !b && std::mem::take(&mut u.unsized_yet) { u.app.window().set_size(slint::LogicalSize::new(1280.0, 800.0)); } Timer::single_shot(Duration::from_millis(80), || { win::focus_player(); }); }
                 Signal::Closed(err) => u.stop(err),
             }));
-            later(move |u| match r { Ok(p) => { if u.app.get_playing() { u.player = Some(Arc::new(p)); win::focus_player(); } else { std::thread::spawn(move || p.close()); } } Err(e) => { note(&format!("play: {e:#}")); u.stop(Some(e.to_string())); } });
+            later(move |u| match r { Ok(p) => { if u.app.get_playing() { u.player = Some(Arc::new(p)); win::focus_player(); u.match_screen(); } else { std::thread::spawn(move || p.close()); } } Err(e) => { note(&format!("play: {e:#}")); u.stop(Some(e.to_string())); } });
         });
+    }
+    /// Lets the screen follow the film for as long as the video fills it.
+    fn match_screen(&self) {
+        let (d, w) = (&self.cx.db, self.app.window()); let f = screen::Follow { rate: d.on("screen_rate"), hdr: d.on("screen_hdr") };
+        match (&self.player, win::slint_hwnd(w).and_then(screen::here)) { (Some(p), Some(s)) if self.filled && (f.rate || f.hdr) => self.screen.follow(s, p.mpv().clone(), f), _ => self.screen.rest() }
     }
     fn set_full(&mut self, on: bool) {
         self.app.set_full(on); self.app.window().set_fullscreen(on);
@@ -320,7 +325,7 @@ impl Ui {
         self.app.set_specs(model(details::specs(files))); self.app.set_paths(model(details::paths(files)));
     }
     fn stop(&mut self, err: Option<String>) {
-        win::show_host(false); self.season = -1;
+        win::show_host(false); self.season = -1; self.filled = false; self.screen.rest();
         if self.app.window().is_fullscreen() != self.app.get_full() { self.app.window().set_fullscreen(self.app.get_full()); }
         self.app.set_playing(false);
         if let Some(p) = self.player.take() { std::thread::spawn(move || { { let p = p; p.close(); } later(|u| u.changed()); }); } else { self.changed(); }
@@ -786,6 +791,10 @@ fn drive_view(x: &App, g: &dyn Fn(usize) -> String, n: i32, l: &str) -> bool {
     }
     true
 }
+#[cfg(debug_assertions)] fn key_named(n: &str) -> SharedString {
+    use slint::platform::Key;
+    match n { "ctrl" => Key::Control.into(), "shift" => Key::Shift.into(), "del" => Key::Delete.into(), "tab" => Key::Tab.into(), "enter" => Key::Return.into(), "left" => Key::LeftArrow.into(), "right" => Key::RightArrow.into(), "esc" => Key::Escape.into(), "space" => " ".into(), "above" => Key::UpArrow.into(), "below" => Key::DownArrow.into(), "next" => Key::PageDown.into(), k => k.into() }
+}
 #[cfg(debug_assertions)]
 fn drive_input(x: &App, g: &dyn Fn(usize) -> String, l: &str) -> bool {
     match g(0).as_str() {
@@ -795,7 +804,7 @@ fn drive_input(x: &App, g: &dyn Fn(usize) -> String, l: &str) -> bool {
         // "press x y", "move x y" and "release x y" drag things about, step by step.
         "press" | "move" | "release" => { let p: Vec<f32> = l.split(' ').skip(1).filter_map(|v| v.parse().ok()).collect(); let position = slint::LogicalPosition::new(p[0], p[1]); let button = slint::platform::PointerEventButton::Left;
             x.window().dispatch_event(match g(0).as_str() { "press" => slint::platform::WindowEvent::PointerPressed { position, button }, "move" => slint::platform::WindowEvent::PointerMoved { position }, _ => slint::platform::WindowEvent::PointerReleased { position, button } }); }
-        "down" | "up" => { let text: SharedString = match g(1).as_str() { "ctrl" => slint::platform::Key::Control.into(), "shift" => slint::platform::Key::Shift.into(), "del" => slint::platform::Key::Delete.into(), "tab" => slint::platform::Key::Tab.into(), "enter" => slint::platform::Key::Return.into(), "left" => slint::platform::Key::LeftArrow.into(), "right" => slint::platform::Key::RightArrow.into(), "esc" => slint::platform::Key::Escape.into(), "space" => " ".into(), "above" => slint::platform::Key::UpArrow.into(), "below" => slint::platform::Key::DownArrow.into(), "next" => slint::platform::Key::PageDown.into(), k => k.into() };
+        "down" | "up" => { let text: SharedString = key_named(&g(1));
             x.window().dispatch_event(if g(0) == "down" { slint::platform::WindowEvent::KeyPressed { text } } else { slint::platform::WindowEvent::KeyReleased { text } }); }
         _ => return false,
     }

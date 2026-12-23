@@ -64,6 +64,8 @@ pub fn rows(db: &Db, section: i32, mpv: &str) -> Vec<crate::Setting> {
             choice("mpv.hwdec", "Hardware decoding", "", g("mpv.hwdec"), &[("Off", "no"), ("Safe copy", "auto-copy-safe"), ("Direct", "auto-safe")]),
             tog("mpv.deband", "Smooth out colour banding", ""),
             tog("mpv.smooth", "Smooth motion", "Blends frames to match your screen's refresh rate."),
+            tog("screen_rate", "Match the screen to the film", "In full screen, the refresh rate changes to one the film's frames fit into. The screen goes black for a moment, and goes back when you're done."),
+            tog("screen_hdr", "Turn on HDR for HDR films", "In full screen, on a screen that has HDR. It's turned off again when you're done."),
         ],
         "Audio" => vec![
             txt("mpv.alang", "Preferred languages", "Codes in order, such as jpn,eng. A language you pick while watching is remembered for that show.", "Any"),

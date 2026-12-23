@@ -112,7 +112,7 @@ pub fn valid_name(n: &str) -> Result<()> {
 
 /// Renames the video and the files that share its name. `name` has no extension.
 pub fn rename(db: &Db, f: &MediaFile, name: &str) -> Result<()> {
-    valid_name(name)?; still(db, f.entry_id)?;
+    valid_name(name)?; still(db, f.entry_id)?; crate::lines::let_go();
     let from = f.path();
     if !from.is_file() { bail!("The file isn't there right now."); }
     let ext = from.extension().unwrap_or_default().to_string_lossy().to_string();

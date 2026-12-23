@@ -70,7 +70,7 @@ pub fn week(db: &Db, first: NaiveDate, now: i64) -> Result<Week> {
             if r.at.map_or(r.day >= today, |t| t > now) { State::Due } else { State::Late }
         };
         let part = Part { code: file.map_or_else(|| format!("S{} E{}", r.season, r.episode), File::code), title: r.title.clone(), state }; let day = (r.day - first).num_days() as usize;
-        match out.spaces.iter_mut().find(|s| s.entry == r.entry && s.day == day) { Some(s) => { s.at = s.at.min(r.at).or(r.at); s.parts.push(part); } None => out.spaces.push(Space { entry: r.entry, day, at: r.at, came: false, parts: vec![part] }) }
+        match out.spaces.iter_mut().find(|s| s.entry == r.entry && s.day == day) { Some(s) => { s.at = s.at.into_iter().chain(r.at).min(); s.parts.push(part); } None => out.spaces.push(Space { entry: r.entry, day, at: r.at, came: false, parts: vec![part] }) }
     }
     for s in arrivals(&files, first, (from, to), &used) { if out.spaces.iter().filter(|o| o.came && o.day == s.day).count() < MOST { out.spaces.push(s); } else { out.more[s.day] += 1; } }
     out.spaces.sort_by_key(|s| (s.day, s.came, s.at.unwrap_or(i64::MAX), s.entry)); Ok(out)

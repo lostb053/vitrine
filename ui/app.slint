@@ -128,7 +128,7 @@ export component App inherits Window {
                     VerticalLayout { alignment: center; search := Field { width: root.width < 1160px ? 120px : 210px; placeholder: root.width < 1160px ? "Search" : "Search everything"; edited(t) => { root.searched(t); } accepted => { } } }
                     Rectangle { width: 6px; }
                     VerticalLayout { alignment: center; Quiet { text: "This week"; clicked => { root.open-week(); } } }
-                    VerticalLayout { alignment: center; Quiet { text: "Lines"; clicked => { root.open-lines(); } } }
+                    VerticalLayout { alignment: center; Quiet { text: root.width < 1160px ? "Lines" : "Find a line"; clicked => { root.open-lines(); } } }
                     VerticalLayout { alignment: center; Quiet { text: "Drives"; clicked => { root.open-drives(); } } }
                     VerticalLayout { alignment: center; Quiet { text: "Activity"; clicked => { root.open-log(); } } }
                     VerticalLayout { alignment: center; Quiet { text: "Settings"; clicked => { root.open-settings(); } } }

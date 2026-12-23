@@ -30,6 +30,7 @@ impl Paths {
     pub fn mpv(&self) -> PathBuf { self.data.join("mpv") }
     pub fn cache(&self) -> PathBuf { self.data.join("cache") }
     pub fn backups(&self) -> PathBuf { self.data.join("backups") }
+    pub fn screen(&self) -> PathBuf { self.data.join("screen.json") }
     pub fn lines(&self) -> PathBuf { self.data.join("lines.db") }
     pub fn errors(&self) -> PathBuf { self.data.join("errors.log") }
 }

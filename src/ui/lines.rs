@@ -53,7 +53,7 @@ impl Ui {
 fn line_facts(c: &lines::Count, left: usize) -> String {
     let mut v = vec![]; if left > 0 { v.push(format!("Reading {left} more")); }
     if c.files > 0 { v.push(format!("{} from {}", plural(c.lines, "line"), plural(c.files, "file"))); }
-    if c.pictures > 0 { v.push(format!("{} only {} subtitles that are pictures, which can't be searched", plural(c.pictures, "file"), if c.pictures == 1 { "has" } else { "have" })); }
+    if c.pictures > 0 { v.push(format!("{} {} only subtitles that are pictures, which can't be searched", plural(c.pictures, "file"), if c.pictures == 1 { "has" } else { "have" })); }
     if v.is_empty() { "Kept on this PC only.".into() } else { v.join("  ·  ") }
 }
 fn empty(asked: &str, on: bool, some: bool) -> &'static str {
