@@ -65,7 +65,7 @@ if (-not (Select-String -Quiet 'kept by the installer test' "$data\mpv-config\mp
 $p = Open-Vitrine
 [void] $p.CloseMainWindow()
 if (-not $p.WaitForExit(20000)) { throw 'Vitrine did not close when asked.' }
-if (Select-String -Quiet 'crash:|fatal:' "$data\errors.log" -ErrorAction SilentlyContinue) { Show-Errors; throw 'Vitrine recorded a crash.' }
+if ((Test-Path "$data\errors.log") -and (Select-String -Quiet 'crash:|fatal:' "$data\errors.log")) { Show-Errors; throw 'Vitrine recorded a crash.' }
 
 Write-Host 'Remove'
 Invoke-Quietly "$app\unins000.exe"
