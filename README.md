@@ -57,6 +57,8 @@ The installer is made with [Inno Setup](https://jrsoftware.org/isinfo.php):
 ISCC.exe /DExe="<full path to vitrine.exe>" /DOut="<output folder>" installer.iss
 ```
 
+GitHub Actions runs the same steps on every pull request. To publish a release, set the version in `Cargo.toml`, run `cargo build` so `Cargo.lock` follows, commit, then push a matching tag such as `v1.0.0`.
+
 | Path | Contents |
 | --- | --- |
 | `src/parse.rs` | Reads titles, seasons and episodes from file names |

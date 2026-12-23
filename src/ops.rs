@@ -54,17 +54,18 @@ fn clear_empty(mut d: PathBuf, root: &Path) {
 pub fn delete(db: &Db, e: &Entry, files: &[MediaFile], what: &str, permanent: bool, arr: bool) -> Result<Outcome> {
     if files.is_empty() { bail!("There are no files to delete."); }
     let mut out = Outcome { done: 0, size: 0, failed: vec![] };
-    let (mut gone, mut ids, mut dirs) = (vec![], vec![], HashSet::new());
+    let (mut gone, mut bin, mut ids, mut dirs) = (vec![], Vec::<PathBuf>::new(), vec![], HashSet::new());
     for f in files {
         let p = f.path();
         if !f.online || !p.is_file() { out.failed.push(format!("{} was not found", p.display())); continue; }
-        let side = sidecars(&p);
+        let side = sidecars(&p); let folder = real_folder(&p);
+        let in_bin = |f: &Path| folder.join(f.file_name().unwrap_or_default());
         let r = discard(&p, permanent);
         // Trust the disk, not the return value.
         if let Err(x) = r { if p.exists() { out.failed.push(format!("{}: {x}", p.display())); continue; } }
         if p.exists() { out.failed.push(format!("{} is still there", p.display())); continue; }
-        gone.push(p.clone()); ids.push(f.id); out.done += 1; out.size += f.size;
-        for s in side { if discard(&s, permanent).is_ok() { gone.push(s); } }
+        gone.push(p.clone()); bin.push(in_bin(&p)); ids.push(f.id); out.done += 1; out.size += f.size;
+        for s in side { if discard(&s, permanent).is_ok() { bin.push(in_bin(&s)); gone.push(s); } }
         dirs.insert((p.parent().map(Path::to_path_buf).unwrap_or_default(), PathBuf::from(&f.root)));
     }
     {
@@ -74,7 +75,7 @@ pub fn delete(db: &Db, e: &Entry, files: &[MediaFile], what: &str, permanent: bo
     // Remove folders this emptied, never the shelf folder itself.
     for (d, root) in dirs { clear_empty(d, &root); }
     if out.done > 0 {
-        let undo = if permanent { String::default() } else { json!({"op": "restore", "paths": gone}).to_string() };
+        let undo = if permanent { String::default() } else { json!({"op": "restore", "paths": bin}).to_string() };
         let list = gone.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n");
         db.log("Deleted", &format!("{what}{}", if permanent { " (permanently)" } else { " (to Recycle Bin)" }), &list, out.size, &undo)?;
     }
@@ -97,6 +98,14 @@ fn with_arr<R>(db: &Db, file: &Path, f: impl Fn(&Arr, i64) -> Result<R>) -> Resu
     Ok(None)
 }
 fn forget_in_arr(db: &Db, file: &Path) -> Result<Option<&'static str>> { Ok(with_arr(db, file, |a, i| a.forget(i))?.map(|x| x.0)) }
+
+/// The folder as the Recycle Bin records it, which differs when the path goes through a link or a short name (`RUNNER~1`).
+fn real_folder(file: &Path) -> PathBuf {
+    let folder = file.parent().unwrap_or(file);
+    let Ok(real) = folder.canonicalize() else { return folder.to_path_buf() };
+    let s = real.to_string_lossy();
+    if let Some(share) = s.strip_prefix(r"\\?\UNC\") { PathBuf::from(format!(r"\\{share}")) } else { PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s)) }
+}
 
 pub fn valid_name(n: &str) -> Result<()> {
     let base = n.split('.').next().unwrap_or("").to_uppercase();
