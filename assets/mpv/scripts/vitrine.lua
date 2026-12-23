@@ -12,9 +12,14 @@ local mx, my, inside = -1, -1, false
 local visible, last_move, hot, dirty = 0, 0, {}, true
 local menu, scroll, dragging, thumb, last_ask = nil, 0, nil, nil, -1
 local skipped_card, sub_base = nil, nil
+local scene, saving, fly = nil, nil, nil -- the scene being marked, what became of the last one, and its way from the seek bar to the shelf
+local shelf = {} -- the scenes saved while this player is open
+local note = nil -- the note about a scene in the credits, while they run
 local p = { pos = 0, dur = 0, pause = false, vol = 100, mute = false, speed = 1, idx = 0, fs = false, chapters = {}, tracks = {}, cache = 0 }
 local data = { queue = {}, upnext = 10, autoplay = true }
 
+local bar = {}
+local function bar_time(x) return math.max(0, math.min(1, (x - bar[1]) / (bar[3] - bar[1]))) * p.dur end
 local function hms(t)
   t = math.max(0, math.floor(t or 0))
   local h, m, s = math.floor(t / 3600), math.floor(t / 60) % 60, t % 60
@@ -69,7 +74,7 @@ local function chip(xr, cy, label, act, on)
   local b = { xr - w, cy - 15, xr, cy + 15 }
   local o = add(b, act)
   if o or on then box(b[1], b[2], b[3], b[4], INK, .14, 8) end
-  text((b[1] + b[3]) / 2, cy, 5, 17, label, (o or on) and accent or INK)
+  text((b[1] + b[3]) / 2, cy, 5, label == '×' and 26 or 17, label, (o or on) and accent or INK)
   return xr - w - 4
 end
 
@@ -85,10 +90,92 @@ local function chapter_kind(c)
   if t:find('intro') or t:find('opening') or t == 'op' or t:find('recap') then return 'intro' end
   if t:find('credit') or t:find('ending') or t == 'ed' or t:find('outro') then return 'credits' end
 end
+-- A film with a scene in the credits: where they begin, and where the scene is if the file has a chapter for it.
+local function credits()
+  for i = #p.chapters, 1, -1 do
+    local c, after = p.chapters[i], p.chapters[i + 1]
+    if chapter_kind(c) == 'credits' and c.time > p.dur * .4 then return c.time, after and after.time end
+  end
+  return p.dur - math.max(60, math.min(360, p.dur * .045))
+end
+local NOTE = { during = "There's a scene during the credits", after = "There's a scene after the credits", both = 'There are scenes during and after the credits' }
+-- Opens the note when the credits begin, folds it into its light after a while, and lets it go once the scene has come.
+local function mind_note()
+  local q = item(); local what = q and NOTE[q.sting or '']
+  local from, scene; if what and p.dur > 60 then from, scene = credits() end
+  if not from or p.pos < from or p.pos > p.dur - 3 or (scene and p.pos >= scene - .5) then if note then note = nil; dirty = true end; return end
+  if not note then note = { k = data.motion and 0 or 1, since = mp.get_time() }; dirty = true end
+  note.what, note.scene = what, scene
+  local want = (visible > 0 or mp.get_time() - note.since < 10) and 1 or 0
+  if note.k ~= want then
+    note.k = not data.motion and want or want > note.k and math.min(1, note.k + .09) or math.max(0, note.k - .07); dirty = true
+  end
+end
 local function do_skip()
+  if note and note.scene then mp.commandv('seek', note.scene, 'absolute+exact'); return end
   local c, e = current_chapter()
   if chapter_kind(c) == 'intro' then mp.commandv('seek', e, 'absolute+exact') elseif chapter_kind(c) == 'credits' and item(p.idx + 1) then mp.commandv('playlist-next') end
 end
+
+-- saving a scene -------------------------------------------------------
+local LONGEST = 600
+local function ease(k) return k * k * (3 - 2 * k) end
+local function scene_off()
+  scene = nil; dirty = true
+  mp.remove_key_binding('scene-save')
+end
+local function scene_save()
+  if not scene or not scene.b then return end
+  local a, b = scene.a, scene.b
+  if data.motion and visible > 0 and p.dur > 0 then fly = { k = 0, a = a / p.dur, b = b / p.dur } end
+  saving = { state = 'saving', part = 0, more = saving and saving.state == 'saving' and saving.more + 1 or 0 }
+  mp.commandv('script-message', 'vitrine-scene', string.format('%.3f', a), string.format('%.3f', b))
+  scene_off()
+end
+local function scene_end()
+  local a, b = math.min(scene.a, p.pos), math.max(scene.a, p.pos)
+  if b - a < .5 then return end
+  scene.a, scene.b = a, math.min(b, a + LONGEST); mp.set_property_bool('pause', true); dirty = true
+end
+-- One key moves it along: where it starts, where it ends, save.
+local function scene_key()
+  if p.dur <= 0 then return end
+  if not scene then scene = { a = p.pos, sa = p.pos, sb = p.pos, k = data.motion and 0 or 1 }; menu = nil; dirty = true
+    -- Enter would go to the next episode otherwise
+    mp.add_forced_key_binding('ENTER', 'scene-save', function() if scene and scene.b then scene_save() else scene_end() end end)
+  elseif not scene.b then scene_end() else scene_save() end
+end
+local function scene_play()
+  if not scene then return end
+  mp.commandv('seek', scene.a, 'absolute+exact'); scene.playing = true; mp.set_property_bool('pause', false)
+end
+local function scene_drag(final)
+  local t = bar_time(mx); scene.playing = nil
+  if dragging == 'from' then scene.a = math.max(0, scene.b - LONGEST, math.min(t, scene.b - .5)); t = scene.a
+  else scene.b = math.min(p.dur, scene.a + LONGEST, math.max(t, scene.a + .5)); t = scene.b end
+  mp.commandv('seek', t, final and 'absolute+exact' or 'absolute+keyframes'); dirty = true
+end
+local function toward(now, want) if not data.motion or math.abs(want - now) < p.dur / 4000 then return want end; return now + (want - now) * .35 end
+local function mind_scene()
+  if scene then
+    if not scene.b and (p.pos - scene.a >= LONGEST or p.pos > p.dur - .4) then scene_end() end
+    if scene.playing and p.pos >= scene.b then scene.playing = nil; mp.set_property_bool('pause', true) end
+    local a, b = toward(scene.sa, scene.a), scene.b and toward(scene.sb, scene.b) or p.pos
+    if a ~= scene.sa or b ~= scene.sb then scene.sa, scene.sb = a, b; dirty = true end
+    if scene.k < 1 then scene.k = math.min(1, scene.k + .14); dirty = true end
+  end
+  if fly then fly.k = fly.k + .07; if fly.k >= 1 then fly = nil end; dirty = true end
+  local new = shelf[#shelf]
+  if new and new < 1 then shelf[#shelf] = data.motion and math.min(1, new + .06) or 1; dirty = true end
+  if saving and saving.state ~= 'saving' and mp.get_time() - saving.since > (saving.state == 'failed' and 12 or 7) then saving = nil; dirty = true end
+end
+mp.register_script_message('vitrine-scene-state', function(kind, what)
+  if kind == 'part' then if saving and saving.state == 'saving' then saving.part = tonumber(what) or 0; dirty = true end; return end
+  if kind == 'saved' then if #shelf == 9 then table.remove(shelf, 1) end; shelf[#shelf + 1] = 0 end
+  local more = saving and saving.more or 0
+  if more > 0 and kind ~= 'failed' then saving = { state = 'saving', part = 0, more = more - 1 } else saving = { state = kind, text = what, since = mp.get_time(), more = 0 } end
+  dirty = true
+end)
 
 -- menus -----------------------------------------------------------------
 local LANG = { eng = 'English', en = 'English', jpn = 'Japanese', ja = 'Japanese', hin = 'Hindi', hi = 'Hindi', chi = 'Chinese', zho = 'Chinese', zh = 'Chinese', kor = 'Korean', spa = 'Spanish', fre = 'French', fra = 'French', ger = 'German', deu = 'German', por = 'Portuguese', ita = 'Italian', rus = 'Russian', ara = 'Arabic', tam = 'Tamil', tel = 'Telugu' }
@@ -153,12 +240,87 @@ local function draw_menu()
 end
 
 -- main draw -------------------------------------------------------------
-local bar = {}
 -- Kept apart from `thumb`: a late picture replaces that table while the old one is still on screen.
 local thumb_on = false
 local function hide_thumb() if thumb_on then mp.commandv('overlay-remove', 40); thumb_on = false end end
-local function bar_time(x) return math.max(0, math.min(1, (x - bar[1]) / (bar[3] - bar[1]))) * p.dur end
 
+-- A card that says what's coming. It folds up into one small light, which stays on until the scene.
+local function draw_note(lift)
+  local k = note.k * note.k * (3 - 2 * note.k)
+  local wide, h = note.what == NOTE.both and 424 or 344, note.scene and 66 or 48
+  local x2 = W - 28; local x1 = x2 - 24 - (wide - 24) * k; local mid = H - lift - 24 - (h / 2 - 24) * k
+  local top, bottom = mid - 12 - (h / 2 - 12) * k, mid + 12 + (h / 2 - 12) * k
+  local o = note.scene and k > .5 and add({ x1, top, x2, bottom }, do_skip)
+  box(x1, top, x2, bottom, WALL, .88 * k, 14)
+  local lx = x1 + 12 + 14 * k
+  box(lx - 9, mid - 9, lx + 9, mid + 9, accent, .3 + .25 * k, 9, 7)
+  box(lx - 3.5, mid - 3.5, lx + 3.5, mid + 3.5, accent, .7 + .3 * k, 3.5)
+  local a = math.max(0, k * 3 - 2); if a <= 0 then return end
+  text(x1 + 46, note.scene and mid - 10 or mid, 4, 19, note.what, INK, a)
+  if note.scene then text(x1 + 46, mid + 13, 4, 15, 'Go to it', o and accent or DIM, a) end
+end
+-- Two marks on the seek bar, with the scene lit up between them.
+local function draw_marks(x1, x2, y)
+  local at = function(t) return x1 + (x2 - x1) * math.max(0, math.min(1, t / p.dur)) end
+  local a, b, k = at(scene.sa), at(scene.sb), ease(scene.k)
+  box(math.min(a, b), y - 6, math.max(a, b), y + 6, accent, .5, 1, 6)
+  box(math.min(a, b), y - 5, math.max(a, b), y + 5, accent, 1, 1)
+  for i, x in ipairs { a, b } do
+    if i == 1 or scene.b then
+      local name = i == 1 and 'from' or 'to'
+      local o = scene.b and add({ x - (i == 1 and 14 or 6), y - 18, x + (i == 1 and 6 or 14), y + 18 }, name) or dragging == name
+      local l, h = x - (i == 1 and 4 or 0), (o and 17 or 14) * k
+      box(l, y - h, l + 4, y + h, INK, 1, 2)
+    end
+  end
+end
+-- A strip at the upper left, clear of the subtitles. Its buttons are set from the right, and it returns where they begin.
+local function strip(y2, w, buttons)
+  local x1, y1 = 28, y2 - 48
+  add({ x1, y1, x1 + w, y2 }, function() end); box(x1, y1, x1 + w, y2, WALL, .92, 14)
+  local x = x1 + w - 8
+  for i = #buttons, 1, -1 do local b = buttons[i]; if b then x = chip(x, y1 + 24, b[1], b[2], b[3]) end end
+  return x1, y1 + 24
+end
+local function draw_scene(y2)
+  local long = math.abs((scene.b or p.pos) - scene.a); long = scene.b and long < 10 and string.format('%.1f seconds', long) or hms(long)
+  if scene.b then
+    local x, y = strip(y2, 424, { { scene.playing and 'Stop' or 'Play it', scene.playing and function() scene.playing = nil; mp.set_property_bool('pause', true) end or scene_play }, { 'Save', scene_save, true }, { '×', scene_off } })
+    text(x + 20, y - 9, 4, 18, 'Scene of ' .. long, INK); text(x + 20, y + 11, 4, 14, hms(scene.a) .. ' to ' .. hms(scene.b), DIM)
+  else
+    local x, y = strip(y2, 300, { { 'End here', scene_end, true }, { '×', scene_off } })
+    box(x + 13, y - 9, x + 31, y + 9, accent, .5, 9, 7); box(x + 18, y - 4, x + 26, y + 4, accent, 1, 4)
+    text(x + 42, y, 4, 18, 'Scene  ' .. long, INK)
+  end
+end
+-- The scenes of this evening stand on a little shelf. A new one comes down onto it when it's saved.
+local function draw_saving(y2)
+  local s = saving; local x, y, left
+  if s.state == 'saving' then
+    x, y = strip(y2, 424, { { 'Stop', function() mp.commandv('script-message', 'vitrine-scene-stop') end } }); left = 'Saving the scene' .. (s.more > 0 and ', ' .. s.more .. ' more' or '')
+  elseif s.state == 'saved' then
+    x, y = strip(y2, 480, { { 'Show it', function() mp.set_property_bool('pause', true); mp.commandv('script-message', 'vitrine-scene-show') end } }); left = 'Saved'
+  elseif s.state == 'failed' then
+    x, y = strip(y2, 560, {}); text(x + 20, y - 9, 4, 18, "The scene wasn't saved", INK); text(x + 20, y + 11, 4, 14, clip(s.text, 78), DIM); return
+  else x, y = strip(y2, 424, {}); left = 'Stopped. Nothing was saved.' end
+  local sx, sy, sw = x + 18, y + 13, 68
+  box(sx, sy, sx + sw, sy + 2, INK, .3, 1)
+  if s.state == 'saving' then box(sx, sy, sx + sw * s.part, sy + 2, accent, 1, 1) end
+  for i, k in ipairs(shelf) do
+    -- down, and up again a little
+    local up = k < .7 and 34 * (1 - (k / .7) ^ 2) or 5 * math.sin((k - .7) / .3 * math.pi)
+    local h = 20 + (i * 7) % 5; local bx = sx + 3 + (i - 1) * 7
+    box(bx, sy - h - up, bx + 5, sy - up, accent, math.min(1, k * 4) * (i == #shelf and 1 or .55), 1)
+  end
+  if s.state == 'saved' then text(sx + sw + 16, y - 9, 4, 18, left, INK); text(sx + sw + 16, y + 11, 4, 14, clip(s.text, 38), DIM) else text(sx + sw + 16, y, 4, 18, left, INK) end
+end
+local function draw_fly(y2)
+  local k = ease(fly.k); local x1, x2, y = 28, W - 28, H - 92
+  local a, b = x1 + (x2 - x1) * fly.a, x1 + (x2 - x1) * fly.b
+  local tx, ty, up = 49 + #shelf * 7, y2 - 40, math.sin(fly.k * math.pi) * 60
+  local l, r = a + (tx - a) * k, b + (tx + 5 - b) * k; local top = y - 5 + (ty - y + 5) * k - up; local tall = 10 + 12 * k
+  box(l, top, r, top + tall, accent, .35, 2, 8); box(l, top, r, top + tall, accent, 1, 1)
+end
 local function draw()
   dirty = false
   hot = {}
@@ -171,11 +333,13 @@ local function draw()
   local ch, ch_end = current_chapter(); local kind = chapter_kind(ch)
   local lift = real > 0 and 128 or 40
   local left = p.dur - p.pos
+  local carded = false
   if kind == 'intro' and p.dur > 0 and not menu then
     local b = { W - 188, H - lift - 44, W - 28, H - lift }
     local o = add(b, do_skip); box(b[1], b[2], b[3], b[4], o and accent or WALL, o and 1 or .85, 22)
     text((b[1] + b[3]) / 2, (b[2] + b[4]) / 2, 5, 19, 'Skip ' .. ((ch.title or ''):lower():find('recap') and 'recap' or 'intro'), o and WALL or INK)
   elseif nxt and data.autoplay and not menu and p.dur > 60 and (left <= data.upnext or kind == 'credits') and left > 0 and skipped_card ~= p.idx then
+    carded = true
     local b = { W - 388, H - lift - 84, W - 28, H - lift }
     local o = add(b, function() mp.commandv('playlist-next') end)
     box(b[1], b[2], b[3], b[4], WALL, .92, 14)
@@ -185,6 +349,11 @@ local function draw()
     if add({ b[3] - 34, b[2] + 4, b[3] - 6, b[2] + 32 }, function() skipped_card = p.idx end) then box(b[3] - 34, b[2] + 4, b[3] - 6, b[2] + 32, INK, .14, 14) end
     text(b[3] - 20, b[2] + 17, 5, 20, '×', INK)
   end
+  local low = 138
+  if scene then draw_scene(low); low = low + 56 end
+  if saving then draw_saving(low) end
+  if fly then draw_fly(low) end
+  if note and not menu then draw_note(lift + (carded and 96 or 0)) end
   visible = real
   if visible <= 0 then hide_thumb(); ov.res_x, ov.res_y, ov.data = W, H, ass.text; ov:update(); return end
 
@@ -215,10 +384,11 @@ local function draw()
     box(a, y - h, b, y + h, INK, .25, 1)
     local buf = x1 + (x2 - x1) * math.min(1, p.dur > 0 and p.cache / p.dur or 0)
     box(a, y - h, math.min(b, buf), y + h, INK, .2, 1)
-    box(a, y - h, math.min(b, x1 + (x2 - x1) * frac), y + h, accent, 1, 1)
+    box(a, y - h, math.min(b, x1 + (x2 - x1) * frac), y + h, accent, scene and .4 or 1, 1)
   end
   box(x1 + (x2 - x1) * frac - 7, y - 7, x1 + (x2 - x1) * frac + 7, y + 7, INK, on and 1 or 0, 7)
-  if on and p.dur > 0 and inside and not menu then
+  if scene and p.dur > 0 then draw_marks(x1, x2, y) end
+  if on and p.dur > 0 and inside and not menu and dragging ~= 'from' and dragging ~= 'to' then
     local t = bar_time(mx); local tx = math.max(150, math.min(W - 150, mx))
     if math.abs(t - last_ask) > p.dur / 400 then last_ask = t; mp.commandv('script-message', 'vitrine-thumb', string.format('%.2f', t)) end
     local name
@@ -268,7 +438,8 @@ local function draw()
   if #p.chapters > 1 then x = chip(x, cy, 'Chapters', function() open('chapters') end, menu == 'chapters') end
   x = chip(x, cy, 'Subtitles', function() open('sub') end, menu == 'sub')
   x = chip(x, cy, 'Audio', function() open('audio') end, menu == 'audio')
-  chip(x, cy, (p.speed == 1 and '1' or string.format('%g', p.speed)) .. 'x', function() open('speed') end, menu == 'speed')
+  x = chip(x, cy, (p.speed == 1 and '1' or string.format('%g', p.speed)) .. 'x', function() open('speed') end, menu == 'speed')
+  if p.dur > 0 then chip(x, cy, 'Scene', scene_key, scene ~= nil) end
   if menu then draw_menu() end
   ov.res_x, ov.res_y, ov.data = W, H, ass.text
   ov:update()
@@ -289,6 +460,7 @@ mp.add_periodic_timer(1 / 30, function()
       sub_base = mp.get_property_number('sub-pos', 100); mp.set_property_number('sub-pos', math.min(sub_base, 82))
     elseif visible == 0 and sub_base then mp.set_property_number('sub-pos', sub_base); sub_base = nil end
   end
+  mind_note(); mind_scene()
   if dirty then draw() end
 end)
 
@@ -305,6 +477,7 @@ mp.observe_property('mouse-pos', 'native', function(_, m)
   if x == mx and y == my and m.hover == inside then return end
   mx, my, inside = x, y, m.hover; last_move = mp.get_time(); dirty = true
   if dragging == 'seek' and p.dur > 0 then mp.commandv('seek', bar_time(mx), 'absolute+keyframes') end
+  if (dragging == 'from' or dragging == 'to') and scene and scene.b then scene_drag(false) end
   if dragging == 'volume' then mp.set_property_number('volume', math.max(0, math.min(100, (mx - bar.v1) / (bar.v2 - bar.v1) * 100))) end
 end)
 local function obs(name, kind, f) mp.observe_property(name, kind, function(_, v) f(v); if visible > 0 or name == 'time-pos' then dirty = true end end) end
@@ -338,6 +511,7 @@ function click(e)
         local a = hot[i].act
         if a == 'seek' then dragging = 'seek'; mp.commandv('seek', bar_time(mx), 'absolute+exact')
         elseif a == 'volume' then dragging = 'volume'; mp.set_property_number('volume', math.max(0, math.min(100, (mx - bar.v1) / (bar.v2 - bar.v1) * 100)))
+        elseif a == 'from' or a == 'to' then dragging = a
         else dragging = 'ui'; a() end
         dirty = true; return
       end
@@ -347,6 +521,7 @@ function click(e)
     dragging = nil; mp.commandv('cycle', 'pause')
   elseif e.event == 'up' then
     if dragging == 'seek' and p.dur > 0 then mp.commandv('seek', bar_time(mx), 'absolute+exact') end
+    if (dragging == 'from' or dragging == 'to') and scene and scene.b then scene_drag(true) end
     dragging = nil; dirty = true
   end
 end
@@ -360,10 +535,11 @@ local function wheel(d, name)
 end
 wheel(1, 'WHEEL_UP'); wheel(-1, 'WHEEL_DOWN')
 mp.add_forced_key_binding('ESC', 'escape', function()
-  if menu then menu = nil; dirty = true elseif mp.get_property_bool('fullscreen') and not data.full then mp.set_property_bool('fullscreen', false) else mp.commandv('script-message', 'vitrine-close') end
+  if menu then menu = nil; dirty = true elseif scene then scene_off() elseif mp.get_property_bool('fullscreen') and not data.full then mp.set_property_bool('fullscreen', false) else mp.commandv('script-message', 'vitrine-close') end
 end)
 mp.add_key_binding(nil, 'audio', function() open('audio') end)
 mp.add_key_binding(nil, 'subs', function() open('sub') end)
 mp.add_key_binding(nil, 'episodes', function() open('episodes') end)
 mp.add_key_binding(nil, 'skip', do_skip)
-mp.register_event('file-loaded', function() skipped_card = nil; last_move = mp.get_time(); dirty = true end)
+mp.add_key_binding('c', 'scene', scene_key)
+mp.register_event('file-loaded', function() skipped_card = nil; note = nil; fly = nil; if scene then scene_off() end; last_move = mp.get_time(); dirty = true end)

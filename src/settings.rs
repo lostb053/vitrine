@@ -29,7 +29,8 @@ fn order(db: &Db) -> crate::Setting {
         ..row("sources", "Where details come from", "The first source that's sure about a title wins. Use \"Look up again\" below to apply a new order to titles you already have. Matches you made yourself always stay.", "order", String::default(), "") }
 }
 
-pub fn rows(db: &Db, section: i32, mpv: &str) -> Vec<crate::Setting> {
+/// `lacks`: what the screen can't do, as (it only has one rate, it doesn't have HDR).
+pub fn rows(db: &Db, section: i32, mpv: &str, lacks: (bool, bool)) -> Vec<crate::Setting> {
     let g = |k: &str| if k.starts_with("mpv.") { update::mpv_get(db, k) } else { db.get(k) };
     let tog = |k: &str, l: &str, h: &str| row(k, l, h, "toggle", g(k), "");
     let txt = |k: &str, l: &str, h: &str, ph: &str| row(k, l, h, "text", g(k), ph);
@@ -54,6 +55,8 @@ pub fn rows(db: &Db, section: i32, mpv: &str) -> Vec<crate::Setting> {
         "Playback" => vec![
             tog("autoplay", "Continue to the next episode", "Play lines up the whole show, in order."),
             num("upnext", "Next episode card", "How long before the end it appears.", "seconds"),
+            tog("stings", "Scenes in the credits", "Says so near the end of a film that has one. Needs a TMDB key."),
+            btn("scenes-dir", "Saved scenes", &format!("Press C while watching to mark where a scene starts, and again where it ends. Scenes go to {}.", crate::scenes::folder(db).display()), "Change folder"),
             num("threshold", "Counts as watched at", "Skipping to the end doesn't count.", "percent"),
             tog("skip_specials", "Leave specials out of the queue", ""),
             choice("mpv.speed", "Normal speed", "", g("mpv.speed"), &[("1×", "1"), ("1.25×", "1.25"), ("1.5×", "1.5"), ("2×", "2")]),
@@ -64,6 +67,8 @@ pub fn rows(db: &Db, section: i32, mpv: &str) -> Vec<crate::Setting> {
             choice("mpv.hwdec", "Hardware decoding", "", g("mpv.hwdec"), &[("Off", "no"), ("Safe copy", "auto-copy-safe"), ("Direct", "auto-safe")]),
             tog("mpv.deband", "Smooth out colour banding", ""),
             tog("mpv.smooth", "Smooth motion", "Blends frames to match your screen's refresh rate."),
+            tog("screen_rate", "Match the screen to the film", if lacks.0 { "This screen only has one refresh rate, so nothing changes on it." } else { "In full screen, the refresh rate changes to one the film's frames fit into. The screen goes black for a moment, and goes back when you're done." }),
+            tog("screen_hdr", "Turn on HDR for HDR films", if lacks.1 { "This screen doesn't have HDR, so nothing changes on it." } else { "In full screen. It's turned off again when you're done." }),
         ],
         "Audio" => vec![
             txt("mpv.alang", "Preferred languages", "Codes in order, such as jpn,eng. A language you pick while watching is remembered for that show.", "Any"),
@@ -77,6 +82,9 @@ pub fn rows(db: &Db, section: i32, mpv: &str) -> Vec<crate::Setting> {
             num("mpv.subsize", "Size", "", ""),
             num("mpv.subpos", "Height on screen", "100 is the bottom, lower numbers move it up.", ""),
             choice("mpv.subback", "Style", "Applies to plain subtitles.", g("mpv.subback"), &[("Outline", "outline"), ("Shadow", "shadow"), ("Box", "box")]),
+            tog("lines", "Keep the lines", "So you can find something that was said in what you've watched. Kept on this PC only. Subtitles that are pictures can't be searched."),
+            btn("lines-all", "Lines from before", "Reads the subtitles of everything you've watched so far. It works through whole files, so this can take hours. It waits while you watch.", "Read them"),
+            btn("lines-clear", "Clear the lines", "Removes all lines kept so far.", "Clear"),
         ],
         "Sonarr and Radarr" => { let mut v = arr_rows(db); v.extend([
             btn("arr-add sonarr", "One more Sonarr", "If you run several, such as one for anime. Each title remembers which one manages it.", "Add Sonarr"), btn("arr-add radarr", "One more Radarr", "", "Add Radarr"),

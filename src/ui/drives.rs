@@ -13,7 +13,7 @@ struct Stand { disk: disks::Shown, x: f32, case: cabinet::Case }
 pub struct State { stands: Vec<Stand>, cases: Rc<VecModel<DriveCase>>, spines: Vec<(String, Rc<VecModel<DriveSpine>>)>, w: f32, h: f32, /** The title that is lit, and which cabinet it's in. */ hot: (i64, usize), held: Option<(i64, usize)>, aim: Option<usize>, tick: Timer }
 
 /// Changes a list in place, matched by key, so what stays can glide to where it belongs.
-fn sync<T: Clone + PartialEq + 'static>(m: &VecModel<T>, new: Vec<T>, key: impl Fn(&T) -> SharedString) {
+pub(super) fn sync<T: Clone + PartialEq + 'static>(m: &VecModel<T>, new: Vec<T>, key: impl Fn(&T) -> SharedString) {
     let keys: HashSet<SharedString> = new.iter().map(&key).collect();
     for i in (0..m.row_count()).rev() { if m.row_data(i).is_none_or(|o| !keys.contains(&key(&o))) { m.remove(i); } }
     for (i, n) in new.into_iter().enumerate() {
@@ -50,10 +50,10 @@ impl Ui {
             let x = i as f32 * (self.drives.w + GAP);
             // Copies on their way have a place here already, marked by a negative id.
             let coming = line.iter().filter(|m| m.to_id == s.disk.id);
-            let mut books: Vec<Book> = s.titles.iter().map(|t| Book { entry: t.entry, size: t.size }).collect(); books.extend(coming.map(|m| Book { entry: -m.entry, size: m.total }));
+            let mut books: Vec<Book> = s.titles.iter().map(|t| Book { entry: t.entry, size: t.size }).collect(); books.extend(coming.clone().map(|m| Book { entry: -m.entry, size: m.total / 2 }));
             books.sort_by_cached_key(|b| self.entries.iter().find(|e| e.id == b.entry.abs()).map(|e| e.sort_title.clone()));
             let mine: i64 = s.titles.iter().map(|t| t.size).sum(); let total = if s.disk.total > 0 { s.disk.total } else { mine * 3 / 2 };
-            let other = (s.disk.total - s.disk.free - mine).max(0); let case = cabinet::fill(&books, other, total, iw, ih);
+            let arrived: i64 = coming.map(|m| m.done / 2).sum(); let other = (s.disk.total - s.disk.free - mine - arrived).max(0); let case = cabinet::fill(&books, other, total, iw, ih);
             let spines: Vec<DriveSpine> = case.spines.iter().map(|p| self.drive_spine(p, &s, &line)).collect();
             rows.push(DriveCase { id: s.disk.id.as_str().into(), letter: s.disk.letter.trim_end_matches(':').into(), name: s.disk.label.as_str().into(), free: free_text(&s).into(), state: state_text(&s).into(), x, online: s.online, full: s.nearly_full(),
                 spines: self.spine_model(&s.disk.id, spines), boards: model(case.boards.clone()) });
@@ -72,29 +72,38 @@ impl Ui {
         let base = DriveSpine { key: format!("{}-{}", p.entry, p.volume).into(), x: p.x, y: p.y, w: p.w, h: p.h, ..Default::default() };
         if p.entry == 0 { return DriveSpine { r#box: true, ..base }; }
         let e = self.entries.iter().find(|e| e.id == p.entry.abs()); let title = e.map(|e| e.title.clone()).unwrap_or_default(); let of = p.of as f32;
-        let label = if p.volume > 0 { String::default() } else { format!("{title}, {}", size(s.titles.iter().find(|t| t.entry == p.entry).map_or(0, |t| t.size))) };
-        DriveSpine { entry: p.entry as i32, title: title.into(), color: rgb(e.map_or(0, |e| e.color)), ghost: p.entry < 0, leaving: line.iter().any(|m| m.entry == p.entry && m.from_id == s.disk.id), from: p.volume as f32 / of, to: (p.volume + 1) as f32 / of, label: label.into(), ..base }
+        let coming = line.iter().find(|m| m.entry == -p.entry);
+        let label = if p.volume > 0 { String::default() } else if p.entry < 0 { format!("{title}, on its way here") } else { format!("{title}, {}", size(s.titles.iter().find(|t| t.entry == p.entry).map_or(0, |t| t.size))) };
+        DriveSpine { entry: p.entry as i32, title: title.into(), color: rgb(e.map_or(0, |e| e.color)), ghost: p.entry < 0, copied: coming.is_some_and(|m| m.copied), behind: coming.is_some_and(|m| m.behind), leaving: line.iter().any(|m| m.entry == p.entry && m.from_id == s.disk.id), from: p.volume as f32 / of, to: (p.volume + 1) as f32 / of, label: label.into(), ..base }
     }
     /// The title under a point of the page, with its cabinet.
     fn spine_at(&self, x: f32, y: f32) -> Option<(i64, usize)> {
         let (c, s) = self.drives.stands.iter().enumerate().find(|(_, s)| x >= s.x && x < s.x + self.drives.w)?; let (x, y) = (x - s.x - PAD, y - TOP);
         // The space above a spine counts too, up to the next board, so short ones aren't fiddly.
         let each = s.case.boards.first()? / s.case.boards.len() as f32;
-        s.case.spines.iter().find(|p| p.entry > 0 && x >= p.x && x < p.x + p.w && y <= p.y + p.h && y > p.y + p.h - each).map(|p| (p.entry, c))
+        s.case.spines.iter().find(|p| p.entry != 0 && x >= p.x && x < p.x + p.w && y <= p.y + p.h && y > p.y + p.h - each).map(|p| (p.entry, c))
     }
     fn light(&mut self, entry: i64, case: usize) {
+        if entry < 0 { self.light_ghost(entry, case); return; }
         let g = self.app.global::<Drives>();
         let Some((s, t)) = self.drives.stands.get(case).and_then(|s| Some((s, s.disk.titles.iter().find(|t| t.entry == entry)?))) else { self.drives.hot = (0, 0); g.set_hot(0); g.set_hot_in("".into()); g.set_name("".into()); g.set_facts("".into()); return };
         let e = self.entries.iter().find(|e| e.id == entry); let there: Vec<String> = self.drives.stands.iter().filter(|o| o.disk.disk.id != s.disk.disk.id && o.disk.titles.iter().any(|t| t.entry == entry)).map(|o| o.disk.name()).collect();
         let mut facts = format!("{}  ·  {} on {}", size(t.size), plural(t.count, "video"), s.disk.name()); if !there.is_empty() { facts += &format!(", more on {}", there.join(" and ")); }
+        if let Some(m) = moving::line().into_iter().find(|m| m.entry == entry && m.from_id == s.disk.disk.id) { facts += &format!("  ·  {}", line_words(&m)); }
         self.drives.hot = (entry, case); g.set_hot(entry as i32); g.set_hot_in(s.disk.disk.id.as_str().into()); g.set_name(e.map(|e| e.title.as_str()).unwrap_or_default().into()); g.set_facts(facts.into());
+        if let Some(p) = s.case.spines.iter().find(|p| p.entry == entry) { g.set_hot_x(s.x + PAD + p.x + p.w / 2.0); }
+    }
+    /// A title that is on its way to this drive.
+    fn light_ghost(&mut self, entry: i64, case: usize) {
+        let g = self.app.global::<Drives>(); let (Some(s), Some(m)) = (self.drives.stands.get(case), moving::line().into_iter().find(|m| m.entry == -entry)) else { self.light(0, case); return };
+        self.drives.hot = (entry, case); g.set_hot(entry as i32); g.set_hot_in(s.disk.disk.id.as_str().into()); g.set_name(m.title.as_str().into()); g.set_facts(line_words(&m).into());
         if let Some(p) = s.case.spines.iter().find(|p| p.entry == entry) { g.set_hot_x(s.x + PAD + p.x + p.w / 2.0); }
     }
     fn drives_hover(&mut self, x: f32, y: f32) { let to = self.spine_at(x, y).unwrap_or((0, 0)); if to != self.drives.hot { self.light(to.0, to.1); } }
     fn drives_grab(&mut self, x: f32, y: f32) -> bool {
         let Some((entry, case)) = self.spine_at(x, y) else { return false }; self.light(entry, case);
         let s = &self.drives.stands[case]; let Some(p) = s.case.spines.iter().filter(|p| p.entry == entry).min_by(|a, b| (a.x + a.w / 2.0 + s.x + PAD - x).abs().total_cmp(&(b.x + b.w / 2.0 + s.x + PAD - x).abs())) else { return false };
-        let g = self.app.global::<Drives>(); g.set_held(DriveSpine { ghost: false, leaving: false, ..self.drive_spine(p, &s.disk, &[]) }); g.set_home_in(s.disk.disk.id.as_str().into()); g.set_home_x(s.x + PAD + p.x + p.w / 2.0); g.set_home_y(TOP + p.y + p.h / 2.0);
+        let g = self.app.global::<Drives>(); g.set_held(DriveSpine { ghost: false, leaving: false, copied: false, behind: false, ..self.drive_spine(p, &s.disk, &[]) }); g.set_home_in(s.disk.disk.id.as_str().into()); g.set_home_x(s.x + PAD + p.x + p.w / 2.0); g.set_home_y(TOP + p.y + p.h / 2.0);
         true
     }
     fn drives_drag(&mut self, x: f32) {
@@ -106,25 +115,39 @@ impl Ui {
     }
     /// Whether a title can go to that cabinet, and what to say about it.
     fn verdict(&self, (entry, from): (i64, usize), to: usize) -> (bool, String) {
-        let (a, b) = (&self.drives.stands[from].disk, &self.drives.stands[to].disk); let need = a.titles.iter().find(|t| t.entry == entry).map_or(0, |t| t.size);
+        let (a, b) = (&self.drives.stands[from].disk, &self.drives.stands[to].disk); if entry < 0 { return self.back_verdict(-entry, to); } let free = moving::room(&b.disk); let need = a.titles.iter().find(|t| t.entry == entry).map_or(0, |t| t.size);
         if from == to { (false, "Let go over another drive".into()) } else if !a.online { (false, format!("{} isn't plugged in", a.name())) } else if !b.online { (false, format!("{} isn't plugged in", b.name())) }
-        else if b.disk.free < need + moving::spare(&b.disk.letter) { (false, format!("Not enough room on {}: {} free, {} needed", b.name(), size(b.disk.free), size(need))) } else { (true, format!("Move it to {}, {}", b.name(), size(need))) }
+        else if free < need + moving::spare(&b.disk.letter) { (false, format!("Not enough room on {}: {} free, {} needed", b.name(), size(free.max(1)), size(need))) } else { (true, format!("Move it to {}, {}", b.name(), size(need))) }
     }
+    /// What can be done with a title that is still on its way: it can go back.
+    fn back_verdict(&self, entry: i64, to: usize) -> (bool, String) {
+        let b = &self.drives.stands[to].disk; if moving::line().iter().any(|m| m.entry == entry && m.from_id == b.disk.id) { (true, format!("Leave it on {}", b.name())) } else { (false, "Take it back to where it came from".into()) }
+    }
+    /// Takes a title out of the line of moves.
+    pub(super) fn take_back(&mut self, entry: i64) {
+        let d = self.db(); let title = self.entries.iter().find(|e| e.id == entry).map(|e| e.title.clone()).unwrap_or_default();
+        std::thread::spawn(move || { let r = moving::take_out(&d, entry); let _ = disks::refresh(&d); later(move |u| {
+            match u.ok(r) { Some(Some(moving::Out::Copied(gone))) => u.say(&format!("{title} stays where it is. {}", if gone { "The copies are gone." } else { "Another program has a copy open, so that one goes later." })), Some(Some(moving::Out::Behind)) => u.say(&format!("{title} stays where it is.")), Some(None) => u.say(&format!("{title} has been moved already.")), _ => {} }
+            u.changed();
+        }); });
+    }
+    /// The menu's way to do that, if the title is in line.
+    pub(super) fn back_item(&self, entry: i64) -> Option<MenuItem> { moving::line().iter().find(|m| m.entry == entry).map(|m| MenuItem { key: "unmove".into(), label: if m.behind { "Don't move it" } else { "Undo the move" }.into(), danger: false }) }
     fn drives_drop(&mut self, keep: bool) {
         let (held, aim) = (self.drives.held.take(), self.drives.aim.take()); self.app.global::<Drives>().set_target("".into());
-        if let (true, Some(h), Some(a)) = (keep, held, aim) { if h.1 != a { match self.verdict(h, a) { (true, _) => { let id = |i: usize| self.drives.stands[i].disk.disk.id.clone(); let (f, t) = (id(h.1), id(a)); self.ask_move(h.0, &f, &t); } (false, why) => self.say(&format!("{why}.")) } } }
+        if let (true, Some(h), Some(a)) = (keep, held, aim) { if h.1 != a { match self.verdict(h, a) { (true, _) if h.0 < 0 => self.take_back(-h.0), (true, _) => { let id = |i: usize| self.drives.stands[i].disk.disk.id.clone(); let (f, t) = (id(h.1), id(a)); self.ask_move(h.0, &f, &t); } (false, why) => self.say(&format!("{why}.")) } } }
         self.show_drives();
     }
     fn drives_tap(&mut self, x: f32, y: f32, menu: bool) {
         // From the keyboard there is no point, only the title that is lit.
         let hit = if y < 0.0 { (self.drives.hot.0 != 0).then_some(self.drives.hot) } else { self.spine_at(x, y) }; let Some((entry, case)) = hit else { return };
-        if !menu { self.app.set_home("drives".into()); self.open(entry); return; }
-        self.light(entry, case); let from = self.drives.stands[case].disk.disk.id.clone();
+        if !menu { self.app.set_home("drives".into()); self.open(entry.abs()); return; }
+        self.light(entry, case); let entry = entry.abs(); let from = self.drives.stands[case].disk.disk.id.clone();
         let mut v = vec![MenuItem { key: "open".into(), label: "Details".into(), danger: false }]; v.extend(self.move_items(entry, Some(&from)));
         self.app.set_menu_for(entry as i32); self.app.set_menu(model(v));
     }
     fn drives_key(&mut self, k: &str) -> bool {
-        let all: Vec<(f32, cabinet::Spine)> = self.drives.stands.iter().flat_map(|s| s.case.spines.iter().filter(|p| p.entry > 0).map(|p| (s.x, p.clone()))).collect(); let hot = self.drives.hot;
+        let all: Vec<(f32, cabinet::Spine)> = self.drives.stands.iter().flat_map(|s| s.case.spines.iter().filter(|p| p.entry != 0).map(|p| (s.x, p.clone()))).collect(); let hot = self.drives.hot;
         let at = |s: &(f32, cabinet::Spine)| self.drives.stands.iter().position(|c| c.x == s.0).unwrap_or(0);
         let to = match all.iter().position(|s| s.1.entry == hot.0 && at(s) == hot.1) { Some(i) => cabinet::toward(&all, i, k), None => (!all.is_empty()).then_some(0) };
         let Some(i) = to else { return false }; let (e, c) = (all[i].1.entry, at(&all[i])); self.light(e, c); true
@@ -133,6 +156,7 @@ impl Ui {
     // ---- moving
     /// "Move to G Spare" for every drive that is there, from one drive or from all that hold the title.
     fn move_items(&self, entry: i64, from: Option<&str>) -> Vec<MenuItem> {
+        if let Some(b) = self.back_item(entry) { return vec![b]; }
         let all = disks::all(&self.cx.db).unwrap_or_default(); let holds: Vec<&disks::Shown> = all.iter().filter(|s| s.online && from.is_none_or(|f| f == s.disk.id) && s.titles.iter().any(|t| t.entry == entry)).collect();
         holds.iter().flat_map(|a| all.iter().filter(|b| b.online && b.disk.id != a.disk.id).map(|b| MenuItem { key: format!("move {}|{}", a.disk.id, b.disk.id).into(), label: if holds.len() > 1 { format!("Move from {} to {}", a.name(), b.name()) } else { format!("Move to {}", b.name()) }.into(), danger: false })).collect()
     }
@@ -155,7 +179,7 @@ impl Ui {
         moving::enqueue(self.db(), p, |p, r| { let (title, to) = (p.title.clone(), p.to_name.clone()); let jobs = r.is_ok(); later(move |u| {
             let said = match r {
                 Ok(moving::End::Done(l)) if l.count == 0 => format!("{title} is on {to} now. {}", l.told).trim_end().into(), Ok(moving::End::Done(l)) => format!("{title} is on {to} now. {} couldn't be removed yet, because {}.", plural(l.count as i64, "original"), l.why),
-                Ok(moving::End::Cancelled) => format!("Stopped. {title} is where it was."), Err(e) => { note(&format!("moving {title}: {e:#}")); format!("{title} was not moved. {e:#}.") }
+                Ok(moving::End::Copied) => format!("{title} is copied. The originals go when the rest is done."), Ok(moving::End::Cancelled) => format!("Stopped. {title} is where it was."), Err(e) => { note(&format!("moving {title}: {e:#}")); format!("{title} was not moved. {e:#}.") }
             };
             u.say(&said); if jobs { let _ = u.cx.jobs.send(Job::Scan); }
             let d = u.db(); std::thread::spawn(move || { let _ = disks::refresh(&d); later(|u| u.changed()); }); u.changed();
@@ -169,12 +193,14 @@ impl Ui {
     }
     fn move_progress(&self) -> bool {
         let g = self.app.global::<Drives>(); let Some(n) = moving::now() else { g.set_moving("".into()); g.set_moving_more("".into()); return false };
-        let part = if n.total > 0 { n.done as f64 / n.total as f64 } else { 0.0 }; let more = moving::waiting();
+        if n.entry == 0 { return true; } let part = if n.total > 0 { n.done as f64 / n.total as f64 } else { 0.0 }; let (more, copied) = (moving::waiting(), moving::copied());
         g.set_part(part as f32); g.set_moving(format!("Moving {} to {}", n.title, n.to).into());
-        let how = if n.waiting { "copied, waiting until you've stopped watching".into() } else { format!("{:.0}%{}", (part * 100.0).floor(), n.left().map(|s| format!(", {}", soon(s))).unwrap_or_default()) };
-        g.set_moving_more(format!("{how}{}", if more > 0 { format!(", {more} waiting") } else { String::default() }).into()); true
+        let how = if n.waiting { "copied, waiting until you've stopped watching".into() } else if n.copied { "tidying up".into() } else { format!("{:.0}%{}", (part * 100.0).floor(), n.left().map(|s| format!(", {}", soon(s))).unwrap_or_default()) };
+        g.set_moving_more(format!("{how}{}{}", if copied > 0 { format!(", {copied} copied") } else { String::default() }, if more > 0 { format!(", {more} waiting") } else { String::default() }).into()); true
     }
 }
+/// Where a title is in the line of moves.
+fn line_words(m: &moving::Progress) -> String { if m.behind { format!("waiting to go to {}", m.to) } else if m.copied { format!("copied to {}, the originals go when the rest is done", m.to) } else { format!("on its way to {}", m.to) } }
 /// "about 4 min left"
 fn soon(s: f64) -> String { if s < 60.0 { "less than a minute left".into() } else { format!("about {} left", time(s)) } }
 /// What the dialog says: the message, and the warning if there is one.
@@ -184,7 +210,7 @@ fn move_words(p: &moving::Plan, who: &Result<Vec<crate::arr::Home>>, left: i64) 
     if p.targets.iter().any(|t| t.new) { m += " It's a new folder for this shelf."; }
     if p.targets.iter().any(|t| t.used) { m += " What is in it already will show up on the shelf too."; }
     if p.left > 0 { m += &format!(" {} there already and won't be replaced.", if p.left == 1 { "1 small file is".into() } else { format!("{} small files are", p.left) }); }
-    m += "\n\nVitrine copies everything, reads the copies back to check them, and only then removes the originals. You can go on using Vitrine and stop at any time. History and watching order stay.";
+    m += "\n\nVitrine copies everything, reads the copies back to check them, and only then removes the originals. If more titles are in line, the originals stay until all are copied, so you can still take one back. You can go on using Vitrine and stop at any time. History and watching order stay.";
     let warn = match who { Ok(v) if v.is_empty() => String::default(), Ok(v) => { let n = v.iter().map(|h| h.name.as_str()).collect::<Vec<_>>().join(" and "); format!("{n} {} this title. Its path there has to change to the new folder too, or it will think the files are gone and may download them again.", if v.len() == 1 { "manages" } else { "manage" }) }
         Err(_) => "Sonarr or Radarr didn't answer. If one of them manages this title, its path there has to change to the new folder too, or it may download the files again.".into() };
     (m, warn)

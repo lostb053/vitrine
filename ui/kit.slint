@@ -140,7 +140,7 @@ export component Segments inherits Rectangle {
 export component Field inherits Rectangle {
     in-out property <string> text <=> ti.text;
     in property <string> placeholder;
-    in property <bool> secret;
+    in property <bool> secret; in property <length> size: 14px;
     callback accepted(string);
     callback edited(string);
     public function grab() { ti.focus(); }
@@ -149,12 +149,12 @@ export component Field inherits Rectangle {
     clip: true;
     ti := TextInput {
         x: 11px; width: parent.width - 22px; height: parent.height; vertical-alignment: center; single-line: true;
-        color: T.ink; font-family: T.text; font-size: 14px; selection-background-color: T.line; selection-foreground-color: T.ink;
+        color: T.ink; font-family: T.text; font-size: root.size; selection-background-color: T.line; selection-foreground-color: T.ink;
         input-type: root.secret && !self.has-focus ? InputType.password : InputType.text;
         accepted => { root.accepted(self.text); }
         edited => { root.edited(self.text); }
         changed has-focus => { if (!self.has-focus) { root.accepted(self.text); } }
         key-pressed(e) => { if (e.text == Key.Escape) { self.clear-focus(); return accept; } reject }
     }
-    if ti.text == "": Text { x: 11px; height: parent.height; vertical-alignment: center; text: root.placeholder; color: T.dim.with-alpha(0.7); font-family: T.text; font-size: 14px; }
+    if ti.text == "": Text { x: 11px; height: parent.height; vertical-alignment: center; text: root.placeholder; color: T.dim.with-alpha(0.7); font-family: T.text; font-size: root.size; }
 }

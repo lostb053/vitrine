@@ -60,7 +60,7 @@ fn merge(db: &Db, entry: i64, l: &List) -> Result<()> {
         let old: String = t.query_row("SELECT title FROM episodes WHERE entry_id=?1 AND season=?2 AND episode=?3", params![entry, x.season, x.episode], |r| r.get(0)).unwrap_or_default();
         let title = if worth(&x.title) >= worth(&old) && !x.title.is_empty() { &x.title } else { &old };
         t.execute("INSERT INTO episodes(entry_id,season,episode,title,plot,aired) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(entry_id,season,episode) DO UPDATE SET title=excluded.title,plot=COALESCE(NULLIF(excluded.plot,''),plot),aired=COALESCE(NULLIF(excluded.aired,''),aired)",
-            params![entry, x.season, x.episode, title, x.plot, x.aired])?;
+            params![entry, x.season, x.episode, title, x.plot, x.aired])?; meta::hour(&t, entry, x)?;
     }
     if l.whole {
         // Episodes that were announced and then dropped, unless there is a file for them.

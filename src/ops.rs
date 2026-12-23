@@ -52,7 +52,7 @@ pub fn clear_empty(mut d: PathBuf, root: &Path) {
 
 /// Recycles (or, only when the person agreed to it, permanently deletes) the given library files.
 pub fn delete(db: &Db, e: &Entry, files: &[MediaFile], what: &str, permanent: bool, tidy: bool) -> Result<Outcome> {
-    if files.is_empty() { bail!("There are no files to delete."); } still(db, e.id)?;
+    if files.is_empty() { bail!("There are no files to delete."); } still(db, e.id)?; crate::lines::let_go();
     let mut out = Outcome { done: 0, size: 0, failed: vec![] };
     let (mut gone, mut bin, mut ids, mut dirs) = (vec![], Vec::<PathBuf>::new(), vec![], HashSet::new());
     for f in files {
@@ -112,7 +112,7 @@ pub fn valid_name(n: &str) -> Result<()> {
 
 /// Renames the video and the files that share its name. `name` has no extension.
 pub fn rename(db: &Db, f: &MediaFile, name: &str) -> Result<()> {
-    valid_name(name)?; still(db, f.entry_id)?;
+    valid_name(name)?; still(db, f.entry_id)?; crate::lines::let_go();
     let from = f.path();
     if !from.is_file() { bail!("The file isn't there right now."); }
     let ext = from.extension().unwrap_or_default().to_string_lossy().to_string();

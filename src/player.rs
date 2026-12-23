@@ -45,30 +45,37 @@ pub fn resume_point(q: &[MediaFile]) -> usize {
     }
 }
 
-pub enum Signal { Fullscreen(bool), Window(String), Playing, Closed(Option<String>) }
+/// What the controls ask for that takes a while: a picture for the seek bar, or a scene to save.
+struct Asks { thumb: crossbeam_channel::Sender<f64>, scene: crossbeam_channel::Sender<(f64, f64)> }
+/// Where the first file starts.
+#[derive(Debug, Clone, Copy, PartialEq)] pub enum From { Resume, Start, Second(f64) }
+pub enum Signal { Fullscreen(bool), Window(String), Playing, /** Something to say once the player is gone. */ Note(String), /** Show the scene that was saved last. */ Scene, Closed(Option<String>) }
 
 pub struct Player { mpv: Mpv, thumbs: Arc<Mutex<Option<Thumbs>>>, closing: Arc<AtomicBool>, state: Arc<Mutex<State>>, db: Db, /** Its files stay where they are until this is gone. */ _here: crate::moving::Watching }
-struct State { track: Tracker, queue: Vec<MediaFile>, speed: f64, loaded: bool, seen_any: bool, entry: i64, error: Option<String> }
+struct State { track: Tracker, queue: Vec<MediaFile>, speed: f64, loaded: bool, seen_any: bool, entry: i64, error: Option<String>, /** A file only opened to hear one line again keeps its place. */ visit: Option<i64> }
 
 pub struct Setup<'a> { pub exe: &'a Path, pub config: &'a Path, pub cache: &'a Path, pub wid: isize, pub extra: Vec<String>, /** The app itself is full screen. */ pub full: bool }
 
 impl Player {
-    pub fn play(db: &Db, set: Setup, entry: &Entry, start: Option<i64>, from_start: bool, signal: impl Fn(Signal) + Send + Sync + 'static) -> Result<Self> {
+    pub fn play(db: &Db, set: Setup, entry: &Entry, start: Option<i64>, from: From, signal: impl Fn(Signal) + Send + Sync + 'static) -> Result<Self> {
         let here = crate::moving::watching(entry.id); let files = db.files(entry.id)?;
         if let Some(f) = files.iter().find(|f| Some(f.id) == start) { if !f.online { bail!("The drive with this file is not connected."); } }
         let (q, at) = queue(&files, start, !db.on("skip_specials"));
         if q.is_empty() { bail!("Nothing to play. The drive may not be connected."); }
-        let state = Arc::new(Mutex::new(State { track: Tracker::new(db.num("threshold") / 100.0), queue: q.clone(), speed: 1.0, loaded: false, seen_any: false, entry: entry.id, error: None }));
+        let state = Arc::new(Mutex::new(State { track: Tracker::new(db.num("threshold") / 100.0), queue: q.clone(), speed: 1.0, loaded: false, seen_any: false, entry: entry.id, error: None, visit: matches!(from, From::Second(_)).then_some(q[at].id) }));
         let closing = Arc::new(AtomicBool::new(false));
         let thumbs: Arc<Mutex<Option<Thumbs>>> = Arc::default();
-        let (tx, rx) = crossbeam_channel::unbounded::<f64>();
+        let (thumb, rx) = crossbeam_channel::unbounded::<f64>(); let (scene, cuts) = crossbeam_channel::unbounded(); let asks = Asks { thumb, scene };
         let signal = Arc::new(signal);
 
         let (st, d, sg, cl) = (state.clone(), db.clone(), signal.clone(), closing.clone());
-        let mpv = Mpv::start(set.exe, set.config, Some(set.wid), &options(db, &set, entry), move |e| on_event(e, &st, &d, &*sg, &cl, &tx))?;
+        let mpv = Mpv::start(set.exe, set.config, Some(set.wid), &options(db, &set, entry), move |e| on_event(e, &st, &d, &*sg, &cl, &asks))?;
 
         mpv.set("user-data/vitrine", overlay(db, entry, &files, &q, set.full)?)?;
-        load(&mpv, entry, &q, at, from_start)?;
+        load(&mpv, entry, &q, at, from)?;
+
+        let job = Cutter { mpv: mpv.clone(), db: db.clone(), exe: set.exe.into(), entry: entry.clone(), queue: q, closing: closing.clone() };
+        std::thread::spawn(move || while let Ok((a, b)) = cuts.recv() { job.cut(a, b, signal.clone()); });
 
         // Thumbnails are fetched on their own thread; only the newest request matters.
         let (th, m2, st2, exe, cache) = (thumbs.clone(), mpv.clone(), state.clone(), set.exe.to_path_buf(), set.cache.to_path_buf());
@@ -83,7 +90,7 @@ impl Player {
         });
         Ok(Self { mpv, thumbs, closing, state, db: db.clone(), _here: here })
     }
-    #[cfg(debug_assertions)] pub fn mpv(&self) -> &Mpv { &self.mpv }
+    pub fn mpv(&self) -> &Mpv { &self.mpv }
     /// Saves where we are, then stops mpv.
     pub fn close(&self) {
         self.closing.store(true, Ordering::SeqCst);
@@ -108,31 +115,33 @@ fn overlay(db: &Db, entry: &Entry, files: &[MediaFile], q: &[MediaFile], full: b
     let c = entry.color; let bgr = format!("{:02X}{:02X}{:02X}", c & 255, (c >> 8) & 255, (c >> 16) & 255);
     let gaps = crate::next::gaps(files, &db.listing(entry.id)?, !db.on("skip_specials"), q);
     let left = |g: &Option<crate::next::Gap>| match g { Some(crate::next::Gap::Missing(c, _)) => format!("{c} missing"), Some(crate::next::Gap::Away(c, _)) => format!("{c} unplugged"), None => String::default() };
-    let items: Vec<Value> = q.iter().zip(&gaps).map(|(f, g)| json!({"gap": left(g), "label": label(f), "title": if f.title.is_empty() && f.kind != "episode" { stem(f) } else { f.title.clone() }, "show": entry.title, "season": f.season.unwrap_or(-1), "dur": f.duration, "watched": f.watched})).collect();
-    Ok(json!({"queue": items, "accent": if c == 0 { "BFD68F".into() } else { bgr }, "upnext": db.num("upnext"), "autoplay": db.on("autoplay"), "full": full}))
+    let sting = |f: &MediaFile| if f.kind == "movie" && entry.kind == "movie" { crate::stings::of(db, entry.id) } else { "" };
+    let items: Vec<Value> = q.iter().zip(&gaps).map(|(f, g)| json!({"gap": left(g), "sting": sting(f), "label": label(f), "title": if f.title.is_empty() && f.kind != "episode" { stem(f) } else { f.title.clone() }, "show": entry.title, "season": f.season.unwrap_or(-1), "dur": f.duration, "watched": f.watched})).collect();
+    Ok(json!({"queue": items, "accent": if c == 0 { "BFD68F".into() } else { bgr }, "upnext": db.num("upnext"), "autoplay": db.on("autoplay"), "motion": db.on("motion") && crate::win::animations(), "full": full}))
 }
 /// Lines the files up in mpv and starts at one of them.
-fn load(mpv: &Mpv, entry: &Entry, q: &[MediaFile], at: usize, from_start: bool) -> Result<()> {
+fn load(mpv: &Mpv, entry: &Entry, q: &[MediaFile], at: usize, from: From) -> Result<()> {
     for (i, f) in q.iter().enumerate() {
         let mut o = serde_json::Map::new();
         o.insert("force-media-title".into(), json!(format!("{} \u{2013} {}", entry.title, label(f))));
-        if f.position > 5.0 && !(from_start && i == at) { o.insert("start".into(), json!(format!("{:.2}", f.position))); }
+        // A line is easier to follow with a breath before it.
+        let start = match from { From::Second(t) if i == at => (t - 1.2).max(0.0), From::Start if i == at => 0.0, _ => f.position }; if start > 5.0 || (i == at && start > 0.0 && from != From::Resume) { o.insert("start".into(), json!(format!("{start:.2}"))); }
         mpv.cmd(json!({"name": "loadfile", "url": f.path().to_string_lossy(), "flags": "append", "options": o}))?;
     }
     mpv.set("playlist-pos", json!(at))
 }
 fn stem(f: &MediaFile) -> String { Path::new(&f.rel).file_stem().map(|s| s.to_string_lossy().into()).unwrap_or_default() }
 
-fn on_event(e: Event, st: &Mutex<State>, db: &Db, signal: &dyn Fn(Signal), closing: &AtomicBool, thumb: &crossbeam_channel::Sender<f64>) {
+fn on_event(e: Event, st: &Mutex<State>, db: &Db, signal: &dyn Fn(Signal), closing: &AtomicBool, asks: &Asks) {
     // The lock ends with this statement, so the receiver of the signal is free to use the player.
-    let out = react(e, &mut st.lock(), db, closing, thumb);
+    let out = react(e, &mut st.lock(), db, closing, asks);
     if let Some(x) = out { signal(x); }
 }
 fn save(db: &Db, p: Option<crate::track::Progress>) { if let Some(p) = p { if let Err(e) = db.progress(&p) { crate::note(&format!("saving progress: {e:#}")); } } }
 /// True for the first caller only, so the player is closed once.
 fn first_close(closing: &AtomicBool) -> bool { !closing.swap(true, Ordering::SeqCst) }
 
-fn react(e: Event, s: &mut State, db: &Db, closing: &AtomicBool, thumb: &crossbeam_channel::Sender<f64>) -> Option<Signal> {
+fn react(e: Event, s: &mut State, db: &Db, closing: &AtomicBool, asks: &Asks) -> Option<Signal> {
     match e {
         Event::Prop(n, v) => return react_prop(&n, &v, s, db, closing),
         Event::FileLoaded => { s.loaded = true; s.seen_any = true; s.error = None; return Some(Signal::Playing); }
@@ -140,7 +149,8 @@ fn react(e: Event, s: &mut State, db: &Db, closing: &AtomicBool, thumb: &crossbe
         Event::Message(a) => match a.first().map(|x| x.as_str()) {
             Some("vitrine-close") => return first_close(closing).then_some(Signal::Closed(None)),
             Some("vitrine-window") => return a.get(1).map(|w| Signal::Window(w.clone())),
-            Some("vitrine-thumb") => if let Some(t) = a.get(1).and_then(|t| t.parse().ok()) { let _ = thumb.send(t); },
+            Some("vitrine-thumb") => if let Some(t) = a.get(1).and_then(|t| t.parse().ok()) { let _ = asks.thumb.send(t); },
+            Some(k) if k.starts_with("vitrine-scene") => return on_scene(&a, asks),
             Some("vitrine-lang") => if let (Some(k), Some(l)) = (a.get(1), a.get(2)) {
                 let col = if k == "audio" { "alang" } else { "slang" };
                 let _ = db.lock().execute(&format!("UPDATE entries SET {col}=?2 WHERE id=?1"), rusqlite::params![s.entry, l]);
@@ -150,6 +160,11 @@ fn react(e: Event, s: &mut State, db: &Db, closing: &AtomicBool, thumb: &crossbe
         Event::Gone => { save(db, s.track.close()); return first_close(closing).then_some(Signal::Closed(None)); }
         Event::StartFile => {}
     }
+    None
+}
+fn on_scene(a: &[String], asks: &Asks) -> Option<Signal> {
+    let n = |i: usize| a.get(i).and_then(|t| t.parse::<f64>().ok());
+    match a[0].as_str() { "vitrine-scene-stop" => crate::scenes::stop(), "vitrine-scene-show" => return Some(Signal::Scene), _ => if let (Some(from), Some(to)) = (n(1), n(2)) { let _ = asks.scene.send((from, to)); } }
     None
 }
 fn react_prop(name: &str, v: &serde_json::Value, s: &mut State, db: &Db, closing: &AtomicBool) -> Option<Signal> {
@@ -167,9 +182,28 @@ fn react_prop(name: &str, v: &serde_json::Value, s: &mut State, db: &Db, closing
 fn opened(path: &str, s: &mut State, db: &Db) {
     let want = path.replace('/', "\\").to_lowercase();
     if let Some(i) = s.queue.iter().position(|f| f.path().to_string_lossy().to_lowercase() == want) {
+        if s.visit.take() == Some(s.queue[i].id) { return; }
         // Fresh numbers: the same episode may have been played earlier in this session.
         let f = db.file(s.queue[i].id).ok().flatten().unwrap_or_else(|| s.queue[i].clone());
         s.track.open(f.id, f.duration, f.position, f.played);
+    }
+}
+
+/// Hands scenes over to be saved, and tells the player how that goes.
+struct Cutter { mpv: Mpv, db: Db, exe: PathBuf, entry: Entry, queue: Vec<MediaFile>, closing: Arc<AtomicBool> }
+impl Cutter {
+    fn cut(&self, from: f64, to: f64, signal: Arc<impl Fn(Signal) + Send + Sync + 'static>) {
+        use crate::scenes::{enqueue, Word}; let (m, closing) = (self.mpv.clone(), self.closing.clone());
+        let tell = move |w: Word| {
+            let (kind, what) = match w { Word::Part(p) => ("part", format!("{p:.3}")), Word::Saved(p) => ("saved", p.file_stem().unwrap_or_default().to_string_lossy().into()), Word::Stopped => ("stopped", String::default()), Word::Failed(e) => ("failed", e) };
+            if !closing.load(Ordering::SeqCst) { let _ = m.cmd(json!(["script-message-to", "vitrine", "vitrine-scene-state", kind, what])); }
+            else if kind == "saved" { signal(Signal::Note(format!("Saved {what}."))); } else if kind == "failed" { signal(Signal::Note(format!("The scene wasn't saved. {what}"))); }
+        };
+        match self.plan(from, to) { Ok(c) => enqueue(c, tell), Err(e) => { crate::note(&format!("saving a scene: {e:#}")); tell(Word::Failed(e.to_string())); } }
+    }
+    fn plan(&self, from: f64, to: f64) -> Result<crate::scenes::Cut> {
+        let at = self.mpv.get("playlist-pos")?.as_u64().unwrap_or(0) as usize; let Some(f) = self.queue.get(at) else { bail!("Nothing is playing.") };
+        Ok(crate::scenes::Cut { exe: self.exe.clone(), file: f.path(), from, to: to.min(from + crate::scenes::LONGEST), dir: crate::scenes::folder(&self.db), name: crate::scenes::name(&self.entry.title, &label(f), from), looks: crate::scenes::looks(&self.mpv, &crate::update::mpv_get(&self.db, "mpv.subpos"))?, _here: crate::moving::watching(self.entry.id) })
     }
 }
 

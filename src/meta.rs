@@ -14,7 +14,9 @@ pub static HTTP: LazyLock<ureq::Agent> = LazyLock::new(|| ureq::Agent::config_bu
 #[derive(Debug, Clone, Default)]
 pub struct Candidate { pub provider: String, pub id: String, pub title: String, pub alt: Vec<String>, pub year: Option<i32>, pub kind: String, pub plot: String, pub poster: String, pub score: f64 }
 #[derive(Debug, Clone, Default)]
-pub struct Ep { pub season: i32, pub episode: i32, pub title: String, pub plot: String, pub aired: String }
+pub struct Ep { pub season: i32, pub episode: i32, pub title: String, pub plot: String, pub aired: String, /** The exact moment it's shown, or 0 if only the day is known. */ pub at: i64 }
+/// A moment like "2026-12-23T20:00:00Z", or 0.
+pub fn moment(v: &Value) -> i64 { v.as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map_or(0, |t| t.timestamp()) }
 #[derive(Debug, Clone, Default)]
 pub struct Meta {
     pub provider: String, pub id: String, pub title: String, pub year: Option<i32>, pub plot: String, pub genres: String, pub people: String, pub status: String,
@@ -67,7 +69,7 @@ pub const MAYBE: f64 = 0.55;
 
 // ---- TMDB
 const TMDB: &str = "https://api.themoviedb.org/3";
-fn tmdb(db: &Db, path: &str, q: &[(&str, &str)]) -> Result<Value> {
+pub fn tmdb(db: &Db, path: &str, q: &[(&str, &str)]) -> Result<Value> {
     let base = crate::address(TMDB, "VITRINE_TMDB");
     let k = db.get("tmdb_key");
     if k.is_empty() { bail!("no TMDB key"); }
@@ -100,7 +102,7 @@ fn tmdb_seasons(db: &Db, id: &str, show: &Value, seasons: &[i32]) -> Result<Vec<
     let now = ["last_episode_to_air", "next_episode_to_air"].into_iter().filter_map(|k| show[k]["season_number"].as_i64()).map(|n| n as i32); let mut out = vec![];
     for n in seasons.iter().copied().chain(now).collect::<std::collections::BTreeSet<_>>() {
         let x = match tmdb(db, &format!("/tv/{id}/season/{n}"), &[]) { Ok(x) => x, Err(e) if matches!(e.downcast_ref(), Some(ureq::Error::StatusCode(404))) => continue, Err(e) => return Err(e) };
-        out.extend(x["episodes"].as_array().into_iter().flatten().map(|e| Ep { season: n, episode: e["episode_number"].as_i64().unwrap_or(0) as i32, title: s(&e["name"]), plot: s(&e["overview"]), aired: s(&e["air_date"]) }));
+        out.extend(x["episodes"].as_array().into_iter().flatten().map(|e| Ep { season: n, episode: e["episode_number"].as_i64().unwrap_or(0) as i32, title: s(&e["name"]), plot: s(&e["overview"]), aired: s(&e["air_date"]), at: 0 }));
     }
     Ok(out)
 }
@@ -120,7 +122,7 @@ fn maze_meta(id: &str) -> Result<Meta> {
     Ok(Meta { provider: "TVmaze".into(), id: id.into(), title: s(&v["name"]), year: year(&v["premiered"]), plot: strip_html(&s(&v["summary"])), genres: names(&v["genres"], "", 4),
         people: e["cast"].as_array().map(|a| a.iter().filter_map(|c| c["person"]["name"].as_str()).take(8).collect::<Vec<_>>().join(", ")).unwrap_or_default(), status: s(&v["status"]), rating: v["rating"]["average"].as_f64(),
         poster: s(&v["image"]["original"]), backdrop: back, tvdb: v["externals"]["thetvdb"].as_i64(), tmdb: None, imdb: s(&v["externals"]["imdb"]),
-        episodes: e["episodes"].as_array().into_iter().flatten().map(|x| Ep { season: x["season"].as_i64().unwrap_or(0) as i32, episode: x["number"].as_i64().unwrap_or(0) as i32, title: s(&x["name"]), plot: strip_html(&s(&x["summary"])), aired: s(&x["airdate"]) }).collect() })
+        episodes: e["episodes"].as_array().into_iter().flatten().map(|x| Ep { season: x["season"].as_i64().unwrap_or(0) as i32, episode: x["number"].as_i64().unwrap_or(0) as i32, title: s(&x["name"]), plot: strip_html(&s(&x["summary"])), aired: s(&x["airdate"]), at: if s(&x["airtime"]).is_empty() { 0 } else { moment(&x["airstamp"]) } }).collect() })
 }
 
 // ---- AniList (no key needed)
@@ -129,7 +131,7 @@ fn anilist(q: &str, vars: Value) -> Result<Value> { Ok(HTTP.post("https://graphq
 fn ani_title(m: &Value) -> String { let e = s(&m["title"]["english"]); if e.is_empty() { s(&m["title"]["romaji"]) } else { e } }
 /// AniList knows no names, only when each episode is shown. It counts every season as a title of its own, so this is only of use for the first.
 fn ani_dates(m: &Value) -> Vec<Ep> {
-    m["airingSchedule"]["nodes"].as_array().into_iter().flatten().filter_map(|n| Some(Ep { season: 1, episode: n["episode"].as_i64()? as i32, aired: chrono::DateTime::from_timestamp(n["airingAt"].as_i64()?, 0)?.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string(), ..Default::default() })).collect()
+    m["airingSchedule"]["nodes"].as_array().into_iter().flatten().filter_map(|n| Some(Ep { season: 1, episode: n["episode"].as_i64()? as i32, aired: chrono::DateTime::from_timestamp(n["airingAt"].as_i64()?, 0)?.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string(), at: n["airingAt"].as_i64()?, ..Default::default() })).collect()
 }
 fn ani_search(title: &str) -> Result<Vec<Candidate>> {
     let v = anilist(&format!("query($q:String){{Page(perPage:10){{media(search:$q,type:ANIME){{{ANI}}}}}}}"), json!({"q": title}))?;
@@ -291,14 +293,19 @@ fn local_poster(file: &Path) -> Option<PathBuf> {
     std::iter::once(d).chain(up).flat_map(|d| ["poster.jpg", "folder.jpg", "cover.jpg", "poster.png"].map(|n| d.join(n))).find(|p| p.is_file())
 }
 
+/// Notes when an episode is shown, or forgets it.
+pub fn hour(t: &rusqlite::Transaction, entry: i64, x: &Ep) -> Result<()> {
+    if x.at > 0 { t.execute("INSERT OR REPLACE INTO airs(entry_id,season,episode,at) VALUES(?1,?2,?3,?4)", params![entry, x.season, x.episode, x.at])?; } else { t.execute("DELETE FROM airs WHERE entry_id=?1 AND season=?2 AND episode=?3", params![entry, x.season, x.episode])?; }
+    Ok(())
+}
 pub fn apply(db: &Db, art: &Path, e: &Entry, m: &Meta, state: &str, file: &Option<PathBuf>) -> Result<()> {
     {
         let mut c = db.lock(); let t = c.transaction()?;
         let n = t.execute("UPDATE entries SET title=?2,sort_title=?3,year=COALESCE(?4,year),match=?5,provider=?6,provider_id=?7,tvdb=?8,tmdb=?9,imdb=?10,plot=?11,genres=?12,people=?13,status=?14,rating=?15,tried=?16
             WHERE id=?1 AND (match!='manual' OR ?5='manual')", params![e.id, if m.title.is_empty() { &e.title } else { &m.title }, crate::parse::sort_key(if m.title.is_empty() { &e.title } else { &m.title }), m.year, state, m.provider, m.id, m.tvdb, m.tmdb, m.imdb, m.plot, m.genres, m.people, m.status, m.rating, now()])?; t.execute("UPDATE entries SET listed=?2 WHERE id=?1", [e.id, now()])?;
         if n == 0 { return Ok(()); }
-        t.execute("DELETE FROM episodes WHERE entry_id=?1", [e.id])?;
-        for x in &m.episodes { if x.episode > 0 { t.execute("INSERT OR REPLACE INTO episodes VALUES(?1,?2,?3,?4,?5,?6)", params![e.id, x.season, x.episode, x.title, x.plot, x.aired])?; } }
+        t.execute("DELETE FROM episodes WHERE entry_id=?1", [e.id])?; t.execute("DELETE FROM airs WHERE entry_id=?1", [e.id])?;
+        for x in &m.episodes { if x.episode > 0 { t.execute("INSERT OR REPLACE INTO episodes VALUES(?1,?2,?3,?4,?5,?6)", params![e.id, x.season, x.episode, x.title, x.plot, x.aired])?; hour(&t, e.id, x)?; } }
         t.commit()?;
     }
     let poster = if m.poster.is_empty() { file.as_deref().and_then(local_poster).and_then(|p| std::fs::read(p).ok()) } else { download(&m.poster).map_err(|x| crate::note(&format!("poster for {}: {x:#}", m.title))).ok() };
