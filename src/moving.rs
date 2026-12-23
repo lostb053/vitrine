@@ -278,7 +278,7 @@ fn write(i: &Item, tmp: &Path) -> Result<Vec<u8>> {
         dst.write_all(&buf[..n])?; sum.update(&buf[..n]); advance(n as i64, false); give_way(t); slow();
     }
     if left != 0 { bail!("The file changed while it was copied"); }
-    let mut t = std::fs::FileTimes::new().set_modified(meta.modified()?); if let Ok(c) = meta.created() { t = t.set_created(c); }
+    let mut t = std::fs::FileTimes::default().set_modified(meta.modified()?); if let Ok(c) = meta.created() { t = t.set_created(c); }
     dst.set_times(t)?; dst.sync_all()?;
     Ok(sum.finalize().to_vec())
 }
