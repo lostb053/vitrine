@@ -53,11 +53,7 @@ pub fn run(paths: Paths) -> Result<()> {
     let app = App::new()?;
     let (jobs, jrx) = crossbeam_channel::unbounded();
     let cx = Cx { db: db.clone(), paths: paths.clone(), jobs, lines: Arc::new(crate::lines::open(&paths.lines())?) };
-    let (dtx, drx) = crossbeam_channel::unbounded::<(i64, String)>();
-    for _ in 0..3 { let (rx, art) = (drx.clone(), paths.art()); std::thread::spawn(move || while let Ok((id, name)) = rx.recv() {
-        let img = image::open(art.join(&name)).map(|i| i.to_rgb8());
-        later(move |u| match img { Ok(i) => { let b = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(i.as_raw(), i.width(), i.height()); u.got_poster(id, name, Image::from_rgb8(b)); } Err(e) => { u.asked.remove(&id); note(&format!("poster {name}: {e}")); } });
-    }); }
+    let dtx = decoders(&paths.art());
 
     app.set_sections(strs(settings::SECTIONS));
     let last: i64 = db.get("tab").parse().unwrap_or(1);
@@ -72,23 +68,39 @@ pub fn run(paths: Paths) -> Result<()> {
     app.invoke_focus_shelf();
     Timer::single_shot(Duration::from_millis(60), || { ui(|u| { if let Some(h) = win::slint_hwnd(u.app.window()) { win::frameless(h); win::dark_titlebar(h); } u.fill(); }); });
 
-    let (d, p) = (db.clone(), paths.clone());
-    std::thread::spawn(move || { // daily backup
-        let newest = std::fs::read_dir(p.backups()).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "db")).filter_map(|e| e.metadata().ok()?.modified().ok()).max();
-        if newest.and_then(|t| t.elapsed().ok()).is_none_or(|e| e > Duration::from_secs(86400)) && !d.tabs().unwrap_or_default().is_empty() { if let Err(e) = d.backup(&p.backups(), 10) { note(&format!("backup: {e:#}")); } }
-    });
+    daily_backup(&cx);
     worker::start(cx.clone(), jrx, |n| later(move |u| match n { News::Status(s) => u.app.set_status(s.into()), News::Changed => u.changed(), News::Say(s) => u.say(&s) }));
     crate::lines::start(db.clone(), cx.lines.clone(), |n| later(move |u| u.lines_left(n))); cx.lines.wake();
     if db.on("scan_on_start") { let _ = cx.jobs.send(Job::Scan); }
     #[cfg(debug_assertions)] if std::env::var_os("VITRINE_DRIVE").is_some() { drive(); }
 
-    app.window().on_close_requested(|| {
-        if ui(|u| { let ask = moving::now().is_some() && !matches!(u.pending, Pending::Quit); if ask { u.ask("confirm", "Stop the move and close?", "A title is on its way to another drive. Closing stops that. Nothing is lost: it stays complete where it was.", "", "Stop and close", Pending::Quit); } ask }) == Some(true) { return slint::CloseRequestResponse::KeepWindowShown; }
-        ui(|u| if let Some(p) = u.player.take() { p.close(); }); let _ = slint::quit_event_loop(); slint::CloseRequestResponse::HideWindow });
+    app.window().on_close_requested(closing);
     slint::run_event_loop_until_quit()?;
     if let Some(p) = ui(|u| u.player.take()).flatten() { p.close(); }
     moving::stop();
     Ok(())
+}
+/// Three threads that decode posters as they are asked for.
+fn decoders(art: &std::path::Path) -> crossbeam_channel::Sender<(i64, String)> {
+    let (tx, rx) = crossbeam_channel::unbounded::<(i64, String)>();
+    for _ in 0..3 { let (rx, art) = (rx.clone(), art.to_path_buf()); std::thread::spawn(move || while let Ok((id, name)) = rx.recv() {
+        let img = image::open(art.join(&name)).map(|i| i.to_rgb8());
+        later(move |u| match img { Ok(i) => { let b = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(i.as_raw(), i.width(), i.height()); u.got_poster(id, name, Image::from_rgb8(b)); } Err(e) => { u.asked.remove(&id); note(&format!("poster {name}: {e}")); } });
+    }); }
+    tx
+}
+/// Backs the library up in the background if the newest copy is more than a day old.
+fn daily_backup(cx: &Cx) {
+    let (d, p) = (cx.db.clone(), cx.paths.clone());
+    std::thread::spawn(move || {
+        let newest = std::fs::read_dir(p.backups()).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "db")).filter_map(|e| e.metadata().ok()?.modified().ok()).max();
+        if newest.and_then(|t| t.elapsed().ok()).is_none_or(|e| e > Duration::from_secs(86400)) && !d.tabs().unwrap_or_default().is_empty() { if let Err(e) = d.backup(&p.backups(), 10) { note(&format!("backup: {e:#}")); } }
+    });
+}
+/// The window is about to close. A move on its way is asked about first.
+fn closing() -> slint::CloseRequestResponse {
+    if ui(|u| { let ask = moving::now().is_some() && !matches!(u.pending, Pending::Quit); if ask { u.ask("confirm", "Stop the move and close?", "A title is on its way to another drive. Closing stops that. Nothing is lost: it stays complete where it was.", "", "Stop and close", Pending::Quit); } ask }) == Some(true) { return slint::CloseRequestResponse::KeepWindowShown; }
+    ui(|u| if let Some(p) = u.player.take() { p.close(); }); let _ = slint::quit_event_loop(); slint::CloseRequestResponse::HideWindow
 }
 
 impl Ui {
