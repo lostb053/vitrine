@@ -127,7 +127,7 @@ impl Ui {
     pub(super) fn take_back(&mut self, entry: i64) {
         let d = self.db(); let title = self.entries.iter().find(|e| e.id == entry).map(|e| e.title.clone()).unwrap_or_default();
         std::thread::spawn(move || { let r = moving::take_out(&d, entry); let _ = disks::refresh(&d); later(move |u| {
-            match u.ok(r) { Some(Some(moving::Out::Copied)) => u.say(&format!("{title} stays where it is. The copies are gone.")), Some(Some(moving::Out::Behind)) => u.say(&format!("{title} stays where it is.")), Some(None) => u.say(&format!("{title} has been moved already.")), _ => {} }
+            match u.ok(r) { Some(Some(moving::Out::Copied(gone))) => u.say(&format!("{title} stays where it is. {}", if gone { "The copies are gone." } else { "Another program has a copy open, so that one goes later." })), Some(Some(moving::Out::Behind)) => u.say(&format!("{title} stays where it is.")), Some(None) => u.say(&format!("{title} has been moved already.")), _ => {} }
             u.changed();
         }); });
     }

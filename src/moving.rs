@@ -60,7 +60,7 @@ pub struct Left { pub count: usize, pub why: String, /** What came of telling So
 #[derive(Debug, PartialEq)]
 pub enum End { Done(Left), /** The copies are there, and the originals stay until the rest of the line is copied, too. */ Copied, Cancelled }
 /// Where a title was in line when it was taken out.
-#[derive(Debug, Clone, Copy, PartialEq)] pub enum Out { Behind, Running, Copied }
+#[derive(Debug, Clone, Copy, PartialEq)] pub enum Out { Behind, Running, /** False if a copy couldn't be removed yet. */ Copied(bool) }
 
 static QUEUE: Mutex<VecDeque<Plan>> = Mutex::new(VecDeque::new());
 /// What is copied and waits for the rest of the line, with its number in the library.
@@ -226,7 +226,7 @@ pub fn take_out(db: &Db, entry: i64) -> Result<Option<Out>> {
     { let mut q = QUEUE.lock(); if let Some(i) = q.iter().position(|p| p.entry == entry) { q.remove(i); return Ok(Some(Out::Behind)); } }
     if stop_now(entry) { return Ok(Some(Out::Running)); }
     let _one = scan::COMPARING.lock(); let taken = { let mut c = COPIED.lock(); c.iter().position(|c| c.1.entry == entry).map(|i| c.remove(i)) };
-    let Some((id, _)) = taken else { return Ok(stop_now(entry).then_some(Out::Running)) }; give_up(db, id)?; Ok(Some(Out::Copied))
+    let Some((id, _)) = taken else { return Ok(stop_now(entry).then_some(Out::Running)) }; give_up(db, id)?; Ok(Some(Out::Copied(!rows(db)?.iter().any(|r| r.0 == id))))
 }
 /// Stops the move that is running if it's this title's.
 fn stop_now(entry: i64) -> bool { let now = NOW.lock(); let it = now.as_ref().is_some_and(|n| n.entry == entry); if it { cancel(); } it }
@@ -254,7 +254,8 @@ pub fn enqueue(db: Db, p: Plan, tell: impl Fn(&Plan, Result<End>) + Send + 'stat
 enum Step { Copy(Plan), Finish(i64, Plan) }
 /// What to do now: copy the next one in line. Once all are copied, or if a drive has no room before that, the originals of one that is copied go.
 fn next() -> Option<Step> {
-    let front = QUEUE.lock().front().cloned().filter(tight); let mut now = NOW.lock(); CANCEL.store(false, SeqCst);
+    // A sleeping drive takes its time to say how much room it has, so nobody has to wait for the line meanwhile.
+    let front = QUEUE.lock().front().cloned(); let front = front.filter(tight); let mut now = NOW.lock(); CANCEL.store(false, SeqCst);
     if CLOSING.load(SeqCst) { *now = None; return None; }
     let first = front.and_then(|p| ready(|q| q.from == p.to)).map(|(id, p)| Step::Finish(id, p));
     let s = first.or_else(|| QUEUE.lock().pop_front().map(Step::Copy)).or_else(|| ready(|_| true).map(|(id, p)| Step::Finish(id, p)));
@@ -471,16 +472,24 @@ fn located(mut p: Plan) -> (Plan, bool, bool) {
     (p, a.is_some(), b.is_some())
 }
 
-/// Files a scan has to leave alone: copies that aren't complete yet, and originals that are about to go.
+/// Files a scan has to leave alone: copies that aren't complete yet, originals that are about to go, and copies of a move that was given up.
 pub fn in_between(db: &Db) -> Result<HashSet<String>> {
-    Ok(rows(db)?.into_iter().filter(|r| matches!(r.1, State::Copying | State::Copied | State::Removing)).flat_map(|(_, state, p)| { let p = located(p).0; p.items.into_iter().map(move |i| low(if state == State::Removing { &i.from } else { &i.to })) }).collect())
+    let mut v = HashSet::new();
+    for (_, state, p) in rows(db)? {
+        // The title may have moved to the very same place since then.
+        let theirs = |i: &Item| state != State::Clearing || low(&placed(db, i, &i.from)) != low(&i.to);
+        if state != State::Telling { v.extend(located(p).0.items.iter().filter(|i| theirs(i)).map(|i| low(if state == State::Removing { &i.from } else { &i.to }))); }
+    }
+    Ok(v)
 }
 
+/// In line or running. A title passes from one to the other under this lock, so it's never seen in neither.
+fn ours(id: i64) -> bool { let c = COPIED.lock(); id == ACTIVE.load(SeqCst) || c.iter().any(|c| c.0 == id) }
 /// Ends the moves that were cut short, as far as the drives that are there allow. Does nothing to those in line.
 pub fn recover(db: &Db) -> Result<()> {
     {
         let _one = scan::COMPARING.lock();
-        for (id, ..) in rows(db)? { if id != ACTIVE.load(SeqCst) && !COPIED.lock().iter().any(|c| c.0 == id) { settle(db, id)?; } }
+        for (id, ..) in rows(db)? { if !ours(id) { settle(db, id)?; } }
     }
     for (id, state, p) in rows(db)? { if state == State::Telling && id != ACTIVE.load(SeqCst) { tell(db, id, &p)?; } }
     Ok(())
@@ -533,17 +542,19 @@ fn undo(db: &Db, id: i64, state: State, p: &Plan, from: bool, to: bool) -> Resul
         db.lock().execute("UPDATE moves SET state='clearing' WHERE id=?1", [id])?; return Ok(());
     }
     if state == State::Copying && p.items.iter().any(|i| !whole(&i.from, i)) && p.items.iter().all(|i| whole(&i.to, i)) { commit(db, id, p)?; finish(db, id, p)?; return Ok(()); }
-    clear_copies(db, p, state == State::Copied);
-    drop_row(db, id)
+    if clear_copies(db, p, state == State::Copied) { return drop_row(db, id); }
+    db.lock().execute("UPDATE moves SET state='clearing' WHERE id=?1", [id])?; Ok(())
 }
-/// Removes the copies, but never the only one there is. `newer`: an original that has changed since is as good as one that hasn't.
-fn clear_copies(db: &Db, p: &Plan, newer: bool) {
+/// Removes the copies, but never the only one there is. `newer`: an original that has changed since is as good as one that hasn't. False if another program holds on to one.
+fn clear_copies(db: &Db, p: &Plan, newer: bool) -> bool {
+    let mut all = true;
     for i in &p.items {
         let own = placed(db, i, &i.from); // never the copy itself, should the library have found it there
         let there = if newer { stat(&own).is_some() } else { whole(&own, i) };
-        if low(&own) != low(&i.to) && there && same(&i.to, i) { let _ = std::fs::remove_file(&i.to); }
+        if low(&own) != low(&i.to) && there && same(&i.to, i) && std::fs::remove_file(&i.to).is_err() && i.to.exists() { all = false; }
     }
     for d in p.made.iter().rev() { let _ = std::fs::remove_dir(d); }
+    all
 }
 fn known(db: &Db, p: &Plan) -> Result<bool> {
     let c = db.lock();

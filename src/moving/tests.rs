@@ -210,7 +210,7 @@ impl Lab {
 }
 impl Clone for End { fn clone(&self) -> Self { match self { Self::Done(l) => Self::Done(l.clone()), Self::Copied => Self::Copied, Self::Cancelled => Self::Cancelled } } }
 fn ends(v: &[(&str, End)]) -> Vec<(String, std::result::Result<End, String>)> { v.iter().map(|(t, e)| ((*t).to_string(), Ok(e.clone()))).collect() }
-const OK: End = End::Done(Left { count: 0, why: String::new(), told: String::new() });
+fn ok() -> End { End::Done(Left::default()) }
 
 #[test] fn originals_stay_until_the_last_one_is_copied() {
     let _t = TURN.lock(); let l = Lab::new("line", false); let (one, two) = (l.plan().unwrap(), plan(&l.db, l.other(), &l.a, &l.b).unwrap()); let (db, entry, a, b) = (l.db.clone(), l.entry, l.at("A", ONE), l.at("B", ONE));
@@ -219,15 +219,15 @@ const OK: End = End::Done(Left { count: 0, why: String::new(), told: String::new
         // Neither a scan nor what a scan starts with takes the copies for anything else.
         recover(&db).unwrap(); assert_eq!(scan::scan(&db, None, |_| {}).unwrap(), scan::Report::default()); assert!(b.exists()); assert!(line().iter().any(|m| m.copied && m.entry == entry) && line().iter().any(|m| m.behind));
     });
-    assert_eq!(v, ends(&[("Harbour", End::Copied), ("Harbour", OK), ("Lantern", OK)])); assert!(!l.at("A", OTHER).exists() && !l.at("A", ONE).exists() && l.on(l.entry, "B") && l.on(l.other(), "B")); assert_eq!(l.open(), 0); l.rescanned("B");
+    assert_eq!(v, ends(&[("Harbour", End::Copied), ("Harbour", ok()), ("Lantern", ok())])); assert!(!l.at("A", OTHER).exists() && !l.at("A", ONE).exists() && l.on(l.entry, "B") && l.on(l.other(), "B")); assert_eq!(l.open(), 0); l.rescanned("B");
 }
 #[test] fn one_in_line_can_be_taken_back() {
     let _t = TURN.lock(); let l = Lab::new("back", false); let (one, two) = (l.plan().unwrap(), plan(&l.db, l.other(), &l.a, &l.b).unwrap()); let (db, entry) = (l.db.clone(), l.entry);
-    let v = l.both(one, two, move |_, r| if matches!(r, Ok(End::Copied)) { assert_eq!(take_out(&db, entry).unwrap(), Some(Out::Copied)); assert_eq!(take_out(&db, entry).unwrap(), None); });
-    assert_eq!(v, ends(&[("Harbour", End::Copied), ("Lantern", OK)])); for r in [ONE, TWO, SUB, ART] { assert!(l.at("A", r).exists() && !l.at("B", r).exists()); } assert!(l.on(l.entry, "A") && l.on(l.other(), "B")); assert_eq!(l.open(), 0); l.rescanned("A");
+    let v = l.both(one, two, move |_, r| if matches!(r, Ok(End::Copied)) { assert_eq!(take_out(&db, entry).unwrap(), Some(Out::Copied(true))); assert_eq!(take_out(&db, entry).unwrap(), None); });
+    assert_eq!(v, ends(&[("Harbour", End::Copied), ("Lantern", ok())])); for r in [ONE, TWO, SUB, ART] { assert!(l.at("A", r).exists() && !l.at("B", r).exists()); } assert!(l.on(l.entry, "A") && l.on(l.other(), "B")); assert_eq!(l.open(), 0); l.rescanned("A");
     // One that hasn't begun is only dropped from the line.
     let l = Lab::new("back2", false); let (one, two) = (l.plan().unwrap(), plan(&l.db, l.other(), &l.a, &l.b).unwrap()); let (db, other) = (l.db.clone(), l.other());
-    let v = l.both(one, two, move |_, r| if matches!(r, Ok(End::Copied)) { assert_eq!(take_out(&db, other).unwrap(), Some(Out::Behind)); }); assert_eq!(v, ends(&[("Harbour", End::Copied), ("Harbour", OK)])); assert!(l.on(l.other(), "A")); l.moved();
+    let v = l.both(one, two, move |_, r| if matches!(r, Ok(End::Copied)) { assert_eq!(take_out(&db, other).unwrap(), Some(Out::Behind)); }); assert_eq!(v, ends(&[("Harbour", End::Copied), ("Harbour", ok())])); assert!(l.on(l.other(), "A")); l.moved();
 }
 #[test] fn a_copied_one_is_finished_the_next_time() {
     let _t = TURN.lock(); CANCEL.store(false, SeqCst); let start = |n| { let l = Lab::new(n, false); let (id, _) = copy_in(&l.db, &l.plan().unwrap()).unwrap(); ACTIVE.store(0, SeqCst); assert!(id > 0 && busy(&l.db, l.entry).unwrap() && l.at("A", ONE).exists()); l };
@@ -250,10 +250,17 @@ const OK: End = End::Done(Left { count: 0, why: String::new(), told: String::new
     let l = Lab::new("newer3", false); let (id, p) = copy_in(&l.db, &l.plan().unwrap()).unwrap(); std::fs::remove_file(l.at("A", TWO)).unwrap(); assert!(conclude(&l.db, id, &p).is_err()); assert!(l.at("B", TWO).exists() && !l.at("B", ONE).exists() && l.at("A", ONE).exists()); assert_eq!(l.open(), 0);
 }
 #[test] fn two_can_swap_drives_without_room_for_both() {
-    let _t = TURN.lock(); CANCEL.store(false, SeqCst); let l = Lab::new("swap", false); let other = l.other(); assert_eq!(run(&l.db, &plan(&l.db, other, &l.a, &l.b).unwrap()).unwrap(), OK); assert!(l.on(other, "B"));
+    let _t = TURN.lock(); CANCEL.store(false, SeqCst); let l = Lab::new("swap", false); let other = l.other(); assert_eq!(run(&l.db, &plan(&l.db, other, &l.a, &l.b).unwrap()).unwrap(), ok()); assert!(l.on(other, "B"));
     let full = spare("A:") + 1000; l.set(&l.a, |d| d.free = full); assert!(plan(&l.db, other, &l.b, &l.a).unwrap_err().to_string().contains("enough room"));
     // With the first one in line there will be room, so the second one may join.
     let one = l.plan().unwrap(); let size = one.bytes(); QUEUE.lock().push_back(one.clone()); let two = plan(&l.db, other, &l.b, &l.a).unwrap(); QUEUE.lock().clear();
     let (a, first) = (l.a.clone(), l.entry); let v = l.both(one, two, move |p, r| if p.entry == first && matches!(r, Ok(End::Done(_))) { PRETEND.lock().iter_mut().filter(|d| d.id == a).for_each(|d| d.free += size); });
-    assert_eq!(v, ends(&[("Harbour", End::Copied), ("Harbour", OK), ("Lantern", OK)])); assert!(l.on(l.entry, "B") && l.on(other, "A")); assert_eq!(l.open(), 0);
+    assert_eq!(v, ends(&[("Harbour", End::Copied), ("Harbour", ok()), ("Lantern", ok())])); assert!(l.on(l.entry, "B") && l.on(other, "A")); assert_eq!(l.open(), 0);
+}
+#[test] fn a_copy_held_open_goes_later() {
+    let _t = TURN.lock(); CANCEL.store(false, SeqCst); let l = Lab::new("held", false); let (id, _) = copy_in(&l.db, &l.plan().unwrap()).unwrap(); ACTIVE.store(0, SeqCst);
+    let held = OpenOptions::new().read(true).share_mode(1).open(l.at("B", TWO)).unwrap(); give_up(&l.db, id).unwrap(); assert!(l.at("B", TWO).exists() && !l.at("B", ONE).exists());
+    // The title is free, and a scan doesn't take the copy for one more file of it.
+    assert!(l.open() == 1 && !busy(&l.db, l.entry).unwrap()); let n = l.db.files(l.entry).unwrap().len(); scan::scan(&l.db, None, |_| {}).unwrap(); assert_eq!(l.db.files(l.entry).unwrap().len(), n); assert!(l.on(l.entry, "A"));
+    drop(held); done(&l); l.untouched();
 }
