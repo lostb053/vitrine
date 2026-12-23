@@ -52,7 +52,7 @@ To update, open **Settings > Updates and backup** and choose **Check for updates
 
 **Looking after files**
 - Drag a title to another drive to move it. Vitrine copies everything, reads the copies back to check them, and only then removes the originals. If you move several, the originals stay until all are copied, so you can still take one back. You can cancel at any time, and an unplugged drive or a crash half way loses nothing.
-- Delete and rename from the app, one title or many: Ctrl-click or Shift-click to select, or right-click for a menu. Deletes go to the Recycle Bin, and you are warned when Windows can't keep a file there.
+- Delete and rename from the app, one title or many: Ctrl-click or Shift-click to select, or right-click for a menu. Scenes saved from a title are deleted with it. Deletes go to the Recycle Bin, and you are warned when Windows can't keep a file there.
 - An activity log records each change, with undo where possible.
 
 ![Four drives as cabinets, with a title being dragged to another](assets/pictures/drives.webp)

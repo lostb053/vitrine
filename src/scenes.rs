@@ -128,7 +128,7 @@ fn save(c: &Cut, tell: impl Fn(f64)) -> Result<Option<(PathBuf, String)>> {
     if let Err(e) = tidy(&c.db) { crate::note(&format!("an unfinished scene: {e:#}")); }
     let dir = c.file.parent().ok_or_else(|| anyhow!("The film has no folder"))?;
     let part = PathBuf::from(format!("{}{PART}", unused(dir, &c.name).display())); c.db.put(UNFINISHED, &part.to_string_lossy())?;
-    let r = write(c, true, &part, &tell).and_then(|r| match r { Err(_) => write(c, false, &part, &tell).map(|r| (r, true)), r => Ok((r, false)) });
+    let r = write(c, true, &part, &tell).and_then(|r| match r { Err(why) => { crate::note(&format!("saving a scene, trying without subtitles: {why}")); write(c, false, &part, &tell).map(|r| (r, true)) } r => Ok((r, false)) });
     let r = finish(c, dir, &part, r); if let Err(e) = tidy(&c.db) { crate::note(&format!("an unfinished scene: {e:#}")); } r
 }
 fn finish(c: &Cut, dir: &Path, part: &Path, r: Result<(std::result::Result<bool, String>, bool)>) -> Result<Option<(PathBuf, String)>> {

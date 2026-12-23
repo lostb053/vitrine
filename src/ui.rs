@@ -355,12 +355,13 @@ impl Ui {
     /// Asks before deleting. Each item is (entry, its files, what to call it).
     fn ask_delete(&mut self, titles: Vec<(i64, Vec<MediaFile>, String)>) {
         let d = self.db(); let asked = titles.len();
-        let (mut jobs, mut count, mut bytes, mut whole) = (vec![], 0, 0, true);
+        let (mut jobs, mut count, mut bytes, mut whole, mut scenes) = (vec![], 0, 0, true, 0);
         for (entry, files, what) in titles {
             let files: Vec<_> = files.into_iter().filter(|f| f.online).collect();
             if files.is_empty() { continue; }
             whole &= d.files(entry).map_or(0, |f| f.len()) == files.len();
             count += files.len() as i64; bytes += files.iter().map(|f| f.size).sum::<i64>();
+            let saved = d.entry(entry).ok().flatten().map(|e| ops::scenes(&d, &e, &files)).unwrap_or_default(); scenes += saved.len() as i64; bytes += saved.iter().map(|s| s.1).sum::<i64>();
             let permanent = files.iter().any(|f| !ops::recyclable(&f.path(), f.size));
             jobs.push(Doomed { entry, files: files.iter().map(|f| f.id).collect(), what, permanent });
         }
@@ -368,7 +369,7 @@ impl Ui {
         let forever: Vec<&str> = jobs.iter().filter(|j| j.permanent).map(|j| j.what.as_str()).collect();
         let all_forever = forever.len() == jobs.len();
         let what = if jobs.len() == 1 { jobs[0].what.clone() } else { plural(jobs.len() as i64, "title") };
-        let mut msg = format!("This removes {} and frees {}{}.", plural(count, "video"), size(bytes), if all_forever { "" } else { " once the Recycle Bin is emptied" });
+        let mut msg = format!("This removes {}{} and frees {}{}.", plural(count, "video"), if scenes > 0 { format!(" with {}", plural(scenes, "saved scene")) } else { String::default() }, size(bytes), if all_forever { "" } else { " once the Recycle Bin is emptied" });
         if jobs.len() > 1 { msg = format!("{}.\n\n{msg} Each title can be undone separately in Activity.", some_names(&jobs.iter().map(|j| j.what.as_str()).collect::<Vec<_>>())); }
         if asked > jobs.len() { msg += &format!(" {} skipped because the drive isn't connected.", plural((asked - jobs.len()) as i64, "title")); }
         let arr = whole && !arr::all(&d).is_empty();
