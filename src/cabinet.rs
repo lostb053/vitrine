@@ -21,8 +21,10 @@ fn cut(entry: i64, w: f32, most: f32) -> Vec<(i64, usize, usize, f32)> { let n =
 /// Fills a cabinet of `w` by `h` from the bottom up, so that it looks as full as the drive is. `other` is the room taken by everything that isn't a title.
 pub fn fill(books: &[Book], other: i64, total: i64, w: f32, h: f32) -> Case {
     let used = other + books.iter().map(|b| b.size).sum::<i64>(); let total = total.max(used).max(1) as f32;
-    // Few titles get tall shelves, many get more and lower ones, so that every spine has some width. Where even that is no use, it's something between.
-    let rows = (4..MOST).find(|k| { let px = *k as f32 * w / total; books.iter().filter(|b| b.size as f32 * px >= THIN).count() * 10 >= books.len() * 9 }).unwrap_or(6);
+    // Few titles get tall shelves, many get more and lower ones, so that every spine has some width.
+    let rows = (4..MOST).find(|k| { let px = *k as f32 * w / total; books.iter().filter(|b| b.size as f32 * px >= THIN).count() * 10 >= books.len() * 9 })
+        // Where even that is no use, it's something between, as long as spines at their thinnest don't make the drive look fuller than it is.
+        .or_else(|| (6..MOST).find(|k| { let room = *k as f32 * w; let px = room / total; other as f32 * px + books.iter().map(|b| (b.size as f32 * px).max(THIN)).sum::<f32>() <= room * (used as f32 / total + 0.1) })).unwrap_or(MOST);
     let mut squeeze = 1.0;
     loop {
         let px = rows as f32 * w / total * squeeze;
