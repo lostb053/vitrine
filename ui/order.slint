@@ -1,4 +1,4 @@
-import { T, Label, Data } from "kit.slint";
+import { T, Curve, Label, Data } from "kit.slint";
 import { OrderPiece } from "types.slint";
 
 /// A film or a special: a small card among the seasons.
@@ -50,9 +50,10 @@ export component OrderRow inherits Rectangle {
     property <length> pan;
     property <length> least: min(0px, self.width - content);
     property <length> x0;
-    property <bool> holding; property <bool> dragging;
+    property <bool> holding; property <bool> dragging; property <bool> landing;
+    property <float> lean; property <length> last; // how far the held card tilts, by the speed of the hand
     function slide(by: length) { root.pan = max(root.least, min(0px, root.pan + by)); }
-    function let-go(keep: bool) { if (root.dragging) { root.dragging = false; root.drop(keep); } root.holding = false; }
+    function let-go(keep: bool) { if (root.dragging) { root.landing = T.motion; root.dragging = false; root.drop(keep); } root.holding = false; }
     height: 104px;
     changed least => { root.slide(0px); }
     changed cursor-x => { if (root.cursor-x + root.pan < 0px) { root.pan = min(0px, 40px - root.cursor-x); } if (root.cursor-x + 92px + root.pan > root.width) { root.slide(root.width - root.cursor-x - 132px - root.pan); } }
@@ -71,7 +72,7 @@ export component OrderRow inherits Rectangle {
         Rectangle { x: root.pan; y: 26px; width: max(root.width, root.content); height: 76px;
             for p[i] in root.pieces: Rectangle {
                 x: p.x; width: p.w; height: 76px;
-                animate x, width { duration: root.dragging ? 160ms : 0ms; easing: ease-out; }
+                animate x, width { duration: root.dragging || root.landing ? T.quick : 0ms; easing: Curve.soft; } opacity: root.landing && i == root.cursor ? 0 : 1;
                 accessible-role: button; accessible-label: p.label;
                 accessible-action-default => { root.tap(p.x + 20px, self.absolute-position.x + 10px, self.absolute-position.y + 60px); }
                 if p.kind == 0: Season { p: p; tint: root.tint; hot: ta.has-hover && !root.dragging && ta.mouse-x - root.pan >= p.x && ta.mouse-x - root.pan < p.x + p.w; }
@@ -91,13 +92,19 @@ export component OrderRow inherits Rectangle {
             else if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right && !root.dragging) { root.tap(self.mouse-x - root.pan, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
             else if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) { if (root.dragging) { root.let-go(self.mouse-y > -120px && self.mouse-y < 220px); } else { root.holding = false; root.tap(self.mouse-x - root.pan, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
             else if (e.kind == PointerEventKind.cancel) { root.let-go(false); } }
-        moved => { if (root.holding && (root.dragging || abs(self.mouse-x - root.x0) > 5px)) { root.dragging = true;
+        moved => { if (root.holding && (root.dragging || abs(self.mouse-x - root.x0) > 5px)) { root.lean = root.dragging ? max(-1, min(1, (self.mouse-x - root.last) / 26px)) : 0; root.last = self.mouse-x; root.dragging = true; root.landing = false;
             if (self.mouse-x > root.width - 50px) { root.slide(-14px); } if (self.mouse-x < 50px) { root.slide(14px); }
             root.drag(self.mouse-x - root.pan); } }
         scroll-event(e) => { if (root.least < 0px && (e.delta-x != 0px || e.modifiers.shift)) { root.slide(e.delta-x != 0px ? e.delta-x : e.delta-y); return accept; } reject } }
     if root.pan < 0px: Chevron { x: 0; y: 0; back: true; clicked => { root.slide(root.width * 0.6); } }
     if root.pan > root.least: Chevron { x: root.width - 30px; y: 0; clicked => { root.slide(root.width * -0.6); } }
-    if root.dragging: Loose { p: root.held; x: ta.mouse-x - self.width / 2; y: -16px; width: 92px; height: 62px; transform-rotation: 5deg; drop-shadow-blur: 20px; drop-shadow-offset-y: 12px; drop-shadow-color: #000000b0; }
+    // the held card lights the strip it passes over, and glides into its place when it is let go
+    if root.dragging || root.landing: Rectangle { x: held.x - 110px; y: -10px; width: 312px; height: 100px; opacity: root.landing ? 0 : 0.6; animate opacity { duration: T.glide; easing: Curve.soft; }
+        background: @radial-gradient(circle, (root.held.film ? #d79a5a : root.tint).with-alpha(0.55) 0%, transparent 68%); }
+    held := Loose { visible: root.dragging || root.landing; p: root.held; x: root.landing ? root.cursor-x + root.pan : ta.mouse-x - self.width / 2; y: root.landing ? 7px : -16px; width: 92px; height: 62px; drop-shadow-blur: 20px; drop-shadow-offset-y: 12px; drop-shadow-color: #000000b0;
+        transform-rotation: root.landing ? 0deg : 4deg + root.lean * 14deg; animate transform-rotation { duration: T.glide; easing: Curve.soft; } animate x, y { duration: root.landing ? T.glide : 0ms; easing: Curve.soft; } }
+    Timer { interval: 90ms; running: root.dragging && root.lean != 0; triggered => { root.lean = 0; } }
+    Timer { interval: T.glide; running: root.landing; triggered => { root.landing = false; } }
     Data { y: 84px; width: 100%; height: 20px; overflow: elide; vertical-alignment: center; color: root.dragging ? T.ink : T.dim;
         text: root.dragging ? root.where : ta.has-hover ? root.hint(ta.mouse-x - root.pan) : root.can-move ? "Drag a film or special to where you'd watch it. Play follows." : ""; }
 }

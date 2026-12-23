@@ -10,12 +10,21 @@ export global T {
     out property <color> dim: #91a39d;
     out property <color> glass: #8fd6bf;
     out property <color> danger: #f0897a;
+    out property <color> warn: #e2b26a;
     in-out property <color> light: #8fd6bf;
     out property <string> display: "Sitka Display";
     out property <string> text: "Segoe UI Variable Text";
     out property <string> data: "Bahnschrift";
     in-out property <float> zoom: 1;
+    // Everything that moves uses these. Without motion they are all nothing, and things are simply where they end up.
+    in-out property <bool> motion: true;
+    out property <duration> quick: motion ? 160ms : 0ms;
+    out property <duration> glide: motion ? 260ms : 0ms;
+    out property <duration> slow: motion ? 620ms : 0ms;
 }
+
+/// How things that move slow down. On its own because Rust can't see a property of this type.
+export global Curve { out property <easing> soft: cubic-bezier(0.2, 0.8, 0.25, 1); }
 
 export component Label inherits Text { color: T.ink; font-family: T.text; font-size: 14px; }
 export component Data inherits Text { color: T.dim; font-family: T.data; font-size: 13px; }
@@ -67,7 +76,7 @@ export component Btn inherits Rectangle {
     background: primary ? (ta.has-hover ? T.light.brighter(12%) : T.light) : on ? T.line : ta.has-hover ? T.raised.brighter(20%) : T.raised;
     border-width: fs.has-focus ? 2px : 0px;
     border-color: T.ink;
-    animate background { duration: 120ms; }
+    animate background { duration: T.quick; easing: Curve.soft; }
     HorizontalLayout {
         padding-left: 14px; padding-right: 14px;
         bt := Text { text: root.text; vertical-alignment: center; horizontal-alignment: center; font-family: T.text; font-size: 14px; font-weight: 600; color: root.primary ? #0d1413 : root.danger ? T.danger : T.ink; }
@@ -109,8 +118,8 @@ export component Toggle inherits Rectangle {
     accessible-action-default => { root.toggled(!root.checked); }
     width: 44px; height: 24px; border-radius: 12px;
     background: checked ? T.light : T.line;
-    animate background { duration: 140ms; }
-    Rectangle { width: 18px; height: 18px; border-radius: 9px; y: 3px; x: root.checked ? 23px : 3px; background: root.checked ? T.wall : T.ink; animate x { duration: 140ms; easing: ease-out; } }
+    animate background { duration: T.quick; easing: Curve.soft; }
+    Rectangle { width: 18px; height: 18px; border-radius: 9px; y: 3px; x: root.checked ? 23px : 3px; background: root.checked ? T.wall : T.ink; animate x { duration: T.quick; easing: Curve.soft; } }
     TouchArea { mouse-cursor: pointer; clicked => { root.toggled(!root.checked); } }
 }
 

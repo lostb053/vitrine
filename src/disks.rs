@@ -26,9 +26,12 @@ fn share(path: &str) -> Option<String> { let mut p = path.strip_prefix(r"\\")?.s
 /// The top of the drive a path is on.
 fn root(path: &str) -> Option<String> { pretend(path).map(|d| d.root).or_else(|| share(path)).or_else(|| path.get(..2).filter(|r| r.ends_with(':')).map(Into::into)) }
 /// The drive a shelf folder is on, connected or not.
-pub fn id(f: &Folder) -> String { if f.volume != 0 { format!("v{}", f.volume) } else { root(&f.path).unwrap_or_default().to_lowercase() } }
+pub fn id(f: &Folder) -> String { if f.volume != 0 { format!("v{}", f.volume) } else { of(&f.path).map_or_else(|| root(&f.path).unwrap_or_default().to_lowercase(), |d| d.id) } }
 /// "E:" for a drive with a letter, empty for a network share.
 pub fn letter(path: &str) -> String { pretend(path).map_or_else(|| path.get(..2).filter(|r| r.ends_with(':')).unwrap_or("").to_uppercase(), |d| d.letter) }
+
+/// A path as people know it.
+pub fn show(path: &Path) -> String { let s = path.to_string_lossy(); pretend(&s).map_or_else(|| s.to_string(), |d| format!("{}{}", d.letter, &s[d.root.len()..])) }
 
 /// The connected drive that holds `path`.
 pub fn of(path: &str) -> Option<Disk> {
@@ -64,8 +67,8 @@ pub struct Held { pub entry: i64, pub size: i64, pub count: i64 }
 pub struct Shown { pub disk: Disk, pub online: bool, pub seen: i64, pub titles: Vec<Held> }
 impl Shown {
     pub fn nearly_full(&self) -> bool { const GB: i64 = 1 << 30; let d = &self.disk; self.online && d.total > 0 && (d.free < d.total / 20 || (d.free < 50 * GB && d.free < d.total / 7)) }
-    /// "F: Anime"
-    pub fn name(&self) -> String { [self.disk.letter.as_str(), &self.disk.label].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ") }
+    /// "F Anime"
+    pub fn name(&self) -> String { [self.disk.letter.trim_end_matches(':'), &self.disk.label].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ") }
 }
 /// Every drive a shelf uses, by letter, with what is on it.
 pub fn all(db: &Db) -> Result<Vec<Shown>> {

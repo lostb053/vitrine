@@ -30,7 +30,9 @@ pub fn start(cx: Cx, rx: Receiver<Job>, tell: impl Fn(News) + Send + Sync + 'sta
 }
 
 fn pass(cx: &Cx, rematch: bool, tell: &(dyn Fn(News) + Send + Sync)) -> Result<()> {
+    if let Err(e) = crate::moving::recover(&cx.db) { crate::note(&format!("finishing a move: {e:#}")); }
     let r = scan::scan(&cx.db, None, |s| tell(News::Status(format!("{s}…"))))?;
+    if let Err(e) = crate::disks::refresh(&cx.db) { crate::note(&format!("drives: {e:#}")); }
     if r != scan::Report::default() { tell(News::Changed); }
     identify(cx, rematch, tell)?;
     if let Err(e) = meta::release_dates(&cx.db, rematch) { crate::note(&format!("release dates: {e:#}")); }

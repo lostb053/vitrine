@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
+mod drives;
 mod row;
 
 const KINDS: [&str; 5] = ["movies", "shows", "anime", "mixed", "plain"];
@@ -22,12 +23,12 @@ const KEEP: usize = 150;
 
 /// One title's files, agreed to be deleted.
 struct Doomed { entry: i64, files: Vec<i64>, what: String, permanent: bool }
-enum Pending { None, Delete(Vec<Doomed>, String), Rename(i64), Place(i64), Tab(i64), Folder(i64), Reset, Restore(std::path::PathBuf), Update(update::Update) }
+enum Pending { None, Delete(Vec<Doomed>, String), Rename(i64), Place(i64), Tab(i64), Folder(i64), Move(Box<moving::Plan>), Quit, Reset, Restore(std::path::PathBuf), Update(update::Update) }
 
 struct Ui {
     app: App, cx: Cx, tabs: Vec<Tab>, tab: i64, query: String, entries: Vec<Entry>, order: Vec<i64>, rows: Vec<Rc<VecModel<Card>>>, at: HashMap<i64, (usize, usize)>, cols: usize, sig: u64,
     images: HashMap<i64, (String, Image)>, lru: VecDeque<i64>, asked: HashSet<i64>, decode: crossbeam_channel::Sender<(i64, String)>, wants: Vec<i64>, selected: i64, glow: String,
-    entry: i64, season: i32, row: row::Row, pending: Pending, found: Vec<meta::Candidate>, search_no: u64, have_seen: bool, host: Option<isize>, player: Option<Arc<Player>>, toast_no: u64, seed: u64, picked: HashSet<i64>, anchor: i64, /** Opened full screen and never been a window yet. */ unsized_yet: bool,
+    entry: i64, season: i32, row: row::Row, drives: drives::State, pending: Pending, found: Vec<meta::Candidate>, search_no: u64, have_seen: bool, host: Option<isize>, player: Option<Arc<Player>>, toast_no: u64, seed: u64, picked: HashSet<i64>, anchor: i64, /** Opened full screen and never been a window yet. */ unsized_yet: bool,
 }
 thread_local! { static UI: RefCell<Option<Ui>> = const { RefCell::new(None) }; }
 fn ui<R>(f: impl FnOnce(&mut Ui) -> R) -> Option<R> { UI.with(|u| match u.try_borrow_mut() { Ok(mut g) => g.as_mut().map(f), Err(_) => { note("interface was busy"); None } }) }
@@ -61,7 +62,7 @@ pub fn run(paths: Paths) -> Result<()> {
     let last: i64 = db.get("tab").parse().unwrap_or(1);
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64);
     let mut u = Ui { app: app.clone_strong(), cx: cx.clone(), tabs: vec![], tab: last, query: String::default(), entries: vec![], order: vec![], rows: vec![], at: HashMap::new(), cols: 0, sig: 0, images: HashMap::new(), lru: VecDeque::new(), asked: HashSet::new(), decode: dtx, wants: vec![],
-        selected: 0, glow: String::default(), entry: 0, season: -1, row: row::Row::default(), pending: Pending::None, found: vec![], search_no: 0, have_seen: false, host: None, player: None, toast_no: 0, seed, picked: HashSet::new(), anchor: 0, unsized_yet: db.on("fullscreen") };
+        selected: 0, glow: String::default(), entry: 0, season: -1, row: row::Row::default(), drives: drives::State::default(), pending: Pending::None, found: vec![], search_no: 0, have_seen: false, host: None, player: None, toast_no: 0, seed, picked: HashSet::new(), anchor: 0, unsized_yet: db.on("fullscreen") };
     u.look(); u.reload();
     UI.with(|c| *c.borrow_mut() = Some(u));
     wire(&app);
@@ -79,9 +80,12 @@ pub fn run(paths: Paths) -> Result<()> {
     if db.on("scan_on_start") { let _ = cx.jobs.send(Job::Scan); }
     #[cfg(debug_assertions)] if std::env::var_os("VITRINE_DRIVE").is_some() { drive(); }
 
-    app.window().on_close_requested(|| { ui(|u| if let Some(p) = u.player.take() { p.close(); }); let _ = slint::quit_event_loop(); slint::CloseRequestResponse::HideWindow });
+    app.window().on_close_requested(|| {
+        if ui(|u| { let ask = moving::now().is_some() && !matches!(u.pending, Pending::Quit); if ask { u.ask("confirm", "Stop the move and close?", "A title is on its way to another drive. Closing stops that. Nothing is lost: it stays complete where it was.", "", "Stop and close", Pending::Quit); } ask }) == Some(true) { return slint::CloseRequestResponse::KeepWindowShown; }
+        ui(|u| if let Some(p) = u.player.take() { p.close(); }); let _ = slint::quit_event_loop(); slint::CloseRequestResponse::HideWindow });
     slint::run_event_loop_until_quit()?;
     if let Some(p) = ui(|u| u.player.take()).flatten() { p.close(); }
+    moving::stop();
     Ok(())
 }
 
@@ -93,7 +97,7 @@ impl Ui {
     }
     fn ok<T>(&mut self, r: Result<T>) -> Option<T> { match r { Ok(v) => Some(v), Err(e) => { note(&format!("{e:#}")); self.say(&format!("{e}")); None } } }
     fn look(&mut self) {
-        let d = self.db(); self.app.set_cover_width(d.num("covers") as f32); self.app.set_glow_on(d.on("glow")); self.app.set_spine_by((d.get("spine_by") == "size") as i32);
+        let d = self.db(); self.app.set_cover_width(d.num("covers") as f32); self.app.set_glow_on(d.on("glow")); self.app.global::<T>().set_motion(d.on("motion") && win::animations()); self.app.set_spine_by((d.get("spine_by") == "size") as i32);
     }
 
     // ---- shelf
@@ -116,7 +120,7 @@ impl Ui {
     /// New data arrived in the background: refresh in place without losing the scroll position.
     fn changed(&mut self) {
         self.reload();
-        match self.app.get_page().as_str() { "info" => self.show_info(), "settings" if self.app.get_section() == 0 => self.tab_edits(), _ => {} }
+        match self.app.get_page().as_str() { "info" => self.show_info(), "drives" => self.show_drives(), "settings" if self.app.get_section() == 0 => self.tab_edits(), _ => {} }
     }
     fn cur_tab(&self) -> Option<Tab> { self.tabs.iter().find(|t| t.id == self.tab).cloned() }
     fn arrange(&mut self) {
@@ -383,7 +387,7 @@ impl Ui {
             if e.online { v.push(item("play", if begun { "Continue" } else { "Play" })); if begun { v.push(item("restart", "Play from start")); } }
             v.push(item("open", "Details")); v.push(item("select", "Select"));
             v.push(if done { item("unwatched", "Mark unwatched") } else { item("watched", "Mark watched") });
-            v.push(item("fix", "Fix match")); if e.online { v.push(item("reveal", "Open folder")); v.push(item("delete", "Delete")); }
+            v.push(item("fix", "Fix match")); if e.online { v.push(item("moves", "Move to another drive")); v.push(item("reveal", "Open folder")); v.push(item("delete", "Delete")); }
             v
         };
         self.app.set_menu_for(id as i32); self.app.set_menu(model(v));
@@ -398,6 +402,8 @@ impl Ui {
             Pending::Place(id) => if !self.order_after(id) { self.pending = Pending::Place(id); return; },
             Pending::Tab(id) => { let n = self.tabs.iter().find(|t| t.id == id).map(|t| t.name.clone()).unwrap_or_default(); let r = d.remove_tab(id); if self.ok(r).is_some() { let _ = d.log("Removed", &format!("Shelf {n}"), "Files on disk were not touched.", 0, ""); } }
             Pending::Folder(id) => { let n = d.folders(None).unwrap_or_default().into_iter().find(|f| f.id == id).map(|f| f.path).unwrap_or_default(); let r = d.remove_folder(id); if self.ok(r).is_some() { let _ = d.log("Removed", &format!("Folder {n} from its shelf"), "Files on disk were not touched.", 0, ""); } }
+            Pending::Move(p) => self.run_move(*p),
+            Pending::Quit => { let _ = slint::quit_event_loop(); return; }
             Pending::Reset => { let r = update::reset_config(&d, &self.cx.paths); if self.ok(r).is_some() { self.say("Player reset. Your previous files are in the backups folder."); let f = self.app.get_file(); self.load_file(f); } }
             Pending::Restore(p) => { let r = restore(&self.cx, &p); if self.ok(r).is_some() { self.say("Backup restored."); self.look(); } }
             Pending::Update(v) => self.install(v),
@@ -468,7 +474,7 @@ impl Ui {
         else { let r = d.put(k, v); self.ok(r); }
         if k.starts_with("mpv.") { let r = update::write_managed(&d, &self.cx.paths); self.ok(r); }
         if k == "fullscreen" { self.set_full(v == "1"); }
-        if matches!(k, "covers" | "glow") { self.look(); self.arrange(); }
+        if matches!(k, "covers" | "glow" | "motion") { self.look(); self.arrange(); }
         if matches!(k, "tmdb_key" | "sonarr_key" | "radarr_key") && !v.is_empty() { let _ = self.cx.jobs.send(Job::Rematch); }
         let s = self.app.get_section(); let rows = settings::rows(&d, s, ""); let m = self.app.get_settings();
         for (i, r) in rows.into_iter().enumerate() { if r.key == k { m.set_row_data(i, r); } }
@@ -607,7 +613,7 @@ fn usual_folders(places: &[std::path::PathBuf]) -> Vec<(String, &'static str, Ve
     out.sort_by_key(|x| KINDS.iter().position(|k| *k == x.1)); out
 }
 
-fn wire(app: &App) { row::wire(app); wire_shelf(app); wire_info(app); wire_settings(app); wire_log(app); }
+fn wire(app: &App) { row::wire(app); drives::wire(app); wire_shelf(app); wire_info(app); wire_settings(app); wire_log(app); }
 fn wire_shelf(app: &App) {
     app.on_pick_tab(|i| { ui(|u| { u.tab = i as i64; let _ = u.cx.db.put("tab", &i.to_string()); u.query.clear(); u.app.set_query("".into()); u.app.invoke_scroll_to(0.0); u.reload(); u.app.invoke_focus_shelf(); }); });
     app.on_open(|i| { ui(|u| u.open(i as i64)); });
@@ -635,13 +641,14 @@ fn wire_shelf(app: &App) {
     let weak = app.as_weak();
     app.on_menu_act(move |k| if let Some(a) = weak.upgrade() { menu_act(&a, &k); });
     app.on_win_act(|a| { later(move |u| u.window(&a)); });
-    app.on_resized(|| { let _ = slint::invoke_from_event_loop(|| { ui(|u| { u.fill(); if u.app.get_page() == "info" { u.lay_order(); } }); }); });
+    app.on_resized(|| { let _ = slint::invoke_from_event_loop(|| { ui(|u| { u.fill(); if u.app.get_page() == "info" { u.lay_order(); } u.show_drives(); }); }); });
 }
 fn menu_act(a: &App, k: &str) {
     let id = i64::from(a.get_menu_for());
     if let Some(b) = k.strip_prefix("bulk ") { a.invoke_bulk(b.into()); return; }
+    if let Some((f, t)) = k.strip_prefix("move ").and_then(|m| m.split_once('|')) { ui(|u| u.ask_move(id, f, t)); return; }
     if let Some(b) = k.strip_prefix("loose ") { ui(|u| u.order_act(id, b)); return; }
-    match k { "open" => { ui(|u| u.open(id)); return; } "select" => { ui(|u| u.pick(id, false)); return; } _ => { ui(|u| u.target(id)); } }
+    match k { "open" => { ui(|u| u.open(id)); return; } "select" => { ui(|u| u.pick(id, false)); return; } "moves" => { ui(|u| u.move_menu(id)); return; } _ => { ui(|u| u.target(id)); } }
     match k { "play" => a.invoke_play(0), "restart" => a.invoke_play_start(), "watched" => a.invoke_toggle_all(true), "unwatched" => a.invoke_toggle_all(false), "fix" => a.invoke_fix_match(), "reveal" => a.invoke_reveal(), "delete" => a.invoke_remove_entry(), _ => {} }
 }
 fn wire_info(app: &App) {
@@ -701,14 +708,26 @@ fn drive() {
         let _ = w.upgrade_in_event_loop(move |x| if !drive_input(&x, &g, &l) && !drive_view(&x, &g, n, &l) && !drive_act(&x, &g, n) { println!("? {l}"); });
     });
 }
+/// Films the window: raw pictures into one file, and how many a second came out in another.
+#[cfg(debug_assertions)]
+fn film(x: &App, to: String) {
+    thread_local! { static REC: RefCell<Option<(Timer, std::time::Instant, Rc<std::cell::Cell<u32>>, String)>> = const { RefCell::new(None) }; }
+    if to.is_empty() { REC.with(|r| if let Some((_, t, n, p)) = r.borrow_mut().take() { let _ = std::fs::write(format!("{p}.fps"), format!("{:.3}", f64::from(n.get()) / t.elapsed().as_secs_f64())); }); return; }
+    let (tx, rx) = std::sync::mpsc::channel::<slint::SharedPixelBuffer<slint::Rgba8Pixel>>(); let p = to.clone();
+    std::thread::spawn(move || if let Ok(mut f) = std::fs::File::create(p) { while let Ok(b) = rx.recv() { let _ = std::io::Write::write_all(&mut f, b.as_bytes()); } });
+    let (n, w, t) = (Rc::new(std::cell::Cell::new(0)), x.as_weak(), Timer::default()); let c = n.clone();
+    t.start(slint::TimerMode::Repeated, Duration::from_millis(33), move || if let Some(Ok(b)) = w.upgrade().map(|x| x.window().take_snapshot()) { c.set(c.get() + 1); let _ = tx.send(b); });
+    REC.with(|r| *r.borrow_mut() = Some((t, std::time::Instant::now(), n, to)));
+}
 #[cfg(debug_assertions)]
 fn drive_view(x: &App, g: &dyn Fn(usize) -> String, n: i32, l: &str) -> bool {
     match g(0).as_str() {
         "shot" => match x.window().take_snapshot() { Ok(b) => { let _ = image::save_buffer(g(1), b.as_bytes(), b.width(), b.height(), image::ColorType::Rgba8); println!("shot {}", g(1)); } Err(e) => println!("shot failed {e}") },
+        "film" => film(x, g(1)),
         "size" => x.window().set_size(slint::LogicalSize::new(n as f32, g(2).parse().unwrap_or(800.0))), "pos" => x.window().set_position(slint::PhysicalPosition::new(n, 40)),
         "win" => x.invoke_win_act(g(1).into()), "deep" => { x.set_deep(n == 1); x.invoke_deepen(); }
         "tab" => x.invoke_pick_tab(n), "open" => { ui(|u| if let Some(i) = u.entries.iter().find(|e| e.title.starts_with(&l[5..])).map(|e| e.id) { u.open(i); }); }
-        "hover" => x.invoke_hover(n), "act0" => x.invoke_empty_act(), "play" => x.invoke_play(n), "season" => x.invoke_pick_season(n), "page" => x.set_page(g(1).into()), "settings" => { x.set_section(n); x.invoke_open_settings(); } "log" => x.invoke_open_log(), "view" => x.invoke_set_view(n == 1), "have" => x.set_have(n as f32),
+        "hover" => x.invoke_hover(n), "act0" => x.invoke_empty_act(), "play" => x.invoke_play(n), "season" => x.invoke_pick_season(n), "page" => x.set_page(g(1).into()), "settings" => { x.set_section(n); x.invoke_open_settings(); } "log" => x.invoke_open_log(), "drives" => x.invoke_open_drives(), "view" => x.invoke_set_view(n == 1), "have" => x.set_have(n as f32),
         _ => return false,
     }
     true
@@ -731,6 +750,7 @@ fn drive_input(x: &App, g: &dyn Fn(usize) -> String, l: &str) -> bool {
 #[cfg(debug_assertions)]
 fn drive_act(x: &App, g: &dyn Fn(usize) -> String, n: i32) -> bool {
     match g(0).as_str() {
+        "carry" => { let way = g(2); let (f, t) = way.split_once(' ').unwrap_or_default(); ui(|u| { let all = crate::disks::all(&u.cx.db).unwrap_or_default(); let of = |l: &str| all.iter().find(|d| d.disk.letter.starts_with(l)).map(|d| d.disk.id.clone()).unwrap_or_default(); u.ask_move(i64::from(n), &of(f), &of(t)); }); }
         "sort" => x.invoke_set_sort(n), "search" => { x.set_query(g(1).into()); x.invoke_searched(g(1).into()); } "key" => { x.invoke_key(g(1).into()); } "set" => x.invoke_change(g(1).into(), g(2).into()), "act" => x.invoke_act(g(1).into()), "fix" => x.invoke_fix_match(), "delete" => x.invoke_remove_entry(), "accept" => x.invoke_dlg_accept(), "choose" => x.invoke_dlg_choose(n), "cancel" => { x.invoke_dlg_cancel(); x.set_dialog("".into()); x.invoke_focus_shelf(); } "undo" => x.invoke_undo(n),
         "say" => println!("{} | page {} | toast {} | status {} | plate {} {} | total {}", g(1), x.get_page(), x.get_toast(), x.get_status(), x.get_plate_title(), x.get_plate_line(), x.get_total()), "files" => { ui(|u| for f in u.files_of(None) { println!("{} {} pos {:.0} played {:.0} watched {}", f.id, player::label(&f), f.position, f.played, f.watched); }); }
         "quit" => { ui(|u| if let Some(p) = u.player.take() { p.close(); }); let _ = slint::quit_event_loop(); } _ => return false,

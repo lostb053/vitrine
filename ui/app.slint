@@ -1,9 +1,10 @@
-import { T, Btn, Quiet, Label, Data, Title, Segments, Field, Toggle, WinBtns, Grip } from "kit.slint";
+import { T, Curve, Btn, Quiet, Label, Data, Title, Segments, Field, Toggle, WinBtns, Grip } from "kit.slint";
 import { Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine, MenuItem, OrderPiece, OrderTick } from "types.slint";
 import { ShelfView } from "shelf.slint";
 import { InfoView } from "info.slint";
+import { DrivesView, Drives, DriveCase, DriveSpine } from "drives.slint";
 import { SettingsView, LogView, LicencesView, Dialog } from "pages.slint";
-export { T, Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine, MenuItem, OrderPiece, OrderTick }
+export { T, Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine, MenuItem, OrderPiece, OrderTick, Drives, DriveCase, DriveSpine }
 
 component Menu inherits Rectangle {
     in property <[string]> options; in property <int> current;
@@ -35,7 +36,9 @@ export component App inherits Window {
     background: T.wall;
     default-font-family: T.text;
 
-    in-out property <string> page: "shelf"; // shelf | info | settings | log | licences
+    in-out property <string> page: "shelf"; // shelf | info | drives | settings | log | licences
+    in-out property <string> home: "shelf"; // where a title's page goes back to
+    function go-back() { if (root.page == "info") { root.page = root.home; root.home = "shelf"; } else if (root.page == "licences") { root.page = "settings"; } else if (root.page == "drives") { root.page = "shelf"; } else { root.page = root.before; } if (root.page == "shelf") { root.focus-shelf(); } }
     in-out property <string> before: "shelf";
     in property <bool> playing; in property <bool> full;
     in-out property <[MenuItem]> menu; property <length> menu-x; property <length> menu-y; in property <int> menu-for;
@@ -74,7 +77,7 @@ export component App inherits Window {
     callback open-settings(); callback pick-section(int); callback change(string, string); callback act(string);
     callback add-tab(); callback name-tab(int, string); callback kind-tab(int, int); callback move-tab(int, int); callback remove-tab(int); callback add-folder(int); callback remove-folder(int);
     callback pick-file(int); callback save-file();
-    callback open-log(); callback undo(int); callback open-errors();
+    callback open-log(); callback open-drives(); callback undo(int); callback open-errors();
     callback dlg-accept(); callback dlg-search(); callback dlg-choose(int); callback dlg-cancel(); callback resized();
     public function focus-shelf() { keys.focus(); }
     public function scroll-to(y: length) { shelf.scroll = y; }
@@ -86,7 +89,7 @@ export component App inherits Window {
         key-pressed(e) => {
             if (e.text == Key.F11) { root.win-act("full"); return accept; }
             if (e.modifiers.control && e.text == "f") { search.grab(); return accept; }
-            if (e.text == Key.Escape && root.page != "shelf" && root.menu.length == 0) { root.page = root.page == "info" ? "shelf" : root.page == "licences" ? "settings" : root.before; return accept; }
+            if (e.text == Key.Escape && root.page != "shelf" && root.menu.length == 0) { root.go-back(); return accept; }
             if (e.text == Key.Escape && root.menu.length > 0) { root.menu = []; return accept; }
             if (root.page == "shelf" && root.dialog == "") {
                 if (e.text == Key.Escape && root.picks > 0) { root.bulk("none"); return accept; }
@@ -106,8 +109,8 @@ export component App inherits Window {
         // ---------------- shelf
         Rectangle {
             visible: root.page == "shelf";
-            if root.glow-on: Image { width: 100%; height: 100%; source: root.glow-old; image-fit: fill; image-rendering: smooth; opacity: root.glow-flip ? 0 : 0.42; animate opacity { duration: 520ms; } }
-            if root.glow-on: Image { width: 100%; height: 100%; source: root.glow; image-fit: fill; image-rendering: smooth; opacity: root.glow-flip ? 0.42 : 0; animate opacity { duration: 520ms; } }
+            if root.glow-on: Image { width: 100%; height: 100%; source: root.glow-old; image-fit: fill; image-rendering: smooth; opacity: root.glow-flip ? 0 : 0.42; animate opacity { duration: T.slow; easing: Curve.soft; } }
+            if root.glow-on: Image { width: 100%; height: 100%; source: root.glow; image-fit: fill; image-rendering: smooth; opacity: root.glow-flip ? 0.42 : 0; animate opacity { duration: T.slow; easing: Curve.soft; } }
             Rectangle { background: @linear-gradient(180deg, T.wall.with-alpha(0.55) 0%, T.wall.with-alpha(0) 40%, T.wall.with-alpha(0.75) 100%); }
 
             VerticalLayout { x: 0; y: 0; width: 100%; height: 100%;
@@ -121,6 +124,7 @@ export component App inherits Window {
                     Grip { horizontal-stretch: 1; min-width: 12px; act(a) => { root.win-act(a); } }
                     VerticalLayout { alignment: center; search := Field { width: root.width < 1160px ? 120px : 210px; placeholder: root.width < 1160px ? "Search" : "Search everything"; edited(t) => { root.searched(t); } accepted => { } } }
                     Rectangle { width: 6px; }
+                    VerticalLayout { alignment: center; Quiet { text: "Drives"; clicked => { root.open-drives(); } } }
                     VerticalLayout { alignment: center; Quiet { text: "Activity"; clicked => { root.open-log(); } } }
                     VerticalLayout { alignment: center; Quiet { text: "Settings"; clicked => { root.open-settings(); } } }
                 }
@@ -160,6 +164,7 @@ export component App inherits Window {
                         Label { text: root.plate-line; vertical-alignment: center; color: T.ink; }
                         Data { text: root.plate-more; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
                         Data { text: root.status; vertical-alignment: center; horizontal-alignment: right; }
+                        if Drives.moving != "": VerticalLayout { alignment: center; Quiet { text: Drives.moving + ", " + Drives.moving-more; on: true; clicked => { root.open-drives(); } } }
                         if root.need-key: VerticalLayout { alignment: center; Quiet { text: "Add a key for movie posters"; on: true; clicked => { root.section = 1; root.open-settings(); } } }
                         if root.review-count > 0: VerticalLayout { alignment: center; Quiet { text: "Check " + root.review-count + (root.review-count == 1 ? " match" : " matches"); on: true; clicked => { root.review(); } } }
                         VerticalLayout { alignment: center; Quiet { text: "Scan now"; clicked => { root.scan(); } } } } }
@@ -175,13 +180,14 @@ export component App inherits Window {
             order: root.order; order-held: root.order-held; order-width: root.order-width; order-cursor: root.order-cursor; order-cursor-x: root.order-cursor-x; order-moves: root.order-moves; order-where: root.order-where;
             order-hint(x) => { root.order-hint(x) } order-grab(x) => { root.order-grab(x) } order-drag(x) => { root.order-drag(x); } order-drop(k) => { root.order-drop(k); } order-key(k) => { root.order-key(k) }
             order-tap(x, ax, ay) => { root.menu-x = ax; root.menu-y = ay; root.order-tap(x); } order-menu(i, ax, ay) => { root.menu-x = ax; root.menu-y = ay; root.order-menu(i); }
-            back => { root.page = "shelf"; root.focus-shelf(); } play(i) => { root.play(i); } play-start => { root.play-start(); } pick-season(i) => { root.pick-season(i); }
+            back => { root.go-back(); } play(i) => { root.play(i); } play-start => { root.play-start(); } pick-season(i) => { root.pick-season(i); }
             toggle(i, w) => { root.toggle-file(i, w); } toggle-season(i, w) => { root.toggle-season(i, w); } toggle-all(w) => { root.toggle-all(w); }
             fix => { root.fix-match(); } poster => { root.pick-poster(); } reveal => { root.reveal(); } rename(i) => { root.rename-file(i); } remove-file(i) => { root.remove-file(i); } remove-season(i) => { root.remove-season(i); } remove-entry => { root.remove-entry(); } }
         if root.page == "settings": SettingsView { sections: root.sections; section <=> root.section; settings: root.settings; tabs: root.tab-edits; files: root.files; file <=> root.file; body <=> root.body; body-dirty: root.body-dirty;
             back => { root.page = root.before; root.focus-shelf(); } pick(i) => { root.pick-section(i); } change(k, v) => { root.change(k, v); } act(k) => { root.act(k); }
             add-tab => { root.add-tab(); } name-tab(i, n) => { root.name-tab(i, n); } kind-tab(i, k) => { root.kind-tab(i, k); } move-tab(i, d) => { root.move-tab(i, d); } remove-tab(i) => { root.remove-tab(i); } add-folder(i) => { root.add-folder(i); } remove-folder(i) => { root.remove-folder(i); }
             pick-file(i) => { root.pick-file(i); } save-file => { root.save-file(); } edited => { root.body-dirty = true; } }
+        if root.page == "drives": dv := DrivesView { back => { root.go-back(); } tapped(x, y, ax, ay, menu) => { root.menu-x = ax; root.menu-y = ay; Drives.tap(x, y, menu); } property <bool> free: root.menu.length == 0 && root.dialog == ""; changed free => { if (self.free) { self.grab-focus(); } } }
         if root.page == "licences": LicencesView { lines: root.licences; back => { root.page = "settings"; } }
         if root.page == "log": LogView { lines: root.lines; back => { root.page = root.before; root.focus-shelf(); } undo(i) => { root.undo(i); } errors => { root.open-errors(); } }
         if root.menu.length > 0: TouchArea { pointer-event(e) => { if (e.kind == PointerEventKind.down) { root.menu = []; } } scroll-event(e) => { root.menu = []; accept } }

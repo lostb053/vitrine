@@ -52,7 +52,7 @@ pub fn clear_empty(mut d: PathBuf, root: &Path) {
 
 /// Recycles (or, only when the person agreed to it, permanently deletes) the given library files.
 pub fn delete(db: &Db, e: &Entry, files: &[MediaFile], what: &str, permanent: bool, arr: bool) -> Result<Outcome> {
-    if files.is_empty() { bail!("There are no files to delete."); }
+    if files.is_empty() { bail!("There are no files to delete."); } still(db, e.id)?;
     let mut out = Outcome { done: 0, size: 0, failed: vec![] };
     let (mut gone, mut bin, mut ids, mut dirs) = (vec![], Vec::<PathBuf>::new(), vec![], HashSet::new());
     for f in files {
@@ -97,6 +97,9 @@ fn with_arr<R>(db: &Db, file: &Path, f: impl Fn(&Arr, i64) -> Result<R>) -> Resu
     }
     Ok(None)
 }
+/// Which of Sonarr and Radarr has this file, if any.
+pub fn managed(db: &Db, file: &Path) -> Result<Option<String>> { Ok(with_arr(db, file, |_, _| Ok(()))?.map(|x| x.0.into())) }
+fn still(db: &Db, entry: i64) -> Result<()> { if crate::moving::busy(db, entry)? { bail!("That title is being moved to another drive. Wait for it or cancel the move first."); } Ok(()) }
 fn forget_in_arr(db: &Db, file: &Path) -> Result<Option<&'static str>> { Ok(with_arr(db, file, |a, i| a.forget(i))?.map(|x| x.0)) }
 
 /// The folder as the Recycle Bin records it, which differs when the path goes through a link or a short name (`RUNNER~1`).
@@ -118,7 +121,7 @@ pub fn valid_name(n: &str) -> Result<()> {
 
 /// Renames the video and the files that share its name. `name` has no extension.
 pub fn rename(db: &Db, f: &MediaFile, name: &str) -> Result<()> {
-    valid_name(name)?;
+    valid_name(name)?; still(db, f.entry_id)?;
     let from = f.path();
     if !from.is_file() { bail!("The file isn't there right now."); }
     let ext = from.extension().unwrap_or_default().to_string_lossy().to_string();

@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::SeqCst};
 use std::time::UNIX_EPOCH;
 
 /// Room left free on the drive a title goes to.
-const SPARE: i64 = 256 << 20;
+pub const SPARE: i64 = 256 << 20;
 const CHUNK: usize = 4 << 20;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -36,7 +36,7 @@ impl Plan {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct Progress { pub entry: i64, pub title: String, pub to: String, pub done: i64, pub total: i64, /** Copies are being read back. */ pub finishing: bool }
+pub struct Progress { pub entry: i64, pub title: String, pub to: String, pub from_id: String, pub to_id: String, pub done: i64, pub total: i64, /** Copies are being read back. */ pub finishing: bool }
 #[derive(Debug, PartialEq)]
 pub enum End { Done(/** Originals that could not be removed yet. */ usize), Cancelled }
 
@@ -140,7 +140,7 @@ fn missing_dirs(p: &Plan) -> Vec<PathBuf> {
 fn check(p: &Plan) -> Result<()> {
     let mut to = HashSet::new();
     for i in &p.items {
-        if !same(&i.from, i) { bail!("{} changed or isn't there any more. Rescan and try again.", i.from.display()); }
+        if !same(&i.from, i) { bail!("{} changed or isn't there any more. Rescan and try again.", disks::show(&i.from)); }
         if i.to.exists() || !to.insert(low(&i.to)) { bail!("{} has a file named {} in the same place already.", p.to_name, i.to.file_name().unwrap_or_default().to_string_lossy()); }
     }
     let d = p.targets.first().and_then(|t| disks::of(&t.path.to_string_lossy())).filter(|d| d.id == p.to).ok_or_else(|| anyhow!("{} isn't plugged in.", p.to_name))?;
@@ -157,6 +157,9 @@ pub fn busy(db: &Db, entry: i64) -> Result<bool> {
     Ok(waits || runs || rows(db)?.iter().any(|r| r.2.entry == entry))
 }
 pub fn now() -> Option<Progress> { NOW.lock().clone() }
+fn start_of(p: &Plan) -> Progress { Progress { entry: p.entry, title: p.title.clone(), to: p.to_name.clone(), from_id: p.from.clone(), to_id: p.to.clone(), total: p.bytes(), ..Default::default() } }
+/// The move that is running and those behind it.
+pub fn line() -> Vec<Progress> { let mut v: Vec<Progress> = NOW.lock().iter().filter(|n| n.entry != 0).cloned().collect(); v.extend(QUEUE.lock().iter().map(start_of)); v }
 pub fn waiting() -> usize { QUEUE.lock().len() }
 /// Stops the move that is running. Nothing is lost: the originals are still there.
 pub fn cancel() { CANCEL.store(true, SeqCst); }
@@ -169,7 +172,7 @@ pub fn enqueue(db: Db, p: Plan, tell: impl Fn(&Plan, Result<End>) + Send + 'stat
     if now.is_some() { return; }
     *now = Some(Progress::default()); drop(now);
     std::thread::spawn(move || loop {
-        let p = { let mut now = NOW.lock(); let Some(p) = QUEUE.lock().pop_front() else { *now = None; return }; *now = Some(Progress { entry: p.entry, title: p.title.clone(), to: p.to_name.clone(), total: p.bytes(), ..Default::default() }); CANCEL.store(false, SeqCst); p };
+        let p = { let mut now = NOW.lock(); let Some(p) = QUEUE.lock().pop_front() else { *now = None; return }; *now = Some(start_of(&p)); CANCEL.store(false, SeqCst); p };
         awake(true); let r = run(&db, &p); awake(false); tell(&p, r);
     });
 }
@@ -257,7 +260,7 @@ fn rename_new(from: &Path, to: &Path) -> Result<()> {
 
 /// Points the library at the copies, in one step. The files keep their ids, so history and places stay. The caller holds `COMPARING`.
 fn commit(db: &Db, id: i64, p: &Plan) -> Result<()> {
-    if let Some(i) = p.items.iter().find(|i| !whole(&i.to, i)) { bail!("{} isn't there any more", i.to.display()); }
+    if let Some(i) = p.items.iter().find(|i| !whole(&i.to, i)) { bail!("{} isn't there any more", disks::show(&i.to)); }
     let mut c = db.lock(); let t = c.transaction()?; let mut ids = vec![];
     for f in &p.targets {
         let path = f.path.to_string_lossy(); let (volume, label) = scan::volume(&path).unwrap_or_default();
@@ -300,7 +303,7 @@ fn remove(p: &Path) -> std::io::Result<()> {
 }
 fn log(db: &Db, p: &Plan) -> Result<()> {
     // Finishing an old move doesn't write it down again.
-    let first = format!("{} from {} to {}", p.title, p.from_name, p.to_name); let list: Vec<String> = p.items.iter().map(|i| i.to.display().to_string()).collect();
+    let first = format!("{} from {} to {}", p.title, p.from_name, p.to_name); let list: Vec<String> = p.items.iter().map(|i| disks::show(&i.to)).collect();
     let known: bool = db.lock().query_row("SELECT EXISTS(SELECT 1 FROM log WHERE kind='Moved' AND summary=?1 AND instr(detail,?2)>0 AND ts>?3)", params![first, list[0], crate::db::now() - 30 * 86400], |r| r.get(0))?;
     if !known { db.log("Moved", &first, &list.join("\n"), p.bytes(), "")?; }
     Ok(())

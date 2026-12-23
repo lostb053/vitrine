@@ -1,5 +1,5 @@
 import { ScrollView, ListView } from "std-widgets.slint";
-import { T, Btn, Quiet, Label, Data, Title } from "kit.slint";
+import { T, Curve, Btn, Quiet, Label, Data, Title } from "kit.slint";
 import { Info, SeasonInfo, FileInfo, Spec, PathLine, OrderPiece } from "types.slint";
 import { OrderRow } from "order.slint";
 
@@ -63,7 +63,7 @@ component Details inherits Rectangle {
     in property <color> tint;
     callback show-file(int);
     function copy(t: string) { clip.text = t; clip.select-all(); clip.copy(); }
-    opacity: 0; init => { self.opacity = 1; } animate opacity { duration: 220ms; easing: ease-out; }
+    opacity: 0; init => { self.opacity = 1; } animate opacity { duration: T.glide; easing: Curve.soft; }
     VerticalLayout { padding: 20px; padding-top: 4px; spacing: 18px;
         Rectangle { height: 1px; background: T.line; }
         if root.paths.length <= 3: FileList { paths: root.paths; tint: root.tint; show-file(i) => { root.show-file(i); } copy(t) => { root.copy(t); } }
@@ -131,7 +131,7 @@ export component InfoView inherits Rectangle {
                         HorizontalLayout { padding-left: 20px; padding-right: 58px; spacing: 30px;
                             for f in [{ a: "Size", b: root.info.size }, { a: "Runtime", b: root.info.runtime }, { a: "Contents", b: root.info.count }, { a: "Video", b: root.info.video }, { a: "Audio", b: root.info.audio }, { a: "Subtitles", b: root.info.subs }, { a: "Drive", b: root.info.drive }]:
                                 VerticalLayout { alignment: center; spacing: 5px; Data { text: f.a; } Label { text: f.b == "" ? "–" : f.b; overflow: elide; min-width: 40px; } } }
-                        Path { x: parent.width - 38px; width: 14px; height: 8px; viewbox-width: 14; viewbox-height: 8; stroke: fold.has-hover ? T.ink : T.dim; stroke-width: 2px; commands: "M 1 1 L 7 7 L 13 1"; transform-rotation: root.deep ? 180deg : 0deg; animate transform-rotation { duration: 180ms; easing: ease-out; } } }
+                        Path { x: parent.width - 38px; width: 14px; height: 8px; viewbox-width: 14; viewbox-height: 8; stroke: fold.has-hover ? T.ink : T.dim; stroke-width: 2px; commands: "M 1 1 L 7 7 L 13 1"; transform-rotation: root.deep ? 180deg : 0deg; animate transform-rotation { duration: T.glide; easing: Curve.soft; } } }
                     if root.deep: Details { specs: root.specs; paths: root.paths; tint: root.info.color; show-file(i) => { root.show-file(i); } } } }
             // seasons
             if root.seasons.length > 0: VerticalLayout { spacing: 14px;
@@ -141,7 +141,7 @@ export component InfoView inherits Rectangle {
                 rib := Rectangle { height: 30px;
                     HorizontalLayout { spacing: 2px;
                         for e in root.ribbon: Rectangle { horizontal-stretch: e.weight; min-width: 3px; preferred-width: 0px;
-                            Rectangle { height: rt.has-hover ? 22px : 14px; border-radius: 2px; clip: true; background: #ffffff1c; animate height { duration: 120ms; }
+                            Rectangle { height: rt.has-hover ? 22px : 14px; border-radius: 2px; clip: true; background: #ffffff1c; animate height { duration: T.quick; easing: Curve.soft; }
                                 Rectangle { x: 0; width: parent.width * (e.watched ? 1 : e.progress); background: root.info.color; opacity: e.watched ? 0.75 : 1; } }
                             rt := TouchArea { mouse-cursor: pointer; clicked => { root.play(e.id); } changed has-hover => { if (self.has-hover) { hint.text = e.code + "   " + e.title + "   " + e.runtime; } else { hint.text = ""; } } } } } }
                 HorizontalLayout { height: 20px; hint := Data { text: ""; horizontal-stretch: 1; overflow: elide; } 

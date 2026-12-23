@@ -38,6 +38,7 @@ pub fn rows(db: &Db, section: i32, mpv: &str) -> Vec<crate::Setting> {
             tog("fullscreen", "Full screen", "How Vitrine opens. F11 switches any time."),
             choice("covers", "Cover size", "", g("covers"), &[("Small", "146"), ("Medium", "176"), ("Large", "216")]),
             tog("glow", "Poster light", "The room takes on the colours of the poster you're on."),
+            tog("motion", "Motion", "Things glide, tilt and light up. Always off when Windows has animation effects turned off."),
             tog("hide_spoilers", "Hide spoilers", "Plots of episodes you haven't watched stay hidden."),
         ],
         "Playback" => vec![

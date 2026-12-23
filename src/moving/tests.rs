@@ -61,7 +61,7 @@ fn done(l: &Lab) { ACTIVE.store(0, SeqCst); CANCEL.store(false, SeqCst); recover
     let ids: Vec<i64> = l.db.files(l.entry).unwrap().iter().map(|f| f.id).collect();
     assert_eq!(run(&l.db, &p).unwrap(), End::Done(0)); l.moved();
     assert_eq!(l.db.files(l.entry).unwrap().iter().map(|f| f.id).collect::<Vec<_>>(), ids);
-    let log = l.db.logs(9).unwrap(); assert_eq!((log.len(), log[0].summary.as_str()), (1, "Harbour from A: A to B: B"));
+    let log = l.db.logs(9).unwrap(); assert_eq!((log.len(), log[0].summary.as_str()), (1, "Harbour from A A to B B"));
     // and back again, though the picture there isn't ours to replace
     std::fs::create_dir_all(l.at("A", "Harbour (2020)")).unwrap(); std::fs::write(l.at("A", ART), "mine").unwrap();
     let p = plan(&l.db, l.entry, &l.b, &l.a).unwrap(); assert_eq!((p.items.len(), p.left), (3, 1));
