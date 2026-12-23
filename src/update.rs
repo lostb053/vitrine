@@ -30,6 +30,7 @@ impl Paths {
     pub fn mpv(&self) -> PathBuf { self.data.join("mpv") }
     pub fn cache(&self) -> PathBuf { self.data.join("cache") }
     pub fn backups(&self) -> PathBuf { self.data.join("backups") }
+    pub fn lines(&self) -> PathBuf { self.data.join("lines.db") }
     pub fn errors(&self) -> PathBuf { self.data.join("errors.log") }
 }
 fn hash(b: &[u8]) -> String { Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect() }

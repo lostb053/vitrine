@@ -260,7 +260,7 @@ impl Db {
 /// Every setting's default lives here.
 pub fn default(k: &str) -> &'static str {
     match k {
-        "threshold" => "90", "autoplay" => "1", "skip_specials" => "1", "hide_spoilers" => "1", "scan_on_start" => "1", "sources" => "arr,tmdb,anilist,tvmaze", "glow" | "motion" => "1", "fullscreen" => "1", "upnext" => "10",
+        "threshold" => "90", "autoplay" => "1", "skip_specials" => "1", "hide_spoilers" => "1", "scan_on_start" => "1", "sources" => "arr,tmdb,anilist,tvmaze", "glow" | "motion" | "lines" => "1", "fullscreen" => "1", "upnext" => "10",
         "arr_delete" => "0", "sonarr_url" => "http://localhost:8989", "radarr_url" => "http://localhost:7878", "covers" => "176", "volume" => "100", _ => "",
     }
 }

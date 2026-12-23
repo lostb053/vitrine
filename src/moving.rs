@@ -67,6 +67,7 @@ static CANCEL: AtomicBool = AtomicBool::new(false);
 static WATCHED: Mutex<Vec<i64>> = Mutex::new(vec![]);
 /// Keeps a title where it is for as long as this lives.
 pub struct Watching(i64);
+/** Whether anything is playing. */ pub fn watched() -> bool { !WATCHED.lock().is_empty() }
 pub fn watching(entry: i64) -> Watching { WATCHED.lock().push(entry); Watching(entry) }
 impl Drop for Watching { fn drop(&mut self) { let mut w = WATCHED.lock(); if let Some(i) = w.iter().position(|e| *e == self.0) { w.swap_remove(i); } } }
 
