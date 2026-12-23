@@ -1,0 +1,89 @@
+import { ListView } from "std-widgets.slint";
+import { T, Btn, Quiet, Label, Data, Title, Segments } from "kit.slint";
+import { Card, Shelf } from "types.slint";
+
+component Cover inherits Rectangle {
+    in property <Card> card;
+    in property <bool> dimmed;
+    in property <length> w;
+    callback opened(); callback hovered(); callback need();
+    init => { root.need(); }
+    property <bool> lit: ta.has-hover || card.selected;
+    width: w; height: w * 1.5 + 58px;
+    opacity: dimmed ? 0.16 : 1;
+    animate opacity { duration: 260ms; easing: ease-out; }
+    accessible-role: button; accessible-label: card.title + " " + card.year;
+    accessible-action-default => { root.opened(); }
+
+    // light spilling onto the shelf
+    Rectangle { x: -8px; width: parent.width + 16px; y: root.w * 1.5 - 14px; height: 34px; opacity: root.lit ? 0.75 : 0;
+        background: @radial-gradient(circle, root.card.color.with-alpha(0.75) 0%, transparent 70%); animate opacity { duration: 200ms; } }
+    plate := Rectangle {
+        y: root.lit ? -7px : 0px; width: root.w; height: root.w * 1.5; border-radius: 5px; clip: true; background: T.panel;
+        animate y { duration: 170ms; easing: ease-out; }
+        if !root.card.ready: Rectangle {
+            background: @linear-gradient(160deg, root.card.color.darker(120%) 0%, T.panel 100%);
+            Text { x: 14px; y: 16px; width: parent.width - 28px; text: root.card.title; wrap: word-wrap; font-family: T.display; font-size: 21px; color: T.ink; }
+        }
+        if root.card.ready: Image { width: 100%; height: 100%; source: root.card.poster; image-fit: cover; image-rendering: smooth; }
+        // the frosted pane in front of titles whose drive is away
+        if root.card.offline: Rectangle { background: #a9c4bbb0;
+            Rectangle { background: @linear-gradient(115deg, #ffffff50 0%, transparent 35%, #ffffff30 60%, transparent 100%); }
+            Text { width: parent.width - 20px; x: 10px; vertical-alignment: center; height: 100%; horizontal-alignment: center; wrap: word-wrap; text: "Connect " + root.card.drive; font-family: T.data; font-size: 15px; color: #0d1413; }
+        }
+        // glass reflection
+        Rectangle { opacity: root.lit ? 0.22 : 0; background: @linear-gradient(118deg, #ffffff 0%, transparent 30%); animate opacity { duration: 200ms; } }
+        if root.card.review: Rectangle { x: parent.width - self.width - 7px; y: 7px; width: 24px; height: 24px; border-radius: 12px; background: #0d1413d0; Text { text: "?"; color: T.ink; font-family: T.data; font-size: 15px; } }
+        if root.card.watched > 0: Rectangle { y: parent.height - 4px; height: 4px; background: #00000090; Rectangle { x: 0; width: parent.width * root.card.watched; background: root.card.color; } }
+    }
+    Text { y: root.w * 1.5 + 14px; width: root.w; text: root.card.title; overflow: elide; font-family: T.text; font-size: 14px; font-weight: 600; color: T.ink; }
+    Data { y: root.w * 1.5 + 34px; width: root.w; text: root.card.sub; overflow: elide; }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.opened(); } changed has-hover => { if (self.has-hover) { root.hovered(); } } }
+}
+
+component Spine inherits Rectangle {
+    in property <Card> card;
+    in property <bool> dimmed;
+    callback opened(); callback hovered();
+    property <bool> lit: ta.has-hover || card.selected;
+    width: card.spine; height: 330px;
+    opacity: dimmed ? 0.16 : 1;
+    animate opacity { duration: 260ms; }
+    accessible-role: button; accessible-label: card.title + " " + card.year;
+    accessible-action-default => { root.opened(); }
+    Rectangle {
+        y: root.lit ? 0px : 12px; height: 318px; width: parent.width - 3px; border-radius: 3px; clip: true;
+        background: @linear-gradient(90deg, root.card.color.darker(230%) 0%, root.card.color.darker(root.lit ? 40% : 95%) 22%, root.card.color.darker(root.lit ? 70% : 135%) 80%, root.card.color.darker(280%) 100%);
+        animate y { duration: 170ms; easing: ease-out; }
+        Rectangle { y: 16px; height: 2px; background: #ffffff40; }
+        Rectangle { y: parent.height - 40px; height: 2px; background: #ffffff40; }
+        Text { text: root.card.title; width: 246px; height: 26px; x: (parent.width - self.width) / 2; y: 28px + (246px - self.height) / 2; overflow: elide; vertical-alignment: center;
+            font-family: T.display; font-size: min(19px, max(13px, root.width * 0.5)); color: T.ink; transform-rotation: 90deg; }
+        Text { y: parent.height - 30px; width: 100%; horizontal-alignment: center; text: root.width > 40px ? root.card.year : ""; font-family: T.data; font-size: 12px; color: T.ink; }
+        if root.card.offline: Rectangle { background: #a9c4bbb0; }
+        if root.card.watched > 0: Rectangle { y: parent.height - 4px; height: 4px; background: #00000070; Rectangle { x: 0; width: parent.width * root.card.watched; background: T.ink; } }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.opened(); } changed has-hover => { if (self.has-hover) { root.hovered(); } } }
+}
+
+export component ShelfView inherits Rectangle {
+    in property <[Shelf]> shelves;
+    in property <bool> spines;
+    in property <length> cover-width;
+    in property <length> gap: 26px;
+    in property <int> have-minutes;
+    in-out property <length> scroll <=> list.content-y;
+    callback open(int); callback hover(int); callback need(int);
+    list := ListView {
+        for s in root.shelves: Rectangle {
+            height: root.spines ? 372px : root.cover-width * 1.5 + 84px;
+            // the glass shelf
+            Rectangle { x: 28px; width: parent.width - 56px; y: root.spines ? 340px : root.cover-width * 1.5 + 17px; height: 1px; background: T.glass.with-alpha(0.35); }
+            Rectangle { x: 28px; width: parent.width - 56px; y: root.spines ? 341px : root.cover-width * 1.5 + 18px; height: 7px; background: @linear-gradient(180deg, T.glass.with-alpha(0.13) 0%, transparent 100%); }
+            if !root.spines: HorizontalLayout { x: 40px; y: 10px; spacing: root.gap; alignment: start; height: root.cover-width * 1.5 + 66px;
+                for c in s.cards: Cover { card: c; w: root.cover-width; dimmed: root.have-minutes > 0 && (c.left > root.have-minutes || c.left == 0); opened => { root.open(c.id); } hovered => { root.hover(c.id); } need => { root.need(c.id); } } }
+            if root.spines: HorizontalLayout { x: 40px; y: 10px; alignment: start; height: 330px;
+                for c in s.cards: Spine { card: c; dimmed: root.have-minutes > 0 && (c.left > root.have-minutes || c.left == 0); opened => { root.open(c.id); } hovered => { root.hover(c.id); } } }
+        }
+    }
+}

@@ -1,0 +1,225 @@
+//! One viewing session: builds the queue, runs embedded mpv, records progress, serves seek thumbnails.
+use crate::db::{Db, Entry, MediaFile};
+use crate::mpv::{Event, Mpv};
+use crate::track::Tracker;
+use anyhow::{bail, Result};
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub fn label(f: &MediaFile) -> String {
+    match (f.season, f.episode) {
+        (Some(0), Some(e)) => format!("Special {e}"),
+        (Some(s), Some(e)) => match f.episode_end { Some(x) => format!("S{s} E{e}\u{2013}{x}"), None => format!("S{s} E{e}") },
+        _ if f.kind == "movie" => "Film".into(),
+        _ => "Video".into(),
+    }
+}
+
+/// Everything "Play" lines up: seasons in order, films slotted in by release year, one version of each episode.
+pub fn queue(files: &[MediaFile], start: Option<i64>, specials: bool) -> (Vec<MediaFile>, usize) {
+    let chosen = files.iter().find(|f| Some(f.id) == start);
+    if let Some(f) = chosen { if f.kind == "extra" { return (vec![f.clone()], 0); } }
+    let mut q: Vec<MediaFile> = vec![];
+    for f in files.iter().filter(|f| f.online && f.kind != "extra") {
+        let special = f.season == Some(0);
+        if special && !specials && !chosen.is_some_and(|c| c.season == Some(0)) { continue; }
+        if f.kind == "episode" {
+            if let Some(i) = q.iter().position(|x| x.kind == "episode" && x.season == f.season && x.episode == f.episode) {
+                if Some(f.id) == start { q[i] = f.clone(); }
+                continue;
+            }
+        }
+        if f.kind == "movie" {
+            // After the last season that had aired by the film's year.
+            let yr = |x: &MediaFile| x.aired.get(..4).and_then(|y| y.parse::<i32>().ok());
+            if let (Some(y), Some(last)) = (f.year, q.iter().rposition(|x| x.kind == "episode")) {
+                if let Some(s) = q[..=last].iter().filter(|x| yr(x).is_some_and(|a| a <= y)).filter_map(|x| x.season).max() {
+                    if let Some(i) = q.iter().rposition(|x| x.season == Some(s) || (x.kind == "movie" && x.year <= f.year)) { q.insert(i + 1, f.clone()); continue; }
+                }
+            }
+        }
+        q.push(f.clone());
+    }
+    let at = start.and_then(|s| q.iter().position(|f| f.id == s)).unwrap_or_else(|| resume_point(&q));
+    (q, at)
+}
+
+/// Where "Continue" goes: the half-watched file touched last, else the one after the last watched, else the start.
+pub fn resume_point(q: &[MediaFile]) -> usize {
+    let latest = q.iter().enumerate().filter(|(_, f)| f.last_watched > 0 && (f.watched || f.position > 0.0)).max_by_key(|(i, f)| (f.last_watched, *i));
+    match latest {
+        Some((i, f)) if !f.watched => i,
+        Some((i, _)) => (i + 1..q.len()).chain(0..i).find(|n| !q[*n].watched).unwrap_or(0),
+        None => q.iter().position(|f| !f.watched).unwrap_or(0),
+    }
+}
+
+pub enum Signal { Fullscreen(bool), Playing, Closed(Option<String>) }
+
+pub struct Player { mpv: Mpv, thumbs: Arc<Mutex<Option<Thumbs>>>, closing: Arc<AtomicBool>, state: Arc<Mutex<State>>, db: Db }
+struct State { track: Tracker, queue: Vec<MediaFile>, speed: f64, loaded: bool, seen_any: bool, entry: i64, error: Option<String> }
+
+pub struct Setup<'a> { pub exe: &'a Path, pub config: &'a Path, pub cache: &'a Path, pub wid: isize, pub extra: Vec<String> }
+
+impl Player {
+    pub fn play(db: &Db, set: Setup, entry: &Entry, start: Option<i64>, from_start: bool, signal: impl Fn(Signal) + Send + Sync + 'static) -> Result<Self> {
+        let files = db.files(entry.id)?;
+        if let Some(f) = files.iter().find(|f| Some(f.id) == start) { if !f.online { bail!("The drive with this file is not connected."); } }
+        let (q, at) = queue(&files, start, !db.on("skip_specials"));
+        if q.is_empty() { bail!("Nothing to play. The drive may not be connected."); }
+        let state = Arc::new(Mutex::new(State { track: Tracker::new(db.num("threshold") / 100.0), queue: q.clone(), speed: 1.0, loaded: false, seen_any: false, entry: entry.id, error: None }));
+        let closing = Arc::new(AtomicBool::new(false));
+        let thumbs: Arc<Mutex<Option<Thumbs>>> = Default::default();
+        let (tx, rx) = crossbeam_channel::unbounded::<f64>();
+        let signal = Arc::new(signal);
+
+        let mut extra = set.extra.clone();
+        extra.push(format!("--volume={}", db.num("volume").clamp(0.0, 400.0)));
+        if !entry.alang.is_empty() { extra.push(format!("--alang={}", entry.alang)); }
+        if entry.slang == "no" { extra.push("--sid=no".into()); } else if !entry.slang.is_empty() { extra.push(format!("--slang={}", entry.slang)); }
+        if !db.on("autoplay") { extra.push("--keep-open=always".into()); }
+
+        let (st, d, sg, cl) = (state.clone(), db.clone(), signal.clone(), closing.clone());
+        let mpv = Mpv::start(set.exe, set.config, Some(set.wid), &extra, move |e| on_event(e, &st, &d, &*sg, &cl, &tx))?;
+
+        let c = entry.color; let bgr = format!("{:02X}{:02X}{:02X}", c & 255, (c >> 8) & 255, (c >> 16) & 255);
+        let items: Vec<Value> = q.iter().map(|f| json!({"label": label(f), "title": if f.title.is_empty() && f.kind != "episode" { stem(f) } else { f.title.clone() }, "show": entry.title, "season": f.season.unwrap_or(-1), "dur": f.duration, "watched": f.watched})).collect();
+        mpv.set("user-data/vitrine", json!({"queue": items, "accent": if c == 0 { "BFD68F".into() } else { bgr }, "upnext": db.num("upnext"), "autoplay": db.on("autoplay")}))?;
+        for (i, f) in q.iter().enumerate() {
+            let mut o = serde_json::Map::new();
+            o.insert("force-media-title".into(), json!(format!("{} \u{2013} {}", entry.title, label(f))));
+            if f.position > 5.0 && !(from_start && i == at) { o.insert("start".into(), json!(format!("{:.2}", f.position))); }
+            mpv.cmd(json!({"name": "loadfile", "url": f.path().to_string_lossy(), "flags": "append", "options": o}))?;
+        }
+        mpv.set("playlist-pos", json!(at))?;
+
+        // Thumbnails are fetched on their own thread; only the newest request matters.
+        let (th, m2, st2, exe, cache) = (thumbs.clone(), mpv.clone(), state.clone(), set.exe.to_path_buf(), set.cache.to_path_buf());
+        std::thread::spawn(move || while let Ok(mut t) = rx.recv() {
+            while let Ok(n) = rx.try_recv() { t = n; }
+            let Some(file) = ({ let s = st2.lock(); s.track.current().and_then(|id| s.queue.iter().find(|f| f.id == id).map(|f| f.path())) }) else { continue };
+            let mut g = th.lock();
+            if g.as_ref().is_none_or(|x| x.file != file) { *g = Thumbs::start(&exe, &file, &cache).map_err(|e| crate::note(&format!("thumbnails: {e:#}"))).ok(); }
+            if let Some(x) = g.as_mut() { if let Some((w, h, p)) = x.at(t) {
+                let _ = m2.cmd(json!(["script-message-to", "vitrine", "vitrine-thumb-ready", w.to_string(), h.to_string(), p.to_string_lossy()]));
+            } }
+        });
+        Ok(Self { mpv, thumbs, closing, state, db: db.clone() })
+    }
+    pub fn mpv(&self) -> &Mpv { &self.mpv }
+    pub fn entry(&self) -> i64 { self.state.lock().entry }
+    /// Saves where we are, then stops mpv.
+    pub fn close(&self) {
+        self.closing.store(true, Ordering::SeqCst);
+        if let Some(p) = self.state.lock().track.close() { let _ = self.db.progress(&p); }
+        if let Some(v) = self.mpv.get("volume").ok().and_then(|v| v.as_f64()) { let _ = self.db.put("volume", &format!("{v:.0}")); }
+        self.mpv.quit();
+        self.thumbs.lock().take();
+    }
+}
+fn stem(f: &MediaFile) -> String { Path::new(&f.rel).file_stem().map(|s| s.to_string_lossy().into()).unwrap_or_default() }
+
+fn on_event(e: Event, st: &Mutex<State>, db: &Db, signal: &dyn Fn(Signal), closing: &AtomicBool, thumb: &crossbeam_channel::Sender<f64>) {
+    let mut s = st.lock();
+    let save = |p: Option<crate::track::Progress>| if let Some(p) = p { if let Err(e) = db.progress(&p) { crate::note(&format!("saving progress: {e:#}")); } };
+    match e {
+        Event::Prop(n, v) => match n.as_str() {
+            "path" => {
+                let p = s.track.close(); save(p);
+                s.loaded = false;
+                if let Some(path) = v.as_str() {
+                    let want = path.replace('/', "\\").to_lowercase();
+                    if let Some(i) = s.queue.iter().position(|f| f.path().to_string_lossy().to_lowercase() == want) {
+                        // Fresh numbers: the same episode may have been played earlier in this session.
+                        let f = db.file(s.queue[i].id).ok().flatten().unwrap_or_else(|| s.queue[i].clone());
+                        s.track.open(f.id, f.duration, f.position, f.played);
+                    }
+                }
+            }
+            "duration" => if let Some(d) = v.as_f64() { s.track.duration(d); },
+            "speed" => s.speed = v.as_f64().unwrap_or(1.0),
+            "time-pos" => if let (true, Some(t)) = (s.loaded, v.as_f64()) { let sp = s.speed; let p = s.track.tick(t, sp); save(p); },
+            "fullscreen" => if let Some(b) = v.as_bool() { drop(s); signal(Signal::Fullscreen(b)); },
+            "idle-active" => if v == json!(true) && s.seen_any && !closing.swap(true, Ordering::SeqCst) { let e = s.error.take(); drop(s); signal(Signal::Closed(e)); },
+            _ => {}
+        },
+        Event::FileLoaded => { s.loaded = true; s.seen_any = true; s.error = None; drop(s); signal(Signal::Playing); }
+        Event::EndFile(r) => if r == "error" { s.seen_any = true; s.error = Some("mpv could not open this file. It may be damaged or still downloading.".into()); },
+        Event::Message(a) => match a.first().map(|x| x.as_str()) {
+            Some("vitrine-close") => if !closing.swap(true, Ordering::SeqCst) { drop(s); signal(Signal::Closed(None)); },
+            Some("vitrine-thumb") => if let Some(t) = a.get(1).and_then(|t| t.parse().ok()) { let _ = thumb.send(t); },
+            Some("vitrine-lang") => if let (Some(k), Some(l)) = (a.get(1), a.get(2)) {
+                let col = if k == "audio" { "alang" } else { "slang" };
+                let _ = db.lock().execute(&format!("UPDATE entries SET {col}=?2 WHERE id=?1"), rusqlite::params![s.entry, l]);
+            },
+            _ => {}
+        },
+        Event::Gone => { let p = s.track.close(); save(p); if !closing.swap(true, Ordering::SeqCst) { drop(s); signal(Signal::Closed(None)); } }
+        Event::StartFile => {}
+    }
+}
+
+/// A second, silent mpv that writes one small raw frame per seek.
+struct Thumbs { mpv: Mpv, file: PathBuf, out: PathBuf, w: i64, h: i64 }
+impl Thumbs {
+    fn start(exe: &Path, file: &Path, cache: &Path) -> Result<Self> {
+        std::fs::create_dir_all(cache)?;
+        let out = cache.join(format!("thumb-{}.bgra", std::process::id()));
+        let _ = std::fs::remove_file(&out);
+        let cfg = cache.join("thumb-config"); std::fs::create_dir_all(&cfg)?;
+        let args: Vec<String> = ["--no-config", "--load-scripts=no", "--osc=no", "--ytdl=no", "--pause=yes", "--aid=no", "--sid=no", "--hr-seek=no", "--hwdec=no", "--vd-lavc-skiploopfilter=all",
+            "--vd-lavc-fast", "--vd-lavc-threads=2", "--demuxer-readahead-secs=0", "--demuxer-max-bytes=512KiB", "--force-window=no", "--sws-scaler=fast-bilinear", "--audio-file-auto=no", "--sub-auto=no",
+            "--vf=scale=w=240:h=-2,format=bgra", "--ovc=rawvideo", "--of=image2", "--ofopts=update=1", "--ocopy-metadata=no"].iter().map(|s| s.to_string())
+            .chain([format!("--o={}", out.display())]).collect();
+        let mpv = Mpv::start(exe, &cfg, None, &args, |_| {})?;
+        mpv.cmd(json!(["loadfile", file.to_string_lossy()]))?;
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(6) {
+            if let (Some(w), Some(h)) = (mpv.get("video-out-params/w").ok().and_then(|v| v.as_i64()), mpv.get("video-out-params/h").ok().and_then(|v| v.as_i64())) {
+                return Ok(Self { mpv, file: file.into(), out, w, h });
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        mpv.quit(); bail!("no picture for {}", file.display())
+    }
+    fn at(&mut self, t: f64) -> Option<(i64, i64, PathBuf)> {
+        let want = (self.w * self.h * 4) as u64;
+        let stamp = || std::fs::metadata(&self.out).ok().and_then(|m| m.modified().ok());
+        let before = stamp();
+        self.mpv.cmd(json!(["seek", t, "absolute+keyframes"])).ok()?;
+        let s = Instant::now();
+        while s.elapsed() < Duration::from_millis(1500) {
+            if stamp() != before && std::fs::metadata(&self.out).is_ok_and(|m| m.len() == want) {
+                // Copy so mpv never reads a frame that is being rewritten.
+                let shown = self.out.with_extension(format!("{}.bgra", (t * 10.0) as i64 % 2));
+                std::fs::copy(&self.out, &shown).ok()?;
+                return Some((self.w, self.h, shown));
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        None
+    }
+}
+impl Drop for Thumbs { fn drop(&mut self) { self.mpv.quit(); let _ = std::fs::remove_file(&self.out); for i in 0..2 { let _ = std::fs::remove_file(self.out.with_extension(format!("{i}.bgra"))); } } }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn f(id: i64, s: i32, e: i32, w: bool, aired: &str) -> MediaFile { MediaFile { id, kind: "episode".into(), season: Some(s), episode: Some(e), watched: w, last_watched: if w { id } else { 0 }, online: true, aired: aired.into(), ..Default::default() } }
+    #[test] fn whole_show_from_next_unwatched() {
+        let v = vec![f(1, 1, 1, true, ""), f(2, 1, 2, true, ""), f(3, 2, 1, false, ""), f(4, 0, 1, false, "")];
+        let (q, at) = queue(&v, None, false); assert_eq!((q.len(), at), (3, 2));
+        let (q, at) = queue(&v, Some(4), false); assert_eq!((q.len(), q[at].id), (4, 4));
+    }
+    #[test] fn half_watched_wins() { let mut v = vec![f(1, 1, 1, true, ""), f(2, 1, 2, false, ""), f(3, 1, 3, false, "")]; v[2].position = 60.0; v[2].last_watched = 99; assert_eq!(queue(&v, None, false).1, 2); }
+    #[test] fn film_goes_after_last_aired_season() {
+        let film = MediaFile { id: 9, kind: "movie".into(), year: Some(2020), online: true, ..Default::default() };
+        let v = vec![f(1, 1, 1, false, "2018-01-01"), f(2, 2, 1, false, "2020-03-01"), f(3, 3, 1, false, "2022-01-01"), film.clone()];
+        assert_eq!(queue(&v, None, false).0.iter().map(|x| x.id).collect::<Vec<_>>(), [1, 2, 9, 3]);
+        let v = vec![f(1, 1, 1, false, ""), film]; assert_eq!(queue(&v, None, false).0.last().unwrap().id, 9);
+    }
+}

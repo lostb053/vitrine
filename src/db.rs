@@ -1,0 +1,209 @@
+//! The single library database: tabs, folders, entries, files, activity log and settings.
+use anyhow::Result;
+use parking_lot::{Mutex, MutexGuard};
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub struct Db { c: Arc<Mutex<Connection>>, pub path: PathBuf }
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS tabs(id INTEGER PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, pos INTEGER NOT NULL DEFAULT 0,
+  view TEXT NOT NULL DEFAULT 'covers', sort TEXT NOT NULL DEFAULT 'title', desc INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS folders(id INTEGER PRIMARY KEY, tab_id INTEGER NOT NULL REFERENCES tabs(id) ON DELETE CASCADE,
+  path TEXT NOT NULL, volume INTEGER NOT NULL DEFAULT 0, label TEXT NOT NULL DEFAULT '', online INTEGER NOT NULL DEFAULT 1, UNIQUE(tab_id, path));
+CREATE TABLE IF NOT EXISTS entries(id INTEGER PRIMARY KEY, tab_id INTEGER NOT NULL REFERENCES tabs(id) ON DELETE CASCADE,
+  key TEXT NOT NULL, title TEXT NOT NULL, sort_title TEXT NOT NULL, year INTEGER, kind TEXT NOT NULL,
+  match TEXT NOT NULL DEFAULT 'none', provider TEXT NOT NULL DEFAULT '', provider_id TEXT NOT NULL DEFAULT '', tvdb INTEGER, tmdb INTEGER, imdb TEXT,
+  plot TEXT NOT NULL DEFAULT '', genres TEXT NOT NULL DEFAULT '', people TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT '', rating REAL,
+  poster TEXT NOT NULL DEFAULT '', backdrop TEXT NOT NULL DEFAULT '', color INTEGER NOT NULL DEFAULT 0, tried INTEGER NOT NULL DEFAULT 0,
+  alang TEXT NOT NULL DEFAULT '', slang TEXT NOT NULL DEFAULT '', UNIQUE(tab_id, key));
+CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY, entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+  folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE, rel TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL, added INTEGER NOT NULL,
+  kind TEXT NOT NULL, season INTEGER, episode INTEGER, episode_end INTEGER, title TEXT NOT NULL DEFAULT '', year INTEGER, source TEXT NOT NULL DEFAULT '',
+  duration REAL NOT NULL DEFAULT 0, info TEXT NOT NULL DEFAULT '', probed INTEGER NOT NULL DEFAULT 0, missing INTEGER NOT NULL DEFAULT 0,
+  position REAL NOT NULL DEFAULT 0, played REAL NOT NULL DEFAULT 0, watched INTEGER NOT NULL DEFAULT 0, last_watched INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(folder_id, rel));
+CREATE INDEX IF NOT EXISTS files_entry ON files(entry_id);
+CREATE TABLE IF NOT EXISTS episodes(entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE, season INTEGER NOT NULL, episode INTEGER NOT NULL,
+  title TEXT NOT NULL DEFAULT '', plot TEXT NOT NULL DEFAULT '', aired TEXT NOT NULL DEFAULT '', PRIMARY KEY(entry_id, season, episode));
+CREATE TABLE IF NOT EXISTS log(id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, kind TEXT NOT NULL, summary TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
+  size INTEGER NOT NULL DEFAULT 0, undo TEXT NOT NULL DEFAULT '', undone INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL);
+"#;
+
+pub fn now() -> i64 { chrono::Utc::now().timestamp() }
+
+#[derive(Debug, Clone, Default)]
+pub struct Tab { pub id: i64, pub name: String, pub kind: String, pub view: String, pub sort: String, pub desc: bool }
+#[derive(Debug, Clone, Default)]
+pub struct Folder { pub id: i64, pub tab_id: i64, pub path: String, pub volume: i64, pub label: String, pub online: bool }
+
+#[derive(Debug, Clone, Default)]
+pub struct Entry {
+    pub id: i64, pub tab_id: i64, pub title: String, pub sort_title: String, pub year: Option<i32>, pub kind: String, pub matched: String,
+    pub provider: String, pub provider_id: String, pub tvdb: Option<i64>, pub tmdb: Option<i64>, pub plot: String, pub genres: String, pub people: String,
+    pub status: String, pub rating: Option<f64>, pub poster: String, pub backdrop: String, pub color: u32, pub alang: String, pub slang: String,
+    // totals over the entry's present files
+    pub size: i64, pub duration: f64, pub count: i64, pub watched: i64, pub started: bool, pub added: i64, pub modified: i64, pub last_watched: i64,
+    pub online: bool, pub drives: String, pub shortest_left: f64, pub seasons: i64,
+}
+#[derive(Debug, Clone, Default)]
+pub struct MediaFile {
+    pub id: i64, pub entry_id: i64, pub folder_id: i64, pub root: String, pub rel: String, pub size: i64, pub mtime: i64, pub added: i64, pub kind: String,
+    pub season: Option<i32>, pub episode: Option<i32>, pub episode_end: Option<i32>, pub title: String, pub year: Option<i32>, pub source: String,
+    pub duration: f64, pub info: String, pub position: f64, pub played: f64, pub watched: bool, pub last_watched: i64, pub online: bool,
+    pub plot: String, pub aired: String,
+}
+impl MediaFile { pub fn path(&self) -> PathBuf { Path::new(&self.root).join(&self.rel) } }
+
+#[derive(Debug, Clone, Default)]
+pub struct LogRow { pub id: i64, pub ts: i64, pub kind: String, pub summary: String, pub detail: String, pub size: i64, pub undo: String, pub undone: bool }
+
+const ENTRY_SQL: &str = "SELECT e.id,e.tab_id,e.title,e.sort_title,e.year,e.kind,e.match,e.provider,e.provider_id,e.tvdb,e.tmdb,e.plot,e.genres,e.people,e.status,e.rating,e.poster,e.backdrop,e.color,e.alang,e.slang,
+ SUM(f.size),SUM(f.duration),SUM(f.kind!='extra'),SUM(f.watched AND f.kind!='extra'),MAX(f.position>0 OR f.watched),MAX(f.added),MAX(f.mtime),MAX(f.last_watched),
+ MAX(d.online),GROUP_CONCAT(DISTINCT substr(d.path,1,2)||CASE WHEN d.label!='' THEN ' '||d.label ELSE '' END),
+ COALESCE(MIN(CASE WHEN f.watched=0 AND f.kind!='extra' AND f.duration>0 THEN f.duration-f.position END),MIN(f.duration)),COUNT(DISTINCT CASE WHEN f.season>0 THEN f.season END)
+ FROM entries e JOIN files f ON f.entry_id=e.id AND f.missing=0 JOIN folders d ON d.id=f.folder_id ";
+
+fn entry(r: &Row) -> rusqlite::Result<Entry> {
+    Ok(Entry { id: r.get(0)?, tab_id: r.get(1)?, title: r.get(2)?, sort_title: r.get(3)?, year: r.get(4)?, kind: r.get(5)?, matched: r.get(6)?, provider: r.get(7)?,
+        provider_id: r.get(8)?, tvdb: r.get(9)?, tmdb: r.get(10)?, plot: r.get(11)?, genres: r.get(12)?, people: r.get(13)?, status: r.get(14)?, rating: r.get(15)?,
+        poster: r.get(16)?, backdrop: r.get(17)?, color: r.get(18)?, alang: r.get(19)?, slang: r.get(20)?, size: r.get(21)?, duration: r.get(22)?, count: r.get(23)?,
+        watched: r.get(24)?, started: r.get(25)?, added: r.get(26)?, modified: r.get(27)?, last_watched: r.get(28)?, online: r.get(29)?, drives: r.get(30)?,
+        shortest_left: r.get::<_, Option<f64>>(31)?.unwrap_or(0.0), seasons: r.get(32)? })
+}
+const FILE_SQL: &str = "SELECT f.id,f.entry_id,f.folder_id,d.path,f.rel,f.size,f.mtime,f.added,f.kind,f.season,f.episode,f.episode_end,
+ COALESCE(NULLIF(p.title,''),f.title),f.year,f.source,f.duration,f.info,f.position,f.played,f.watched,f.last_watched,d.online,COALESCE(p.plot,''),COALESCE(p.aired,'')
+ FROM files f JOIN folders d ON d.id=f.folder_id LEFT JOIN episodes p ON p.entry_id=f.entry_id AND p.season=f.season AND p.episode=f.episode ";
+fn file(r: &Row) -> rusqlite::Result<MediaFile> {
+    Ok(MediaFile { id: r.get(0)?, entry_id: r.get(1)?, folder_id: r.get(2)?, root: r.get(3)?, rel: r.get(4)?, size: r.get(5)?, mtime: r.get(6)?, added: r.get(7)?,
+        kind: r.get(8)?, season: r.get(9)?, episode: r.get(10)?, episode_end: r.get(11)?, title: r.get(12)?, year: r.get(13)?, source: r.get(14)?, duration: r.get(15)?,
+        info: r.get(16)?, position: r.get(17)?, played: r.get(18)?, watched: r.get(19)?, last_watched: r.get(20)?, online: r.get(21)?, plot: r.get(22)?, aired: r.get(23)? })
+}
+
+impl Db {
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(p) = path.parent() { std::fs::create_dir_all(p)?; }
+        let c = Connection::open(path)?;
+        c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")?;
+        c.execute_batch(SCHEMA)?;
+        Ok(Self { c: Arc::new(Mutex::new(c)), path: path.into() })
+    }
+    pub fn lock(&self) -> MutexGuard<'_, Connection> { self.c.lock() }
+
+    // ---- settings
+    pub fn get(&self, k: &str) -> String {
+        self.lock().query_row("SELECT v FROM settings WHERE k=?1", [k], |r| r.get(0)).optional().ok().flatten().unwrap_or_else(|| default(k).to_string())
+    }
+    pub fn on(&self, k: &str) -> bool { self.get(k) == "1" }
+    pub fn num(&self, k: &str) -> f64 { self.get(k).parse().or_else(|_| default(k).parse()).unwrap_or(0.0) }
+    pub fn put(&self, k: &str, v: &str) -> Result<()> {
+        self.lock().execute("INSERT INTO settings VALUES(?1,?2) ON CONFLICT(k) DO UPDATE SET v=?2", [k, v])?; Ok(())
+    }
+
+    // ---- tabs and folders
+    pub fn tabs(&self) -> Result<Vec<Tab>> {
+        let c = self.lock();
+        let mut s = c.prepare("SELECT id,name,kind,view,sort,desc FROM tabs ORDER BY pos,id")?;
+        let v = s.query_map([], |r| Ok(Tab { id: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, view: r.get(3)?, sort: r.get(4)?, desc: r.get(5)? }))?.collect::<Result<_, _>>()?;
+        Ok(v)
+    }
+    pub fn add_tab(&self, name: &str, kind: &str) -> Result<i64> {
+        let c = self.lock();
+        let (sort, desc) = if kind == "mixed" { ("added", 1) } else { ("title", 0) };
+        c.execute("INSERT INTO tabs(name,kind,pos,sort,desc) VALUES(?1,?2,(SELECT COALESCE(MAX(pos),0)+1 FROM tabs),?3,?4)", params![name, kind, sort, desc])?;
+        Ok(c.last_insert_rowid())
+    }
+    pub fn save_tab(&self, t: &Tab) -> Result<()> {
+        self.lock().execute("UPDATE tabs SET name=?2,kind=?3,view=?4,sort=?5,desc=?6 WHERE id=?1", params![t.id, t.name, t.kind, t.view, t.sort, t.desc])?; Ok(())
+    }
+    pub fn move_tab(&self, id: i64, by: i32) -> Result<()> {
+        let mut ids: Vec<i64> = self.tabs()?.iter().map(|t| t.id).collect();
+        if let Some(i) = ids.iter().position(|x| *x == id) {
+            let j = i as i32 + by;
+            if j >= 0 && (j as usize) < ids.len() { ids.swap(i, j as usize); }
+        }
+        let c = self.lock();
+        for (n, i) in ids.iter().enumerate() { c.execute("UPDATE tabs SET pos=?2 WHERE id=?1", params![i, n as i64])?; }
+        Ok(())
+    }
+    pub fn remove_tab(&self, id: i64) -> Result<()> { self.lock().execute("DELETE FROM tabs WHERE id=?1", [id])?; Ok(()) }
+    pub fn folders(&self, tab: Option<i64>) -> Result<Vec<Folder>> {
+        let c = self.lock();
+        let mut s = c.prepare("SELECT id,tab_id,path,volume,label,online FROM folders WHERE ?1 IS NULL OR tab_id=?1 ORDER BY id")?;
+        let v = s.query_map([tab], |r| Ok(Folder { id: r.get(0)?, tab_id: r.get(1)?, path: r.get(2)?, volume: r.get(3)?, label: r.get(4)?, online: r.get(5)? }))?.collect::<Result<_, _>>()?;
+        Ok(v)
+    }
+    pub fn add_folder(&self, tab: i64, path: &str, volume: i64, label: &str) -> Result<()> {
+        self.lock().execute("INSERT OR IGNORE INTO folders(tab_id,path,volume,label) VALUES(?1,?2,?3,?4)", params![tab, path.trim_end_matches('\\'), volume, label])?; Ok(())
+    }
+    pub fn remove_folder(&self, id: i64) -> Result<()> { let c = self.lock(); c.execute("DELETE FROM folders WHERE id=?1", [id])?; drop(c); self.prune() }
+    pub fn set_folder(&self, f: &Folder) -> Result<()> {
+        self.lock().execute("UPDATE OR IGNORE folders SET path=?2,volume=?3,label=?4,online=?5 WHERE id=?1", params![f.id, f.path, f.volume, f.label, f.online])?; Ok(())
+    }
+
+    // ---- entries and files
+    pub fn entries(&self, tab: Option<i64>) -> Result<Vec<Entry>> {
+        let c = self.lock();
+        let mut s = c.prepare_cached(&format!("{ENTRY_SQL} WHERE ?1 IS NULL OR e.tab_id=?1 GROUP BY e.id"))?;
+        let v = s.query_map([tab], entry)?.collect::<Result<_, _>>()?; Ok(v)
+    }
+    pub fn entry(&self, id: i64) -> Result<Option<Entry>> {
+        Ok(self.lock().query_row(&format!("{ENTRY_SQL} WHERE e.id=?1 GROUP BY e.id"), [id], entry).optional()?)
+    }
+    /// Files in viewing order: seasons, then films by year, specials, extras.
+    pub fn files(&self, entry: i64) -> Result<Vec<MediaFile>> {
+        let c = self.lock();
+        let mut s = c.prepare_cached(&format!("{FILE_SQL} WHERE f.entry_id=?1 AND f.missing=0
+          ORDER BY CASE WHEN f.kind='extra' THEN 3 WHEN f.season=0 THEN 2 WHEN f.kind='movie' THEN 1 ELSE 0 END, f.season, f.episode, f.year, f.rel, f.size DESC"))?;
+        let v = s.query_map([entry], file)?.collect::<Result<_, _>>()?; Ok(v)
+    }
+    pub fn file(&self, id: i64) -> Result<Option<MediaFile>> { Ok(self.lock().query_row(&format!("{FILE_SQL} WHERE f.id=?1"), [id], file).optional()?) }
+    pub fn progress(&self, p: &crate::track::Progress) -> Result<()> {
+        // `watched` is only ever added here; un-marking is an explicit user action.
+        self.lock().execute("UPDATE files SET position=?2,played=?3,watched=MAX(watched,?4),last_watched=?5 WHERE id=?1", params![p.file, p.position, p.played, p.watched, now()])?; Ok(())
+    }
+    pub fn mark(&self, ids: &[i64], watched: bool) -> Result<()> {
+        let mut c = self.lock(); let t = c.transaction()?;
+        for i in ids { t.execute("UPDATE files SET watched=?2,position=0,played=0,last_watched=CASE WHEN ?2 THEN ?3 ELSE last_watched END WHERE id=?1", params![i, watched, now()])?; }
+        t.commit()?; Ok(())
+    }
+    /// Entries with no files left at all, not even remembered missing ones.
+    pub fn prune(&self) -> Result<()> { self.lock().execute("DELETE FROM entries WHERE id NOT IN (SELECT entry_id FROM files)", [])?; Ok(()) }
+
+    // ---- activity log
+    pub fn log(&self, kind: &str, summary: &str, detail: &str, size: i64, undo: &str) -> Result<i64> {
+        let c = self.lock();
+        c.execute("INSERT INTO log(ts,kind,summary,detail,size,undo) VALUES(?1,?2,?3,?4,?5,?6)", params![now(), kind, summary, detail, size, undo])?;
+        Ok(c.last_insert_rowid())
+    }
+    pub fn logs(&self, limit: i64) -> Result<Vec<LogRow>> {
+        let c = self.lock();
+        let mut s = c.prepare("SELECT id,ts,kind,summary,detail,size,undo,undone FROM log ORDER BY id DESC LIMIT ?1")?;
+        let v = s.query_map([limit], |r| Ok(LogRow { id: r.get(0)?, ts: r.get(1)?, kind: r.get(2)?, summary: r.get(3)?, detail: r.get(4)?, size: r.get(5)?, undo: r.get(6)?, undone: r.get(7)? }))?.collect::<Result<_, _>>()?;
+        Ok(v)
+    }
+    pub fn set_undone(&self, id: i64) -> Result<()> { self.lock().execute("UPDATE log SET undone=1 WHERE id=?1", [id])?; Ok(()) }
+
+    /// Consistent copy even while the app is writing. Keeps the newest `keep`.
+    pub fn backup(&self, dir: &Path, keep: usize) -> Result<PathBuf> {
+        std::fs::create_dir_all(dir)?;
+        let to = dir.join(format!("vitrine-{}.db", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+        let mut dst = Connection::open(&to)?;
+        { let c = self.lock(); let b = rusqlite::backup::Backup::new(&c, &mut dst)?; b.run_to_completion(200, std::time::Duration::ZERO, None)?; }
+        let mut all: Vec<_> = std::fs::read_dir(dir)?.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("vitrine-") && n.to_string_lossy().ends_with(".db"))).collect();
+        all.sort();
+        for p in all.iter().take(all.len().saturating_sub(keep)) { let _ = std::fs::remove_file(p); }
+        Ok(to)
+    }
+}
+
+/// Every setting's default lives here.
+pub fn default(k: &str) -> &'static str {
+    match k {
+        "threshold" => "90", "autoplay" => "1", "skip_specials" => "1", "hide_spoilers" => "1", "scan_on_start" => "1", "glow" => "1", "upnext" => "10",
+        "arr_delete" => "0", "sonarr_url" => "http://localhost:8989", "radarr_url" => "http://localhost:7878", "check_updates" => "1", "covers" => "176", "volume" => "100", _ => "",
+    }
+}

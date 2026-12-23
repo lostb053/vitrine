@@ -1,0 +1,123 @@
+import { LineEdit } from "std-widgets.slint";
+
+export global T {
+    // Colours of a dark room seen through cabinet glass; the only warm light comes from posters.
+    out property <color> wall: #0d1413;
+    out property <color> panel: #141e1c;
+    out property <color> raised: #1c2926;
+    out property <color> line: #2c3d39;
+    out property <color> ink: #e6ece8;
+    out property <color> dim: #91a39d;
+    out property <color> glass: #8fd6bf;
+    out property <color> danger: #f0897a;
+    in-out property <color> light: #8fd6bf;
+    out property <string> display: "Sitka Display";
+    out property <string> text: "Segoe UI Variable Text";
+    out property <string> data: "Bahnschrift";
+    in-out property <float> zoom: 1;
+}
+
+export component Label inherits Text { color: T.ink; font-family: T.text; font-size: 14px; }
+export component Data inherits Text { color: T.dim; font-family: T.data; font-size: 13px; }
+export component Title inherits Text { color: T.ink; font-family: T.display; font-size: 24px; }
+
+export component Btn inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> danger;
+    in property <bool> enabled: true;
+    in property <bool> on;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    height: 34px;
+    min-width: bt.preferred-width + 28px;
+    horizontal-stretch: 0;
+    border-radius: 8px;
+    opacity: enabled ? 1 : 0.4;
+    background: primary ? (ta.has-hover ? T.light.brighter(12%) : T.light) : on ? T.line : ta.has-hover ? T.raised.brighter(20%) : T.raised;
+    border-width: fs.has-focus ? 2px : 0px;
+    border-color: T.ink;
+    animate background { duration: 120ms; }
+    HorizontalLayout {
+        padding-left: 14px; padding-right: 14px;
+        bt := Text { text: root.text; vertical-alignment: center; horizontal-alignment: center; font-family: T.text; font-size: 14px; font-weight: 600; color: root.primary ? #0d1413 : root.danger ? T.danger : T.ink; }
+    }
+    fs := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(e) => { if (e.text == Key.Return || e.text == Key.Space) { root.clicked(); return accept; } reject }
+    }
+    ta := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component Quiet inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    in property <length> size: 14px;
+    in property <color> tint: T.dim;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { root.clicked(); }
+    height: 32px;
+    horizontal-stretch: 0;
+    border-radius: 7px;
+    background: ta.has-hover ? #ffffff14 : transparent;
+    min-width: qt.preferred-width + 20px;
+    HorizontalLayout { padding-left: 10px; padding-right: 10px;
+        qt := Text { text: root.text; vertical-alignment: center; font-family: T.text; font-size: root.size; color: root.on || ta.has-hover ? T.ink : root.tint; } }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component Toggle inherits Rectangle {
+    in property <bool> checked;
+    in property <string> label;
+    callback toggled(bool);
+    accessible-role: switch;
+    accessible-label: label;
+    accessible-checked: checked;
+    accessible-action-default => { root.toggled(!root.checked); }
+    width: 44px; height: 24px; border-radius: 12px;
+    background: checked ? T.light : T.line;
+    animate background { duration: 140ms; }
+    Rectangle { width: 18px; height: 18px; border-radius: 9px; y: 3px; x: root.checked ? 23px : 3px; background: root.checked ? T.wall : T.ink; animate x { duration: 140ms; easing: ease-out; } }
+    TouchArea { mouse-cursor: pointer; clicked => { root.toggled(!root.checked); } }
+}
+
+export component Segments inherits Rectangle {
+    in property <[string]> options;
+    in property <int> current;
+    callback picked(int);
+    height: 32px; border-radius: 8px; background: T.raised; horizontal-stretch: 0;
+    HorizontalLayout { padding: 3px; spacing: 2px;
+        for o[i] in root.options: Rectangle {
+            border-radius: 6px; background: i == root.current ? T.line : ta.has-hover ? #ffffff10 : transparent;
+            HorizontalLayout { padding-left: 11px; padding-right: 11px; Text { text: o; vertical-alignment: center; font-family: T.text; font-size: 13px; color: i == root.current ? T.ink : T.dim; } }
+            ta := TouchArea { mouse-cursor: pointer; clicked => { root.picked(i); } }
+        }
+    }
+}
+
+export component Field inherits Rectangle {
+    in-out property <string> text <=> ti.text;
+    in property <string> placeholder;
+    in property <bool> secret;
+    callback accepted(string);
+    callback edited(string);
+    public function grab() { ti.focus(); }
+    out property <bool> active: ti.has-focus;
+    height: 34px; min-width: 120px; border-radius: 8px; background: #0a100f; border-width: 1px; border-color: ti.has-focus ? T.light : T.line;
+    clip: true;
+    ti := TextInput {
+        x: 11px; width: parent.width - 22px; height: parent.height; vertical-alignment: center; single-line: true;
+        color: T.ink; font-family: T.text; font-size: 14px; selection-background-color: T.line; selection-foreground-color: T.ink;
+        input-type: root.secret && !self.has-focus ? InputType.password : InputType.text;
+        accepted => { root.accepted(self.text); }
+        edited => { root.edited(self.text); }
+        changed has-focus => { if (!self.has-focus) { root.accepted(self.text); } }
+        key-pressed(e) => { if (e.text == Key.Escape) { self.clear-focus(); return accept; } reject }
+    }
+    if ti.text == "": Text { x: 11px; height: parent.height; vertical-alignment: center; text: root.placeholder; color: T.dim.with-alpha(0.7); font-family: T.text; font-size: 14px; }
+}

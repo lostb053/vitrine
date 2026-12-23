@@ -1,0 +1,109 @@
+//! Background work: scanning, matching and probing, so the window never waits.
+use crate::{db::Db, meta, probe, scan, update::Paths};
+use anyhow::Result;
+use crossbeam_channel::{Receiver, Sender};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub enum Job { Scan, Rematch }
+pub enum News { Status(String), Changed, Say(String) }
+
+#[derive(Clone)]
+pub struct Cx { pub db: Db, pub paths: Arc<Paths>, pub jobs: Sender<Job> }
+
+pub fn start(cx: Cx, rx: Receiver<Job>, tell: impl Fn(News) + Send + Sync + 'static) {
+    let tell = Arc::new(tell);
+    let (c, t) = (cx.clone(), tell.clone());
+    std::thread::spawn(move || {
+        while let Ok(j) = rx.recv() {
+            // Several requests in a row need only one pass.
+            let mut rematch = matches!(j, Job::Rematch);
+            while let Ok(n) = rx.try_recv() { rematch |= matches!(n, Job::Rematch); }
+            if let Err(e) = pass(&c, rematch, &*t) { crate::note(&format!("scan: {e:#}")); t(News::Say(format!("Scanning stopped: {e}"))); }
+            t(News::Status(String::new())); t(News::Changed);
+        }
+    });
+    std::thread::spawn(move || watch(cx));
+}
+
+fn pass(cx: &Cx, rematch: bool, tell: &(dyn Fn(News) + Send + Sync)) -> Result<()> {
+    let r = scan::scan(&cx.db, None, |s| tell(News::Status(format!("{s}…"))))?;
+    if r != Default::default() { tell(News::Changed); }
+    identify(cx, rematch, tell)?;
+    probe_all(cx, tell)
+}
+
+fn identify(cx: &Cx, rematch: bool, tell: &(dyn Fn(News) + Send + Sync)) -> Result<()> {
+    let kinds: HashMap<i64, String> = cx.db.tabs()?.into_iter().map(|t| (t.id, t.kind)).collect();
+    let tried: HashMap<i64, i64> = { let c = cx.db.lock(); let mut s = c.prepare("SELECT id,tried FROM entries")?; let v = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?; v };
+    // Unmatched titles get another chance after a week; new releases often appear online later.
+    let week = crate::db::now() - 7 * 86400;
+    let todo: Vec<_> = cx.db.entries(None)?.into_iter().filter(|e| kinds.get(&e.tab_id).is_some_and(|k| k != "plain") && e.online && match e.matched.as_str() {
+        "manual" => false, "auto" => rematch && e.provider != "Sonarr" && e.provider != "Radarr", _ => rematch || tried.get(&e.id).is_none_or(|t| *t < week) }).collect();
+    if todo.is_empty() { return Ok(()); }
+    tell(News::Status("Finding titles…".into()));
+    let ses = meta::Session::new(&cx.db); let (n, total) = (AtomicUsize::new(0), todo.len()); let last = Mutex::new(Instant::now()); let art = cx.paths.art();
+    std::thread::scope(|s| for _ in 0..4 { s.spawn(|| loop {
+        let i = n.fetch_add(1, Ordering::Relaxed); let Some(e) = todo.get(i) else { break };
+        if let Err(x) = meta::identify(&cx.db, &ses, &art, e, &kinds[&e.tab_id]) { crate::note(&format!("matching {}: {x:#}", e.title)); }
+        tell(News::Status(format!("Finding titles, {} of {total}", (i + 1).min(total))));
+        let mut l = last.lock().unwrap(); if l.elapsed() > Duration::from_millis(1200) { *l = Instant::now(); tell(News::Changed); }
+    }); });
+    tell(News::Changed);
+    Ok(())
+}
+
+fn probe_all(cx: &Cx, tell: &(dyn Fn(News) + Send + Sync)) -> Result<()> {
+    let mut drives: HashMap<String, Vec<(i64, PathBuf)>> = HashMap::new(); let mut total = 0;
+    {
+        let c = cx.db.lock();
+        let mut s = c.prepare("SELECT f.id,d.path,f.rel FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.probed=0 AND f.missing=0 AND d.online=1 ORDER BY f.added DESC")?;
+        let mut q = s.query([])?;
+        while let Some(r) = q.next()? { let root: String = r.get(1)?; let rel: String = r.get(2)?; total += 1; drives.entry(root.get(..2).unwrap_or("").to_uppercase()).or_default().push((r.get(0)?, PathBuf::from(&root).join(rel))); }
+    }
+    if total == 0 { return Ok(()); }
+    let Some(exe) = probe::ffprobe(&cx.db) else { tell(News::Say("ffprobe wasn't found, so runtimes are missing. Set its location in Settings, Library.".into())); return Ok(()); };
+    let done = AtomicUsize::new(0); let last = Mutex::new(Instant::now());
+    // Two at a time per drive keeps hard disks from thrashing.
+    std::thread::scope(|s| for list in drives.values() { let next = Arc::new(AtomicUsize::new(0)); for _ in 0..2 {
+        let (next, exe, done, last) = (next.clone(), &exe, &done, &last);
+        s.spawn(move || while let Some((id, p)) = list.get(next.fetch_add(1, Ordering::Relaxed)) {
+            match probe::probe(exe, p) {
+                Ok((d, info)) => { let _ = cx.db.lock().execute("UPDATE files SET duration=?2,info=?3,probed=1 WHERE id=?1", rusqlite::params![id, d, info]); }
+                // A vanished drive is retried later; a file that is there but unreadable is not.
+                Err(e) => if p.is_file() { crate::note(&format!("ffprobe {}: {e:#}", p.display())); let _ = cx.db.lock().execute("UPDATE files SET probed=2 WHERE id=?1", [id]); },
+            }
+            let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+            let mut l = last.lock().unwrap();
+            if l.elapsed() > Duration::from_millis(1500) { *l = Instant::now(); tell(News::Status(format!("Reading details, {n} of {total}"))); if n % 3 == 0 { tell(News::Changed); } }
+        });
+    } });
+    Ok(())
+}
+
+/// Rescans shortly after files change or a drive comes or goes.
+fn watch(cx: Cx) {
+    use notify::{RecursiveMode, Watcher};
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let mut w: Option<notify::RecommendedWatcher> = None; let mut state: Vec<(i64, String, bool)> = vec![];
+    let mut dirty: Option<Instant> = None;
+    loop {
+        let mut now = vec![];
+        for mut f in cx.db.folders(None).unwrap_or_default() { scan::locate(&mut f); now.push((f.id, f.path, f.online)); }
+        if now != state {
+            let first = state.is_empty(); state = now;
+            let t = tx.clone();
+            w = notify::recommended_watcher(move |e: notify::Result<notify::Event>| if let Ok(e) = e { if e.kind.is_create() || e.kind.is_remove() || matches!(e.kind, notify::EventKind::Modify(notify::event::ModifyKind::Name(_))) { let _ = t.send(()); } }).ok();
+            if let Some(w) = &mut w { for (_, p, on) in &state { if *on { if let Err(e) = w.watch(p.as_ref(), RecursiveMode::Recursive) { crate::note(&format!("watching {p}: {e}")); } } } }
+            if !first { let _ = cx.jobs.send(Job::Scan); }
+        }
+        let until = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < until {
+            if rx.recv_timeout(Duration::from_secs(1)).is_ok() { while rx.try_recv().is_ok() {} dirty = Some(Instant::now()); }
+            if dirty.is_some_and(|d| d.elapsed() > Duration::from_secs(4)) { dirty = None; let _ = cx.jobs.send(Job::Scan); }
+        }
+    }
+}
