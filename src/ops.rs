@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 const SIDE: &[&str] = &["srt", "ass", "ssa", "sub", "idx", "vtt", "sup", "nfo", "jpg", "png", "txt"];
 
 /// Subtitles, thumbnails and notes that share the video's name.
-fn sidecars(video: &Path) -> Vec<PathBuf> {
+pub fn sidecars(video: &Path) -> Vec<PathBuf> {
     let (Some(dir), Some(stem)) = (video.parent(), video.file_stem().map(|s| s.to_string_lossy().to_lowercase())) else { return vec![] };
     std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| {
         let n = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
@@ -46,7 +46,7 @@ pub struct Outcome { pub done: usize, pub size: i64, pub failed: Vec<String> }
 
 fn discard(p: &Path, permanent: bool) -> Result<()> { if permanent { std::fs::remove_file(p)?; } else { trash::delete(p)?; } Ok(()) }
 /// Removes `d` and its parents while they are empty, stopping at `root`.
-fn clear_empty(mut d: PathBuf, root: &Path) {
+pub fn clear_empty(mut d: PathBuf, root: &Path) {
     while d.starts_with(root) && d != root { if std::fs::remove_dir(&d).is_err() || !d.pop() { break; } }
 }
 

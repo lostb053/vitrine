@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS log(id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, kind
 CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS places(entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE, item TEXT NOT NULL, file INTEGER REFERENCES files(id) ON DELETE SET NULL,
   season INTEGER NOT NULL, episode INTEGER NOT NULL, rank REAL NOT NULL DEFAULT 0, PRIMARY KEY(entry_id, item));
+CREATE TABLE IF NOT EXISTS drives(id TEXT PRIMARY KEY, letter TEXT NOT NULL, label TEXT NOT NULL, total INTEGER NOT NULL, free INTEGER NOT NULL, seen INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS moves(id INTEGER PRIMARY KEY, state TEXT NOT NULL, plan TEXT NOT NULL);
 "#;
 /// Columns that later versions added, as (table, column, definition). Older libraries and backups get them when they are opened.
 const ADDED: &[(&str, &str, &str)] = &[("files", "released", "TEXT NOT NULL DEFAULT ''")];
