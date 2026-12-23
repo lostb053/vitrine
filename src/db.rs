@@ -206,8 +206,11 @@ impl Db {
         t.commit()?; Ok(())
     }
     pub fn file(&self, id: i64) -> Result<Option<MediaFile>> { Ok(self.lock().query_row(&format!("{FILE_SQL} WHERE f.id=?1"), [id], file).optional()?) }
-    /// Every episode the lists know of.
-    pub fn listing(&self, entry: i64) -> Result<Vec<crate::next::Row>> { let c = self.lock(); let mut s = c.prepare_cached("SELECT season,episode,aired FROM episodes WHERE entry_id=?1 ORDER BY season,episode")?; let v = s.query_map([entry], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?; Ok(v) }
+    /// Every episode the lists know of, and those that were watched and then deleted.
+    pub fn listing(&self, entry: i64) -> Result<crate::next::Known> { let c = self.lock(); let mut s = c.prepare_cached("SELECT season,episode,aired FROM episodes WHERE entry_id=?1 ORDER BY season,episode")?; let v = s.query_map([entry], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+        let mut s = c.prepare_cached("SELECT season,episode,COALESCE(episode_end,episode) FROM files WHERE entry_id=?1 AND missing=1 AND watched=1 AND season IS NOT NULL AND episode IS NOT NULL")?; let over = s.query_map([entry], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+        Ok(crate::next::Known { rows: v, over })
+    }
     pub fn progress(&self, p: &crate::track::Progress) -> Result<()> {
         // `watched` is only ever added here; un-marking is an explicit user action.
         self.lock().execute("UPDATE files SET position=?2,played=?3,watched=MAX(watched,?4),last_watched=?5 WHERE id=?1", params![p.file, p.position, p.played, p.watched, now()])?; Ok(())

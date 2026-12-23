@@ -29,12 +29,16 @@ fn due(airing: bool, g: &Gaps, listed: i64, now: i64) -> bool {
     let age = now - listed; (g.fresh && age >= HOUR) || (airing && age >= 20 * HOUR) || (g.any && age >= 7 * DAY)
 }
 
+/// Shows whose list could not be fetched, and when that was tried. A source that is down is left alone for an hour.
+static FAILED: parking_lot::Mutex<std::collections::BTreeMap<i64, i64>> = parking_lot::Mutex::new(std::collections::BTreeMap::new());
+fn resting(entry: i64, now: i64) -> bool { FAILED.lock().get(&entry).is_some_and(|t| now - t < HOUR) }
+
 /// The shows whose list is due now. `all` leaves the waiting times out.
 pub fn wanted(db: &Db, all: bool) -> Result<Vec<Entry>> {
     let kinds: std::collections::HashMap<i64, String> = db.tabs()?.into_iter().map(|t| (t.id, t.kind)).collect(); let now = now(); let mut out = vec![];
     for e in db.entries(None)? {
         if e.kind == "movie" || !e.online || e.provider_id.is_empty() || kinds.get(&e.tab_id).is_none_or(|k| k == "plain") { continue; }
-        let g = gaps(db, e.id, now)?; let on = airing(&e.status); if if all { on || g.any } else { due(on, &g, e.listed, now) } { out.push(e); }
+        let g = gaps(db, e.id, now)?; let on = airing(&e.status); if if all { on || g.any } else { !resting(e.id, now) && due(on, &g, e.listed, now) } { out.push(e); }
     }
     Ok(out)
 }
@@ -68,10 +72,10 @@ fn merge(db: &Db, entry: i64, l: &List) -> Result<()> {
     t.commit()?; Ok(())
 }
 
-/// Fetches one show's list. If that fails it's tried again in an hour at the earliest.
+/// Fetches one show's list.
 pub fn refresh(db: &Db, ses: &Session, e: &Entry) -> Result<()> {
-    let r = fetch(db, ses, e).and_then(|l| merge(db, e.id, &l)); let at = if r.is_ok() { now() } else { now() - 7 * DAY + HOUR };
-    db.lock().execute("UPDATE entries SET listed=?2 WHERE id=?1", params![e.id, at])?; r
+    if let Err(x) = fetch(db, ses, e).and_then(|l| merge(db, e.id, &l)) { FAILED.lock().insert(e.id, now()); return Err(x); }
+    FAILED.lock().remove(&e.id); db.lock().execute("UPDATE entries SET listed=?2 WHERE id=?1", params![e.id, now()])?; Ok(())
 }
 
 #[cfg(test)]
@@ -83,6 +87,15 @@ mod tests {
         let (none, old, new) = (Gaps::default(), Gaps { any: true, fresh: false }, Gaps { any: true, fresh: true }); let now = 100 * DAY; let ago = |h: i64| now - h * HOUR;
         assert!(!due(false, &none, 0, now) && due(true, &none, ago(21), now) && !due(true, &none, ago(3), now) && due(false, &new, ago(2), now) && !due(false, &new, now, now) && !due(false, &old, ago(48), now) && due(false, &old, ago(200), now));
         assert_eq!(["", "TBA", " tbd ", "Episode 5", "7", "Episode of Fog", "Frost"].map(worth), [0, 0, 0, 1, 1, 2, 2]);
+    }
+    #[test] fn a_source_that_is_down_rests_for_an_hour() {
+        let d = std::env::temp_dir().join(format!("vitrine-down-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d);
+        for n in ["Airing", "Fresh", "Old"] { let l = d.join("TV").join(n); std::fs::create_dir_all(&l).unwrap(); std::fs::write(l.join(format!("{n} - S01E01.mkv")), "x").unwrap(); }
+        let db = Db::open(&d.join("v.db")).unwrap(); let t = db.add_tab("TV", "shows").unwrap(); db.add_folder(t, d.join("TV").to_str().unwrap(), 0, "").unwrap(); crate::scan::scan(&db, None, |_| {}).unwrap();
+        // A provider nobody knows stands for one that doesn't answer.
+        db.lock().execute_batch("UPDATE entries SET provider='Nowhere',provider_id='1',status='Ended'; UPDATE entries SET status='Running' WHERE title='Airing'; INSERT INTO episodes(entry_id,season,episode,title) SELECT id,1,1,'Pilot' FROM entries WHERE title='Airing'; UPDATE files SET added=5 WHERE entry_id=(SELECT id FROM entries WHERE title='Old')").unwrap();
+        let v = wanted(&db, false).unwrap(); assert_eq!(v.len(), 3); for e in &v { assert!(refresh(&db, &Session::default(), e).is_err()); } assert!(wanted(&db, false).unwrap().is_empty()); assert_eq!(wanted(&db, true).unwrap().len(), 3);
+        for e in &v { FAILED.lock().insert(e.id, now() - HOUR - 1); } assert_eq!(wanted(&db, false).unwrap().len(), 3); FAILED.lock().clear(); drop(db); let _ = std::fs::remove_dir_all(d);
     }
     #[test] fn only_the_list_changes() {
         let d = std::env::temp_dir().join(format!("vitrine-lists-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); let lib = d.join("TV").join("Harbour"); std::fs::create_dir_all(&lib).unwrap();

@@ -124,7 +124,7 @@ fn maze_meta(id: &str) -> Result<Meta> {
 }
 
 // ---- AniList (no key needed)
-const ANI: &str = "id seasonYear startDate{year} format status episodes airingSchedule(perPage:50){nodes{episode airingAt}} averageScore genres description(asHtml:false) bannerImage coverImage{extraLarge} title{romaji english} synonyms";
+const ANI: &str = "id seasonYear startDate{year} format status episodes averageScore genres description(asHtml:false) bannerImage coverImage{extraLarge} title{romaji english} synonyms";
 fn anilist(q: &str, vars: Value) -> Result<Value> { Ok(HTTP.post("https://graphql.anilist.co").send_json(json!({"query": q, "variables": vars}))?.body_mut().read_json()?) }
 fn ani_title(m: &Value) -> String { let e = s(&m["title"]["english"]); if e.is_empty() { s(&m["title"]["romaji"]) } else { e } }
 /// AniList knows no names, only when each episode is shown. It counts every season as a title of its own, so this is only of use for the first.
@@ -137,7 +137,7 @@ fn ani_search(title: &str) -> Result<Vec<Candidate>> {
         Candidate { provider: "AniList".into(), id: m["id"].to_string(), kind: if m["format"] == "MOVIE" { "movie" } else { "show" }.into(), title: ani_title(m), alt, year: year(&m["startDate"]["year"]), plot: strip_html(&s(&m["description"])), poster: s(&m["coverImage"]["extraLarge"]), score: 0.0 } }).collect())
 }
 fn ani_meta(id: &str) -> Result<Meta> {
-    let v = anilist(&format!("query($i:Int){{Media(id:$i){{{ANI}}}}}"), json!({"i": id.parse::<i64>()?}))?;
+    let v = anilist(&format!("query($i:Int){{Media(id:$i){{{ANI} airingSchedule(perPage:50){{nodes{{episode airingAt}}}}}}}}"), json!({"i": id.parse::<i64>()?}))?;
     let m = &v["data"]["Media"];
     if m.is_null() { bail!("AniList has no such title"); }
     Ok(Meta { provider: "AniList".into(), id: id.into(), title: ani_title(m), year: year(&m["startDate"]["year"]), plot: strip_html(&s(&m["description"])), genres: names(&m["genres"], "", 4), status: s(&m["status"]).replace('_', " ").to_lowercase(),

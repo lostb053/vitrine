@@ -25,7 +25,7 @@ pub fn start(cx: Cx, rx: Receiver<Job>, tell: impl Fn(News) + Send + Sync + 'sta
             if matches!(j, Job::Lists) { if let Err(e) = refresh_lists(&c, false, &*t) { crate::note(&format!("episode lists: {e:#}")); } t(News::Status(String::default())); continue; }
             // Several requests in a row need only one pass.
             let mut rematch = matches!(j, Job::Rematch);
-            while let Ok(n) = rx.try_recv() { rematch |= matches!(n, Job::Rematch); if let Job::List(id) = n { one_list(&c, id); } }
+            while let Ok(n) = rx.try_recv() { rematch |= matches!(n, Job::Rematch); if let Job::List(id) = n { t(News::Say(one_list(&c, id))); } }
             if let Err(e) = pass(&c, rematch, &*t) { crate::note(&format!("scan: {e:#}")); t(News::Say(format!("Scanning stopped: {e}"))); }
             t(News::Status(String::default())); t(News::Changed);
         }
