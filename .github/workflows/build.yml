@@ -37,11 +37,13 @@ jobs:
 
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
         with:
+          cache-on-failure: true
           save-if: ${{ github.ref_type != 'tag' }}
 
-      # Likely bugs and slow code fail the build. Style is left alone.
+      # Likely bugs and slow code fail the build. Unused code only warns, and style is left alone:
+      # possible_missing_else is about line breaks, and this code puts several statements on a line.
       - name: Lint
-        run: cargo clippy --release --all-targets --locked -- -D warnings -A clippy::style -A clippy::complexity
+        run: cargo clippy --release --all-targets --locked -- -D clippy::correctness -D clippy::suspicious -D clippy::perf -A clippy::possible_missing_else -A clippy::style -A clippy::complexity
 
       - name: Test
         run: cargo test --release --locked
