@@ -29,7 +29,8 @@ fn order(db: &Db) -> crate::Setting {
         ..row("sources", "Where details come from", "The first source that's sure about a title wins. Use \"Look up again\" below to apply a new order to titles you already have. Matches you made yourself always stay.", "order", String::default(), "") }
 }
 
-pub fn rows(db: &Db, section: i32, mpv: &str) -> Vec<crate::Setting> {
+/// `lacks`: what the screen can't do, as (it only has one rate, it doesn't have HDR).
+pub fn rows(db: &Db, section: i32, mpv: &str, lacks: (bool, bool)) -> Vec<crate::Setting> {
     let g = |k: &str| if k.starts_with("mpv.") { update::mpv_get(db, k) } else { db.get(k) };
     let tog = |k: &str, l: &str, h: &str| row(k, l, h, "toggle", g(k), "");
     let txt = |k: &str, l: &str, h: &str, ph: &str| row(k, l, h, "text", g(k), ph);
@@ -64,8 +65,8 @@ pub fn rows(db: &Db, section: i32, mpv: &str) -> Vec<crate::Setting> {
             choice("mpv.hwdec", "Hardware decoding", "", g("mpv.hwdec"), &[("Off", "no"), ("Safe copy", "auto-copy-safe"), ("Direct", "auto-safe")]),
             tog("mpv.deband", "Smooth out colour banding", ""),
             tog("mpv.smooth", "Smooth motion", "Blends frames to match your screen's refresh rate."),
-            tog("screen_rate", "Match the screen to the film", "In full screen, the refresh rate changes to one the film's frames fit into. The screen goes black for a moment, and goes back when you're done."),
-            tog("screen_hdr", "Turn on HDR for HDR films", "In full screen, on a screen that has HDR. It's turned off again when you're done."),
+            tog("screen_rate", "Match the screen to the film", if lacks.0 { "This screen only has one refresh rate, so nothing changes on it." } else { "In full screen, the refresh rate changes to one the film's frames fit into. The screen goes black for a moment, and goes back when you're done." }),
+            tog("screen_hdr", "Turn on HDR for HDR films", if lacks.1 { "This screen doesn't have HDR, so nothing changes on it." } else { "In full screen. It's turned off again when you're done." }),
         ],
         "Audio" => vec![
             txt("mpv.alang", "Preferred languages", "Codes in order, such as jpn,eng. A language you pick while watching is remembered for that show.", "Any"),

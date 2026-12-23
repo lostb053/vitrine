@@ -33,6 +33,9 @@ pub fn choose(fps: f64, now: u32, all: &[u32]) -> u32 {
     all.iter().filter_map(|hz| Some((class(*hz)?, *hz))).filter(|(c, _)| have.is_none_or(|h| *c < h)).min_by_key(|(c, hz)| (*c, std::cmp::Reverse(*hz))).map_or(now, |x| x.1)
 }
 
+/// What a screen can't do, as (it only has one rate, it doesn't have HDR).
+pub fn lacks(name: &str) -> (bool, bool) { let p = panel::panel(); (p.rates(name).is_ok_and(|v| v.len() == 1), p.look(name).is_ok_and(|l| l.hdr.is_none())) }
+
 enum Ask { Watch(String, Mpv, Follow), Rest }
 /// Changes the screen on a thread of its own, since that takes a second or two.
 pub struct Screen { tx: Option<Sender<Ask>>, done: Option<std::thread::JoinHandle<()>> }
@@ -110,9 +113,10 @@ pub fn mind(args: &[String]) -> Result<()> {
     let was: Look = serde_json::from_str(args.first().context("no screen")?)?; let mut said = vec![]; let _ = std::io::stdin().read_to_end(&mut said); if said == b"." { return Ok(()); }
     restore(&panel::panel(), &was)?; if let Some(m) = args.get(1) { let _ = std::fs::remove_file(m); } Ok(())
 }
-/// For when both were ended at once, or the power went. Windows forgets the rate by itself then, but not HDR.
+/// For when both were ended at once, or the power went. HDR goes back to what it was; the rate to what Windows remembers, since that may have been changed in the meantime.
 fn after_a_crash(p: &dyn Panel, marker: &Path) -> Result<()> {
-    let Ok(t) = std::fs::read_to_string(marker) else { return Ok(()) }; let was: Look = serde_json::from_str(&t)?; let _ = std::fs::remove_file(marker); if p.look(&was.name)? != was { restore(p, &was)?; } Ok(())
+    let Ok(t) = std::fs::read_to_string(marker) else { return Ok(()) }; let was: Look = serde_json::from_str(&t)?; let _ = std::fs::remove_file(marker); let is = p.look(&was.name)?;
+    let want = Look { hz: p.usual(&was.name).unwrap_or(is.hz), hdr: is.hdr.and(was.hdr), ..was }; if is != want { restore(p, &want)?; } Ok(())
 }
 
 #[cfg(test)]
@@ -131,7 +135,7 @@ mod tests {
     struct Fake { is: Mutex<Look>, log: Mutex<Vec<String>>, refuse: Mutex<usize> }
     impl Fake { fn new(hz: u32, hdr: Option<bool>) -> Self { Self { is: Mutex::new(Look { name: "one".into(), hz, hdr }), log: Mutex::default(), refuse: Mutex::new(0) } } fn no(&self) -> Result<()> { let mut n = self.refuse.lock(); if *n > 0 { *n -= 1; bail!("refused"); } Ok(()) } fn log(&self) -> String { std::mem::take(&mut *self.log.lock()).join(" ") } }
     impl Panel for Fake {
-        fn look(&self, n: &str) -> Result<Look> { Ok(Look { name: n.into(), ..self.is.lock().clone() }) } fn rates(&self, _: &str) -> Result<Vec<u32>> { Ok(vec![24, 60, 120]) } fn settles(&self) -> Duration { Duration::ZERO }
+        fn look(&self, n: &str) -> Result<Look> { Ok(Look { name: n.into(), ..self.is.lock().clone() }) } fn rates(&self, _: &str) -> Result<Vec<u32>> { Ok(vec![24, 60, 120]) } fn usual(&self, _: &str) -> Option<u32> { Some(60) } fn settles(&self) -> Duration { Duration::ZERO }
         fn rate(&self, _: &str, hz: u32) -> Result<()> { self.no()?; self.is.lock().hz = hz; self.log.lock().push(format!("{hz}")); Ok(()) } fn hdr(&self, _: &str, on: bool) -> Result<()> { self.no()?; self.is.lock().hdr = Some(on); self.log.lock().push(format!("hdr:{on}")); Ok(()) }
     }
     /// Stands in for the watching Vitrine: something that ends when its input does.
@@ -150,6 +154,6 @@ mod tests {
         // It refuses at first, on the way there and on the way back.
         *p.refuse.lock() = 1; let mut h = held(&was); assert!(suit(&p, &mut h, "one", (24.0, true), both, &m, &quiet).is_err()); give_back(&p, &mut h, &m); assert_eq!(p.look("one").unwrap(), was); p.rate("one", 24).unwrap(); *p.refuse.lock() = 2; restore(&p, &was).unwrap(); assert_eq!(p.look("one").unwrap(), was);
         // The power went while HDR was on.
-        p.hdr("one", true).unwrap(); std::fs::write(&m, serde_json::to_string(&was).unwrap()).unwrap(); after_a_crash(&p, &m).unwrap(); assert!(p.look("one").unwrap() == was && !m.exists()); after_a_crash(&p, &m).unwrap(); std::fs::write(&m, "broken").unwrap(); assert!(after_a_crash(&p, &m).is_err()); let _ = std::fs::remove_file(m);
+        p.hdr("one", true).unwrap(); p.rate("one", 24).unwrap(); std::fs::write(&m, serde_json::to_string(&Look { hz: 120, ..was.clone() }).unwrap()).unwrap(); after_a_crash(&p, &m).unwrap(); assert!(p.look("one").unwrap() == was && !m.exists()); after_a_crash(&p, &m).unwrap(); std::fs::write(&m, "broken").unwrap(); assert!(after_a_crash(&p, &m).is_err()); let _ = std::fs::remove_file(m);
     }
 }

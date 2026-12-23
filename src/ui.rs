@@ -306,6 +306,8 @@ impl Ui {
         });
     }
     /// Lets the screen follow the film for as long as the video fills it.
+    /// What this screen can't do, for the page about video.
+    fn lacks(&self, section: i32) -> (bool, bool) { if section != 4 { return (false, false); } win::slint_hwnd(self.app.window()).and_then(screen::here).map_or((false, false), |s| screen::lacks(&s)) }
     fn match_screen(&self) {
         let (d, w) = (&self.cx.db, self.app.window()); let f = screen::Follow { rate: d.on("screen_rate"), hdr: d.on("screen_hdr") };
         match (&self.player, win::slint_hwnd(w).and_then(screen::here)) { (Some(p), Some(s)) if self.filled && (f.rate || f.hdr) => self.screen.follow(s, p.mpv().clone(), f), _ => self.screen.rest() }
@@ -496,7 +498,7 @@ impl Ui {
     fn section(&mut self, i: i32) {
         self.app.set_section(i); let d = self.db();
         let v = if i == 9 { update::mpv_exe(&d, &self.cx.paths).ok().and_then(|e| update::version(&e)).unwrap_or_else(|| "not installed".into()) } else { String::default() };
-        self.app.set_settings(model(settings::rows(&d, i, &v)));
+        self.app.set_settings(model(settings::rows(&d, i, &v, self.lacks(i))));
         if i == 0 { self.tab_edits(); }
         if i == 8 { self.load_file(0); }
     }
@@ -516,7 +518,7 @@ impl Ui {
         if k == "fullscreen" { self.set_full(v == "1"); }
         if matches!(k, "covers" | "glow" | "motion") { self.look(); self.arrange(); }
         if (k == "tmdb_key" || arr::is_key(k)) && !v.is_empty() { let _ = self.cx.jobs.send(Job::Rematch); }
-        let s = self.app.get_section(); let rows = settings::rows(&d, s, ""); let m = self.app.get_settings();
+        let s = self.app.get_section(); let rows = settings::rows(&d, s, "", self.lacks(s)); let m = self.app.get_settings();
         for (i, r) in rows.into_iter().enumerate() { if r.key == k { m.set_row_data(i, r); } }
     }
     fn background(&mut self, busy: &str, f: impl FnOnce() -> Result<String> + Send + 'static) {

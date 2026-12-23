@@ -11,6 +11,8 @@ pub trait Panel {
     fn look(&self, name: &str) -> Result<Look>;
     /// The rates it has at the size and depth it's set to.
     fn rates(&self, name: &str) -> Result<Vec<u32>>;
+    /// The rate Windows remembers for it.
+    fn usual(&self, name: &str) -> Option<u32>;
     /// Changes the rate for the moment. What Windows remembers stays as it is.
     fn rate(&self, name: &str, hz: u32) -> Result<()>;
     fn hdr(&self, name: &str, on: bool) -> Result<()>;
@@ -28,12 +30,13 @@ impl Pretend { fn note(&self, l: &Look) -> Result<()> { std::fs::write(&self.0, 
 impl Panel for Pretend {
     fn look(&self, name: &str) -> Result<Look> { let l: Look = serde_json::from_str(&std::fs::read_to_string(&self.0)?)?; Ok(Look { name: name.into(), ..l }) }
     fn rates(&self, _: &str) -> Result<Vec<u32>> { Ok(vec![23, 24, 25, 50, 59, 60, 119, 120]) }
+    fn usual(&self, _: &str) -> Option<u32> { Some(60) }
     fn rate(&self, name: &str, hz: u32) -> Result<()> { let l = self.look(name)?; self.note(&Look { hz, ..l }) }
     fn hdr(&self, name: &str, on: bool) -> Result<()> { let l = self.look(name)?; self.note(&Look { hdr: Some(on), ..l }) }
 }
 #[cfg(debug_assertions)]
 impl Panel for Box<dyn Panel> {
-    fn look(&self, n: &str) -> Result<Look> { (**self).look(n) } fn rates(&self, n: &str) -> Result<Vec<u32>> { (**self).rates(n) } fn rate(&self, n: &str, hz: u32) -> Result<()> { (**self).rate(n, hz) } fn hdr(&self, n: &str, on: bool) -> Result<()> { (**self).hdr(n, on) } fn settles(&self) -> Duration { (**self).settles() }
+    fn look(&self, n: &str) -> Result<Look> { (**self).look(n) } fn rates(&self, n: &str) -> Result<Vec<u32>> { (**self).rates(n) } fn usual(&self, n: &str) -> Option<u32> { (**self).usual(n) } fn rate(&self, n: &str, hz: u32) -> Result<()> { (**self).rate(n, hz) } fn hdr(&self, n: &str, on: bool) -> Result<()> { (**self).hdr(n, on) } fn settles(&self) -> Duration { (**self).settles() }
 }
 
 /// The name of the screen a window is on.
@@ -41,7 +44,7 @@ pub fn here(win: isize) -> Option<String> {
     let mut i = MONITORINFOEXW::default(); i.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
     unsafe { GetMonitorInfoW(MonitorFromWindow(HWND(win as _), MONITOR_DEFAULTTONEAREST), (&raw mut i).cast()) }.as_bool().then(|| text(&i.szDevice))
 }
-fn text(w: &[u16]) -> String { String::from_utf16_lossy(&w[..w.iter().position(|c| *c == 0).unwrap_or(w.len())]) }
+fn text(w: &[u16]) -> String { let all = w.len(); String::from_utf16_lossy(&w[..w.iter().position(|c| *c == 0).unwrap_or(all)]) }
 fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
 
 pub struct Real;
@@ -62,6 +65,7 @@ impl Panel for Real {
     fn rates(&self, name: &str) -> Result<Vec<u32>> {
         let now = Self::now(name)?; let mut v: Vec<u32> = (0..).map_while(|i| Self::mode(name, ENUM_DISPLAY_SETTINGS_MODE(i))).filter(|m| alike(m, &now)).map(|m| m.dmDisplayFrequency).filter(|hz| *hz > 1).collect(); v.sort_unstable(); v.dedup(); Ok(v)
     }
+    fn usual(&self, name: &str) -> Option<u32> { Self::mode(name, ENUM_REGISTRY_SETTINGS).map(|m| m.dmDisplayFrequency).filter(|hz| *hz > 1) }
     fn rate(&self, name: &str, hz: u32) -> Result<()> {
         let n = wide(name); let n = PCWSTR(n.as_ptr()); let mut m = Self::now(name)?;
         // Back to what Windows remembers is cleaner than asking for the same thing once more.
