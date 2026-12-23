@@ -150,7 +150,7 @@ export component Dialog inherits Rectangle {
     in property <string> message;
     in property <string> warning;
     in property <string> action;
-    in property <bool> offer-arr;
+    in property <bool> offer-arr; in property <string> arr-label;
     in-out property <bool> arr;
     in-out property <string> input;
     in-out property <string> input2;
@@ -170,7 +170,7 @@ export component Dialog inherits Rectangle {
             if root.kind == "rename": Field { text <=> root.input; init => { self.grab(); } }
             if root.kind == "place": HorizontalLayout { spacing: 10px; alignment: start; Label { text: "Season"; vertical-alignment: center; } Field { width: 80px; text <=> root.input; init => { self.grab(); } }
                 Label { text: "Episode"; vertical-alignment: center; } Field { width: 80px; text <=> root.input2; } }
-            if root.offer-arr: HorizontalLayout { spacing: 12px; Toggle { checked: root.arr; label: "Also remove from Sonarr/Radarr"; toggled(v) => { root.arr = v; } } Label { text: "Also remove from Sonarr/Radarr"; vertical-alignment: center; } Rectangle { horizontal-stretch: 1; } }
+            if root.offer-arr: HorizontalLayout { spacing: 12px; Toggle { checked: root.arr; label: root.arr-label; toggled(v) => { root.arr = v; } } Label { text: root.arr-label; vertical-alignment: center; } Rectangle { horizontal-stretch: 1; } }
             if root.kind == "match": HorizontalLayout { spacing: 8px; Field { text <=> root.input; placeholder: "Title"; horizontal-stretch: 1; init => { self.grab(); } } Field { width: 96px; text <=> root.input2; placeholder: "Year"; } Btn { text: "Search"; clicked => { root.search(); } } }
             if root.kind == "match": ListView { vertical-stretch: 1;
                 for f in root.found: Rectangle { height: 104px; border-radius: 8px; background: ft.has-hover ? T.raised : transparent;

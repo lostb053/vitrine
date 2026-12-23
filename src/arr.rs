@@ -66,24 +66,39 @@ impl Arr {
     pub fn forget(&self, id: i64) -> Result<()> {
         HTTP.delete(format!("{}/api/v3/{}/{id}", self.url, if self.sonarr { "series" } else { "movie" })).query("deleteFiles", "false").header("X-Api-Key", &self.key).call()?; Ok(())
     }
+    /// Tells it that a title's folder is somewhere else now. The files are there already, so it must not move any itself.
+    pub fn repath(&self, id: i64, from: &str, to: &str) -> Result<()> {
+        let p = format!("{}/{id}", if self.sonarr { "series" } else { "movie" }); let mut v = self.get(&p, &[])?; let has = s(&v["path"]); let bare = |p: &str| low(p).trim_end_matches('\\').to_string();
+        if bare(&has) != bare(to) {
+            if bare(&has) != bare(from) { anyhow::bail!("{} has it in {has} by now", self.name); }
+            v["path"] = to.into();
+            HTTP.put(format!("{}/api/v3/{p}", self.url)).query("moveFiles", "false").header("X-Api-Key", &self.key).header("Content-Type", "application/json").send(v.to_string()).with_context(|| format!("{} did not accept it", self.name))?;
+            let now = s(&self.get(&p, &[])?["path"]); if bare(&now) != bare(to) { anyhow::bail!("{} still has it in {now}", self.name); }
+        }
+        self.rescan(id)
+    }
     pub fn rescan(&self, id: i64) -> Result<()> {
         let command: Value = if self.sonarr { json!({"name": "RescanSeries", "seriesId": id}) } else { json!({"name": "RescanMovie", "movieId": id}) };
         HTTP.post(format!("{}/api/v3/command", self.url)).header("X-Api-Key", &self.key).header("Content-Type", "application/json").send(command.to_string())?; Ok(())
     }
 }
 
+/// A title as one Sonarr or Radarr has it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Home { pub arr: String, pub name: String, pub item: i64, pub path: String }
 /// Does something with a title in every Sonarr and Radarr that manages it, and returns their names. One that doesn't answer is only a problem if no other knows the title.
-pub fn each(db: &Db, e: &Entry, file: &Path, f: impl Fn(&Arr, i64) -> Result<()>) -> Result<Vec<String>> {
-    let (mut done, mut silent) = (vec![], None);
+pub fn each(db: &Db, e: &Entry, file: &Path, f: impl Fn(&Arr, i64) -> Result<()>) -> Result<Vec<String>> { Ok(homes(db, e, file, f)?.into_iter().map(|h| h.name).collect()) }
+pub fn homes(db: &Db, e: &Entry, file: &Path, f: impl Fn(&Arr, i64) -> Result<()>) -> Result<Vec<Home>> {
+    let (mut done, mut silent): (Vec<Home>, _) = (vec![], None);
     for a in all(db) {
         let list = match a.list() { Ok(l) => l, Err(x) => { crate::note(&format!("{x:#}")); silent.get_or_insert(x); continue } };
-        if let Some(id) = a.item(&list, e, file).and_then(|v| v["id"].as_i64()) { f(&a, id)?; done.push(a.name); }
+        if let Some((id, v)) = a.item(&list, e, file).and_then(|v| Some((v["id"].as_i64()?, v))) { f(&a, id)?; done.push(Home { arr: a.id.clone(), name: a.name.clone(), item: id, path: s(&v["path"]) }); }
     }
-    match silent { Some(x) if done.is_empty() || e.arr_silent(db, &done) => Err(x), _ => Ok(done) }
+    match silent { Some(x) if done.is_empty() || e.arr_silent(&done) => Err(x), _ => Ok(done) }
 }
 impl Entry {
     /// The one that is noted as managing this title is not among those that answered.
-    fn arr_silent(&self, db: &Db, done: &[String]) -> bool { !self.arr.is_empty() && !done.contains(&name(db, &self.arr)) }
+    fn arr_silent(&self, done: &[Home]) -> bool { !self.arr.is_empty() && !done.iter().any(|h| h.arr == self.arr) }
 }
 
 /// Lists fetched once per matching run.
@@ -114,20 +129,25 @@ impl Session {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::sync::{Arc, Mutex};
-    /// A stand-in for one Sonarr that manages one show, and writes down what it is asked to change.
-    fn stand_in(id: i64, title: &'static str, path: &str) -> (String, Arc<Mutex<Vec<String>>>) {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let url = format!("http://{}", l.local_addr().unwrap()); let got = Arc::new(Mutex::new(vec![])); let (g, path) = (got.clone(), path.to_string());
+    /// A stand-in for one Sonarr that manages one show, and writes down what it is asked to change. `deaf`: it accepts nothing new.
+    pub fn stand_in(id: i64, title: &'static str, path: &str, deaf: bool) -> (String, Arc<Mutex<Vec<String>>>) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let url = format!("http://{}", l.local_addr().unwrap()); let got = Arc::new(Mutex::new(vec![])); let g = got.clone();
+        let mut show = json!({"id": id, "title": title, "path": path, "monitored": true, "tags": [4, 9], "seasons": [{"seasonNumber": 1, "monitored": false}]});
         std::thread::spawn(move || for c in l.incoming() {
             let mut c = c.unwrap(); let mut b = [0u8; 4096]; let mut r = String::default();
-            loop { let n = c.read(&mut b).unwrap(); r += &String::from_utf8_lossy(&b[..n]); if n == 0 || !r.starts_with("POST") || r.ends_with('}') { break; } }
-            let line = r.lines().next().unwrap_or("").to_string(); if !line.starts_with("GET") { g.lock().unwrap().push(format!("{line}|{}", r.lines().last().unwrap_or(""))); }
-            assert!(r.to_lowercase().contains("x-api-key: k"), "{r}"); if r.starts_with("POST") { assert!(r.to_lowercase().contains("content-type: application/json")); }
-            let body = if line.contains("/series ") { json!([{"id": id, "title": title, "path": path}]).to_string() } else { "[]".into() };
-            let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+            loop {
+                let n = c.read(&mut b).unwrap(); r += &String::from_utf8_lossy(&b[..n]); if n == 0 { break; }
+                if let Some((h, body)) = r.split_once("\r\n\r\n") { let len = h.to_lowercase().split_once("content-length: ").and_then(|x| x.1.split("\r\n").next()?.parse::<usize>().ok()).unwrap_or(0); if body.len() >= len { break; } }
+            }
+            let line = r.lines().next().unwrap_or("").to_string(); let sent = r.split_once("\r\n\r\n").map(|x| x.1.to_string()).unwrap_or_default(); if !line.starts_with("GET") { g.lock().unwrap().push(format!("{line}|{sent}")); }
+            assert!(r.to_lowercase().contains("x-api-key: k"), "{r}"); if !sent.is_empty() { assert!(r.to_lowercase().contains("content-type: application/json")); }
+            let no = deaf && line.starts_with("PUT"); if line.starts_with("PUT") && !no { show = serde_json::from_str(&sent).unwrap(); }
+            let body = if line.contains("/series ") { json!([show]).to_string() } else if line.contains(&format!("/series/{id}")) { show.to_string() } else { "[]".into() };
+            let _ = c.write_all(format!("HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", if no { "400 Bad Request" } else { "200 OK" }, body.len()).as_bytes());
         });
         (url, got)
     }
@@ -149,7 +169,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("vitrine-two-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); let lib = d.join("TV");
         for t in ["Harbour", "Lantern"] { std::fs::create_dir_all(lib.join(t)).unwrap(); std::fs::write(lib.join(t).join(format!("{t} - S01E01.mkv")), t).unwrap(); }
         let db = Db::open(&d.join("v.db")).unwrap(); let t = db.add_tab("TV", "shows").unwrap(); db.add_folder(t, lib.to_str().unwrap(), 0, "").unwrap(); crate::scan::scan(&db, None, |_| {}).unwrap();
-        let (one, a) = stand_in(7, "Harbour", lib.join("Harbour").to_str().unwrap()); let (two, b) = stand_in(7, "Lantern", lib.join("Lantern").to_str().unwrap());
+        let (one, a) = stand_in(7, "Harbour", lib.join("Harbour").to_str().unwrap(), false); let (two, b) = stand_in(7, "Lantern", lib.join("Lantern").to_str().unwrap(), false);
         db.put("sonarr_url", &one).unwrap(); db.put("sonarr_key", "k").unwrap(); let id = add(&db, "sonarr").unwrap(); db.put(&format!("{id}_url"), &two).unwrap(); db.put(&format!("{id}_key"), "k").unwrap();
         Session::new(&db).note(&db).unwrap(); let find = |t: &str| db.entries(None).unwrap().into_iter().find(|e| e.title == t).unwrap(); let (h, l) = (find("Harbour"), find("Lantern"));
         assert_eq!((h.arr.as_str(), h.arr_item, l.arr.as_str(), l.arr_item), ("sonarr", 7, "sonarr2", 7));

@@ -145,15 +145,16 @@ impl Ui {
     pub(super) fn ask_move(&mut self, entry: i64, from: &str, to: &str) {
         let (d, from, to) = (self.db(), from.to_string(), to.to_string()); self.say("Looking at the files…");
         std::thread::spawn(move || {
-            let r = moving::plan(&d, entry, &from, &to).map(|p| { let who = ops::managed(&d, entry, &p.items[0].from); let left = disks::of(&p.targets[0].path.to_string_lossy()).map_or(0, |x| x.free - p.bytes()); (p, who, left) });
+            let r = moving::plan(&d, entry, &from, &to).map(|mut p| { let who = ops::managed(&d, entry, &p.items[0].from); p.tell = who.as_ref().ok().and_then(|w| moving::tellable(&d, &p, w)); let left = disks::of(&p.targets[0].path.to_string_lossy()).map_or(0, |x| x.free - p.bytes()); (p, who, left) });
             later(move |u| { let Some((p, who, left)) = u.ok(r) else { return }; if u.app.get_dialog() != "" { return; } u.app.set_toast("".into());
-                let (msg, warn) = move_words(&p, &who, left); u.ask("confirm", &format!("Move {} to {}?", p.title, p.to_name), &msg, &warn, "Move", Pending::Move(Box::new(p))); });
+                let (msg, warn) = move_words(&p, &who, left); u.ask("confirm", &format!("Move {} to {}?", p.title, p.to_name), &msg, &warn, "Move", Pending::Move(Box::new(p.clone())));
+                if let Some(t) = &p.tell { u.app.set_dlg_arr_label(format!("Change its folder in {} too", t.name).into()); u.app.set_dlg_arr(false); u.app.set_dlg_arr_offer(true); } });
         });
     }
     pub(super) fn run_move(&mut self, p: moving::Plan) {
         moving::enqueue(self.db(), p, |p, r| { let (title, to) = (p.title.clone(), p.to_name.clone()); let jobs = r.is_ok(); later(move |u| {
             let said = match r {
-                Ok(moving::End::Done(l)) if l.count == 0 => format!("{title} is on {to} now."), Ok(moving::End::Done(l)) => format!("{title} is on {to} now. {} couldn't be removed yet, because {}.", plural(l.count as i64, "original"), l.why),
+                Ok(moving::End::Done(l)) if l.count == 0 => format!("{title} is on {to} now. {}", l.told).trim_end().into(), Ok(moving::End::Done(l)) => format!("{title} is on {to} now. {} couldn't be removed yet, because {}.", plural(l.count as i64, "original"), l.why),
                 Ok(moving::End::Cancelled) => format!("Stopped. {title} is where it was."), Err(e) => { note(&format!("moving {title}: {e:#}")); format!("{title} was not moved. {e:#}.") }
             };
             u.say(&said); if jobs { let _ = u.cx.jobs.send(Job::Scan); }
@@ -177,14 +178,14 @@ impl Ui {
 /// "about 4 min left"
 fn soon(s: f64) -> String { if s < 60.0 { "less than a minute left".into() } else { format!("about {} left", time(s)) } }
 /// What the dialog says: the message, and the warning if there is one.
-fn move_words(p: &moving::Plan, who: &Result<Vec<String>>, left: i64) -> (String, String) {
+fn move_words(p: &moving::Plan, who: &Result<Vec<crate::arr::Home>>, left: i64) -> (String, String) {
     let others = p.items.len() - p.videos(); let to = p.targets.iter().map(|t| disks::show(&t.path)).collect::<Vec<_>>().join(" and ");
     let mut m = format!("{}{}, {}, go from {} to {to}. That leaves {} free there.", plural(p.videos() as i64, "video"), if others > 0 { format!(" and {}", plural(others as i64, "file") .replace("file", "other file")) } else { String::default() }, size(p.bytes()), p.from_name, size(left.max(1)));
     if p.targets.iter().any(|t| t.new) { m += " It's a new folder for this shelf."; }
     if p.targets.iter().any(|t| t.used) { m += " What is in it already will show up on the shelf too."; }
     if p.left > 0 { m += &format!(" {} there already and won't be replaced.", if p.left == 1 { "1 small file is".into() } else { format!("{} small files are", p.left) }); }
     m += "\n\nVitrine copies everything, reads the copies back to check them, and only then removes the originals. You can go on using Vitrine and stop at any time. History and watching order stay.";
-    let warn = match who { Ok(v) if v.is_empty() => String::default(), Ok(v) => { let n = v.join(" and "); format!("{n} {} this title. Its path there has to change to the new folder too, or it will think the files are gone and may download them again.", if v.len() == 1 { "manages" } else { "manage" }) }
+    let warn = match who { Ok(v) if v.is_empty() => String::default(), Ok(v) => { let n = v.iter().map(|h| h.name.as_str()).collect::<Vec<_>>().join(" and "); format!("{n} {} this title. Its path there has to change to the new folder too, or it will think the files are gone and may download them again.", if v.len() == 1 { "manages" } else { "manage" }) }
         Err(_) => "Sonarr or Radarr didn't answer. If one of them manages this title, its path there has to change to the new folder too, or it may download the files again.".into() };
     (m, warn)
 }

@@ -66,7 +66,7 @@ export component App inherits Window {
     in property <[string]> sections; in-out property <int> section; in property <[Setting]> settings; in property <[TabEdit]> tab-edits;
     in property <[string]> files; in-out property <int> file; in-out property <string> body; in-out property <bool> body-dirty;
     in property <[LogLine]> lines; in property <[string]> licences;
-    in-out property <string> dialog; in property <string> dlg-heading; in property <string> dlg-message; in property <string> dlg-warning; in property <string> dlg-action; in property <bool> dlg-arr-offer;
+    in-out property <string> dialog; in property <string> dlg-heading; in property <string> dlg-message; in property <string> dlg-warning; in property <string> dlg-action; in property <bool> dlg-arr-offer; in property <string> dlg-arr-label;
     in-out property <bool> dlg-arr; in-out property <string> dlg-input; in-out property <string> dlg-input2; in property <[Found]> found; in property <bool> searching;
     in-out property <string> query <=> search.text;
 
@@ -192,7 +192,7 @@ export component App inherits Window {
         if root.page == "log": LogView { lines: root.lines; back => { root.page = root.before; root.focus-shelf(); } undo(i) => { root.undo(i); } errors => { root.open-errors(); } }
         if root.menu.length > 0: TouchArea { pointer-event(e) => { if (e.kind == PointerEventKind.down) { root.menu = []; } } scroll-event(e) => { root.menu = []; accept } }
         if root.menu.length > 0: CardMenu { x: min(root.menu-x, root.width - self.width - 8px); y: min(root.menu-y, root.height - self.height - 8px); items: root.menu; act(k) => { root.menu = []; root.menu-act(k); } }
-        if root.dialog != "": Dialog { kind: root.dialog; heading: root.dlg-heading; message: root.dlg-message; warning: root.dlg-warning; action: root.dlg-action; offer-arr: root.dlg-arr-offer; arr <=> root.dlg-arr; input <=> root.dlg-input; input2 <=> root.dlg-input2; found: root.found; searching: root.searching;
+        if root.dialog != "": Dialog { kind: root.dialog; heading: root.dlg-heading; message: root.dlg-message; warning: root.dlg-warning; action: root.dlg-action; offer-arr: root.dlg-arr-offer; arr-label: root.dlg-arr-label; arr <=> root.dlg-arr; input <=> root.dlg-input; input2 <=> root.dlg-input2; found: root.found; searching: root.searching;
             cancel => { root.dlg-cancel(); root.dialog = ""; root.focus-shelf(); } confirm => { root.dlg-accept(); } search => { root.dlg-search(); } choose(i) => { root.dlg-choose(i); } }
         if root.page != "shelf": Grip { x: 130px; y: 0; width: parent.width - 280px; height: 28px; act(a) => { root.win-act(a); } }
         if root.page == "info": Rectangle { x: parent.width - 146px; y: 14px; width: 132px; height: 38px; border-radius: 19px; background: #0d1413a0; }

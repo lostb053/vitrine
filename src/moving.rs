@@ -28,11 +28,15 @@ pub struct Item { pub from: PathBuf, pub to: PathBuf, pub size: i64, pub mtime: 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Target { pub path: PathBuf, /** The shelf doesn't have this folder yet. */ pub new: bool, /** It is new to the shelf, but holds something already. */ pub used: bool }
+/// What a Sonarr or Radarr has to hear once everything is done: the title's folder there, before and after.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Tell { pub arr: String, pub name: String, pub item: i64, pub from: String, pub to: String }
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Plan {
     pub entry: i64, pub tab: i64, pub title: String, pub from: String, pub from_name: String, pub to: String, pub to_name: String,
-    pub items: Vec<Item>, pub targets: Vec<Target>, /** Small files that are at the target already, so they stay where they are. */ pub left: usize, roots: Vec<PathBuf>, made: Vec<PathBuf>, /** Why some originals are still there. */ why: String,
+    pub items: Vec<Item>, pub targets: Vec<Target>, /** Small files that are at the target already, so they stay where they are. */ pub left: usize, roots: Vec<PathBuf>, made: Vec<PathBuf>, /** Why some originals are still there. */ why: String, /** Only if the person ticked it. */ pub tell: Option<Tell>,
 }
 impl Plan {
     pub fn bytes(&self) -> i64 { self.items.iter().map(|i| i.size).sum() }
@@ -47,7 +51,7 @@ impl Progress {
 }
 /// Originals that could not be removed yet, and why.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Left { pub count: usize, pub why: String }
+pub struct Left { pub count: usize, pub why: String, /** What came of telling Sonarr or Radarr. */ pub told: String }
 #[derive(Debug, PartialEq)]
 pub enum End { Done(Left), Cancelled }
 
@@ -209,7 +213,7 @@ fn run(db: &Db, p: &Plan) -> Result<End> {
     let id = begin(db, &p)?;
     let r = copy_all(&p).and_then(|()| hand_over(db, id, &p));
     let end = match r {
-        Ok(()) => finish(db, id, &p).map(End::Done),
+        Ok(()) => finish(db, id, &p).and_then(|l| if l.count == 0 && p.tell.is_some() { Ok(Left { told: tell(db, id, &p)?, ..l }) } else { Ok(l) }).map(End::Done),
         // The same way out as after a crash: the copies go, the originals were never touched.
         Err(e) => { let _one = scan::COMPARING.lock(); if let Err(x) = settle(db, id) { crate::note(&format!("clearing up a move: {x:#}")); } if CANCEL.load(SeqCst) { Ok(End::Cancelled) } else { Err(e) } }
     };
@@ -338,9 +342,9 @@ fn finish(db: &Db, id: i64, p: &Plan) -> Result<Left> {
     let dirs: BTreeSet<PathBuf> = p.items.iter().filter_map(|i| i.from.parent().map(Path::to_path_buf)).collect();
     for d in dirs.into_iter().rev() { if let Some(r) = p.roots.iter().find(|r| d.starts_with(r)) { empty(&d, r); } }
     let c = db.lock(); let n = left.len();
-    if n == 0 { c.execute("DELETE FROM moves WHERE id=?1", [id])?; } else { c.execute("UPDATE moves SET plan=?2 WHERE id=?1", params![id, serde_json::to_string(&Plan { items: left, why: why.clone(), ..p.clone() })?])?; }
+    if n == 0 && p.tell.is_some() { c.execute("UPDATE moves SET state='telling' WHERE id=?1", [id])?; } else if n == 0 { c.execute("DELETE FROM moves WHERE id=?1", [id])?; } else { c.execute("UPDATE moves SET plan=?2 WHERE id=?1", params![id, serde_json::to_string(&Plan { items: left, why: why.clone(), ..p.clone() })?])?; }
     drop(c);
-    log(db, p)?; Ok(Left { count: n, why })
+    log(db, p)?; Ok(Left { count: n, why, ..Default::default() })
 }
 fn empty(d: &Path, root: &Path) { ops::clear_empty(d.to_path_buf(), root); }
 #[allow(clippy::permissions_set_readonly_false)] // Windows only, where this is one flag on one file
@@ -360,12 +364,12 @@ fn log(db: &Db, p: &Plan) -> Result<()> {
 // ---- after a crash or an unplugged drive
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum State { Copying, Removing, Clearing }
+enum State { Copying, Removing, Clearing, /** All done here, but Sonarr or Radarr has to hear of it. */ Telling }
 type Row = (i64, State, Plan);
 fn rows(db: &Db) -> Result<Vec<Row>> {
     let c = db.lock(); let mut s = c.prepare("SELECT id,state,plan FROM moves")?;
     let v: Vec<(i64, String, String)> = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
-    Ok(v.into_iter().filter_map(|(i, r, p)| Some((i, match r.as_str() { "copying" => State::Copying, "removing" => State::Removing, _ => State::Clearing }, serde_json::from_str(&p).ok()?))).collect())
+    Ok(v.into_iter().filter_map(|(i, r, p)| Some((i, match r.as_str() { "copying" => State::Copying, "removing" => State::Removing, "telling" => State::Telling, _ => State::Clearing }, serde_json::from_str(&p).ok()?))).collect())
 }
 /// The same move with its paths as they are now, in case a drive came back under another letter. Tells which of the two drives are there.
 fn located(mut p: Plan) -> (Plan, bool, bool) {
@@ -379,19 +383,40 @@ fn located(mut p: Plan) -> (Plan, bool, bool) {
 
 /// Files a scan has to leave alone: copies that aren't complete yet, and originals that are about to go.
 pub fn in_between(db: &Db) -> Result<HashSet<String>> {
-    Ok(rows(db)?.into_iter().filter(|r| r.1 != State::Clearing).flat_map(|(_, state, p)| { let p = located(p).0; p.items.into_iter().map(move |i| low(if state == State::Removing { &i.from } else { &i.to })) }).collect())
+    Ok(rows(db)?.into_iter().filter(|r| matches!(r.1, State::Copying | State::Removing)).flat_map(|(_, state, p)| { let p = located(p).0; p.items.into_iter().map(move |i| low(if state == State::Removing { &i.from } else { &i.to })) }).collect())
 }
 
 /// Ends the moves that were cut short, as far as the drives that are there allow. Does nothing to the one that is running.
 pub fn recover(db: &Db) -> Result<()> {
-    let _one = scan::COMPARING.lock();
-    for (id, ..) in rows(db)? { if id != ACTIVE.load(SeqCst) { settle(db, id)?; } }
+    {
+        let _one = scan::COMPARING.lock();
+        for (id, ..) in rows(db)? { if id != ACTIVE.load(SeqCst) { settle(db, id)?; } }
+    }
+    for (id, state, p) in rows(db)? { if state == State::Telling && id != ACTIVE.load(SeqCst) { tell(db, id, &p)?; } }
     Ok(())
+}
+/// Whether Sonarr or Radarr can be told: exactly one manages the title, the whole title goes from one folder to one other, and that folder is the one it has there.
+pub fn tellable(db: &Db, p: &Plan, homes: &[crate::arr::Home]) -> Option<Tell> {
+    let ([h], [root], [t]) = (homes, &p.roots[..], &p.targets[..]) else { return None }; if db.files(p.entry).ok()?.len() != p.videos() { return None; }
+    let (from, root) = (h.path.replace('/', "\\").trim_end_matches('\\').to_string(), root.to_string_lossy().trim_end_matches('\\').to_string());
+    if !from.to_lowercase().starts_with(&format!("{}\\", root.to_lowercase())) { return None; } let own = format!("{}\\", from.to_lowercase());
+    if !p.items.iter().filter(|i| i.file.is_some()).all(|i| low(&i.from).starts_with(&own)) { return None; }
+    Some(Tell { arr: h.arr.clone(), name: h.name.clone(), item: h.item, to: format!("{}{}", t.path.to_string_lossy().trim_end_matches('\\'), from.get(root.len()..)?), from })
+}
+/// Changes the folder in Sonarr or Radarr. Tried once; if it fails the person hears what to do.
+fn tell(db: &Db, id: i64, p: &Plan) -> Result<String> {
+    let Some(t) = &p.tell else { drop_row(db, id)?; return Ok(String::default()) };
+    let r = crate::arr::Arr::new(db, &t.arr).ok_or_else(|| anyhow!("It isn't set up any more")).and_then(|a| a.repath(t.item, &t.from, &t.to)); drop_row(db, id)?;
+    Ok(match r {
+        Ok(()) => { db.log("Changed", &format!("Folder of {} in {}", p.title, t.name), &format!("{}\n{}", t.from, t.to), 0, "")?; format!("{} knows its new folder.", t.name) }
+        Err(e) => { crate::note(&format!("telling {}: {e:#}", t.name)); db.log("Not changed", &format!("Folder of {} in {}", p.title, t.name), &format!("{e:#}. Change it there by hand to {}", t.to), 0, "")?; format!("{} couldn't be told ({e}). Change the folder there by hand to {}.", t.name, t.to) }
+    })
 }
 fn drop_row(db: &Db, id: i64) -> Result<()> { db.lock().execute("DELETE FROM moves WHERE id=?1", [id])?; Ok(()) }
 
 fn settle(db: &Db, id: i64) -> Result<()> {
     let Some((_, state, p)) = rows(db)?.into_iter().find(|r| r.0 == id) else { return Ok(()) };
+    if state == State::Telling { return Ok(()); }
     let (p, from, to) = located(p);
     if state == State::Removing {
         if from && to { finish(db, id, &p)?; }

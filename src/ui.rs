@@ -340,7 +340,7 @@ impl Ui {
             else { format!("Too large for the Recycle Bin, so deleted permanently, with no undo: {}.", some_names(&forever)) };
         let act = if all_forever { "Delete permanently" } else if warn.is_empty() { "Move to Recycle Bin" } else { "Delete" };
         self.ask("delete", &format!("Delete {what}?"), &msg, &warn, act, Pending::Delete(jobs, what));
-        self.app.set_dlg_arr_offer(arr); self.app.set_dlg_arr(arr && d.on("arr_delete"));
+        self.app.set_dlg_arr_label("Also remove from Sonarr/Radarr".into()); self.app.set_dlg_arr_offer(arr); self.app.set_dlg_arr(arr && d.on("arr_delete"));
     }
     fn run_delete(&mut self, jobs: Vec<Doomed>, what: String) {
         self.app.set_dialog("".into()); self.app.set_status("Deleting…".into());
@@ -415,7 +415,7 @@ impl Ui {
             Pending::Place(id) => if !self.order_after(id) { self.pending = Pending::Place(id); return; },
             Pending::Tab(id) => { let n = self.tabs.iter().find(|t| t.id == id).map(|t| t.name.clone()).unwrap_or_default(); let r = d.remove_tab(id); if self.ok(r).is_some() { let _ = d.log("Removed", &format!("Shelf {n}"), "Files on disk were not touched.", 0, ""); } }
             Pending::Folder(id) => { let n = d.folders(None).unwrap_or_default().into_iter().find(|f| f.id == id).map(|f| f.path).unwrap_or_default(); let r = d.remove_folder(id); if self.ok(r).is_some() { let _ = d.log("Removed", &format!("Folder {n} from its shelf"), "Files on disk were not touched.", 0, ""); } }
-            Pending::Move(p) => self.run_move(*p),
+            Pending::Move(mut p) => { if !(self.app.get_dlg_arr_offer() && self.app.get_dlg_arr()) { p.tell = None; } self.run_move(*p); }
             Pending::Play(id) => self.play(Some(id), false),
             Pending::Arr(id) => { let r = arr::remove(&d, &id); self.ok(r); self.section(7); }
             Pending::Quit => { let _ = slint::quit_event_loop(); return; }

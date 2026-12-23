@@ -90,7 +90,7 @@ pub fn delete(db: &Db, e: &Entry, files: &[MediaFile], what: &str, permanent: bo
 }
 
 /// Which Sonarrs and Radarrs manage this title.
-pub fn managed(db: &Db, entry: i64, file: &Path) -> Result<Vec<String>> { match db.entry(entry)? { Some(e) => arr::each(db, &e, file, |_, _| Ok(())), None => Ok(vec![]) } }
+pub fn managed(db: &Db, entry: i64, file: &Path) -> Result<Vec<arr::Home>> { match db.entry(entry)? { Some(e) => arr::homes(db, &e, file, |_, _| Ok(())), None => Ok(vec![]) } }
 fn still(db: &Db, entry: i64) -> Result<()> { if crate::moving::busy(db, entry)? { bail!("That title is being moved to another drive. Wait for it or cancel the move first."); } Ok(()) }
 
 /// The folder as the Recycle Bin records it, which differs when the path goes through a link or a short name (`RUNNER~1`).

@@ -112,7 +112,7 @@ fn done(l: &Lab) { ACTIVE.store(0, SeqCst); CANCEL.store(false, SeqCst); recover
     // The library's word on the last step was lost in a power cut, but the originals had begun to go.
     begin(&l.db, &p).unwrap(); copy_all(&p).unwrap(); remove(&p.items[0].from).unwrap(); done(&l); l.moved();
     let l = Lab::new("lock", false); let p = l.plan().unwrap(); let held = OpenOptions::new().read(true).share_mode(1).open(l.at("A", TWO)).unwrap();
-    assert_eq!(run(&l.db, &p).unwrap(), End::Done(Left { count: 1, why: "another program has it open".into() })); l.rescanned("B");
+    assert_eq!(run(&l.db, &p).unwrap(), End::Done(Left { count: 1, why: "another program has it open".into(), ..Default::default() })); l.rescanned("B");
     // The title is free, and its page can say what is left and why.
     assert!(l.at("A", TWO).exists() && !busy(&l.db, l.entry).unwrap()); assert!(left(&l.db, l.entry).unwrap().starts_with("1 original is still on A A, because another program has it open."));
     drop(held); done(&l); l.moved();
@@ -159,4 +159,26 @@ fn done(l: &Lab) { ACTIVE.store(0, SeqCst); CANCEL.store(false, SeqCst); recover
 }
 #[test] fn plans_of_other_versions_can_be_read() {
     let p: Plan = serde_json::from_str(r#"{"entry":4,"title":"Harbour","from":"v1","newer":true,"items":[{"from":"A","to":"B","size":3}]}"#).unwrap(); assert!(p.entry == 4 && p.items[0].size == 3 && p.items[0].file.is_none());
+}
+/// Sonarr hears of the new folder only after everything else, and is never asked to move files.
+#[test] fn sonarr_is_told_if_asked() {
+    use crate::arr::tests::stand_in;
+    let _t = TURN.lock(); CANCEL.store(false, SeqCst); let l = Lab::new("tell", false); let (old, new) = (l.at("A", "Harbour (2020)"), l.at("B", "Harbour (2020)"));
+    let (url, got) = stand_in(7, "Harbour", old.to_str().unwrap(), false); l.db.put("sonarr_url", &url).unwrap(); l.db.put("sonarr_key", "k").unwrap();
+    let mut p = l.plan().unwrap(); let homes = ops::managed(&l.db, l.entry, &p.items[0].from).unwrap(); let t = tellable(&l.db, &p, &homes).unwrap(); assert_eq!((t.item, t.name.as_str(), t.to.as_str()), (7, "Sonarr", new.to_str().unwrap()));
+    // It isn't offered if two manage the title, if Sonarr sees another path, or if only a part of the title goes.
+    assert!(tellable(&l.db, &p, &[homes[0].clone(), homes[0].clone()]).is_none() && tellable(&l.db, &p, &[]).is_none()); assert!(tellable(&l.db, &p, &[crate::arr::Home { path: "/tv/Harbour (2020)".into(), ..homes[0].clone() }]).is_none());
+    let mut part = p.clone(); part.items.remove(1); assert!(tellable(&l.db, &part, &homes).is_none());
+    p.tell = Some(t); let held = OpenOptions::new().read(true).share_mode(1).open(l.at("A", TWO)).unwrap(); let End::Done(d) = run(&l.db, &p).unwrap() else { panic!() }; assert!(d.count == 1 && d.told.is_empty() && got.lock().is_ok_and(|g| g.is_empty()));
+    drop(held); done(&l); l.moved(); let g = got.lock().unwrap().clone(); assert_eq!(g.len(), 2); assert!(g[0].starts_with("PUT /api/v3/series/7?moveFiles=false ") && g[1].contains("RescanSeries"), "{g:?}");
+    let sent: serde_json::Value = serde_json::from_str(g[0].split_once('|').unwrap().1).unwrap(); assert_eq!(sent, serde_json::json!({"id": 7, "title": "Harbour", "path": new.to_str().unwrap(), "monitored": true, "tags": [4, 9], "seasons": [{"seasonNumber": 1, "monitored": false}]}));
+    assert!(l.db.logs(9).unwrap().iter().any(|x| x.kind == "Changed" && x.summary == "Folder of Harbour in Sonarr"));
+}
+#[test] fn a_move_stays_done_if_sonarr_refuses() {
+    use crate::arr::tests::stand_in;
+    for (name, had, says) in [("deaf", "Harbour (2020)", "did not accept"), ("else", "Harbour (2020)", "by now")] {
+        let _t = TURN.lock(); CANCEL.store(false, SeqCst); let l = Lab::new(name, false); let old = l.at("A", had); let (url, got) = stand_in(7, "Harbour", if name == "else" { r"X:\Elsewhere" } else { old.to_str().unwrap() }, true); l.db.put("sonarr_url", &url).unwrap(); l.db.put("sonarr_key", "k").unwrap();
+        let mut p = l.plan().unwrap(); p.tell = Some(Tell { arr: "sonarr".into(), name: "Sonarr".into(), item: 7, from: old.to_string_lossy().into(), to: l.at("B", had).to_string_lossy().into() });
+        let End::Done(d) = run(&l.db, &p).unwrap() else { panic!() }; assert!(d.told.contains(says) && d.told.contains("by hand"), "{}", d.told); assert_eq!(got.lock().unwrap().len(), usize::from(name == "deaf")); l.moved(); assert!(l.db.logs(9).unwrap().iter().any(|x| x.kind == "Not changed"));
+    }
 }
