@@ -12,7 +12,7 @@ pub enum Job { Scan, Rematch, /** Only the episode lists that are due. */ Lists,
 pub enum News { Status(String), Changed, Say(String) }
 
 #[derive(Clone)]
-pub struct Cx { pub db: Db, pub paths: Arc<Paths>, pub jobs: Sender<Job> }
+pub struct Cx { pub db: Db, pub paths: Arc<Paths>, pub jobs: Sender<Job>, pub lines: Arc<crate::lines::Index> }
 
 pub fn start(cx: Cx, rx: Receiver<Job>, tell: impl Fn(News) + Send + Sync + 'static) {
     let tell = Arc::new(tell);

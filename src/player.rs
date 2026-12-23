@@ -45,20 +45,22 @@ pub fn resume_point(q: &[MediaFile]) -> usize {
     }
 }
 
+/// Where the first file starts.
+#[derive(Debug, Clone, Copy, PartialEq)] pub enum From { Resume, Start, Second(f64) }
 pub enum Signal { Fullscreen(bool), Window(String), Playing, Closed(Option<String>) }
 
 pub struct Player { mpv: Mpv, thumbs: Arc<Mutex<Option<Thumbs>>>, closing: Arc<AtomicBool>, state: Arc<Mutex<State>>, db: Db, /** Its files stay where they are until this is gone. */ _here: crate::moving::Watching }
-struct State { track: Tracker, queue: Vec<MediaFile>, speed: f64, loaded: bool, seen_any: bool, entry: i64, error: Option<String> }
+struct State { track: Tracker, queue: Vec<MediaFile>, speed: f64, loaded: bool, seen_any: bool, entry: i64, error: Option<String>, /** A file only opened to hear one line again keeps its place. */ visit: Option<i64> }
 
 pub struct Setup<'a> { pub exe: &'a Path, pub config: &'a Path, pub cache: &'a Path, pub wid: isize, pub extra: Vec<String>, /** The app itself is full screen. */ pub full: bool }
 
 impl Player {
-    pub fn play(db: &Db, set: Setup, entry: &Entry, start: Option<i64>, from_start: bool, signal: impl Fn(Signal) + Send + Sync + 'static) -> Result<Self> {
+    pub fn play(db: &Db, set: Setup, entry: &Entry, start: Option<i64>, from: From, signal: impl Fn(Signal) + Send + Sync + 'static) -> Result<Self> {
         let here = crate::moving::watching(entry.id); let files = db.files(entry.id)?;
         if let Some(f) = files.iter().find(|f| Some(f.id) == start) { if !f.online { bail!("The drive with this file is not connected."); } }
         let (q, at) = queue(&files, start, !db.on("skip_specials"));
         if q.is_empty() { bail!("Nothing to play. The drive may not be connected."); }
-        let state = Arc::new(Mutex::new(State { track: Tracker::new(db.num("threshold") / 100.0), queue: q.clone(), speed: 1.0, loaded: false, seen_any: false, entry: entry.id, error: None }));
+        let state = Arc::new(Mutex::new(State { track: Tracker::new(db.num("threshold") / 100.0), queue: q.clone(), speed: 1.0, loaded: false, seen_any: false, entry: entry.id, error: None, visit: matches!(from, From::Second(_)).then_some(q[at].id) }));
         let closing = Arc::new(AtomicBool::new(false));
         let thumbs: Arc<Mutex<Option<Thumbs>>> = Arc::default();
         let (tx, rx) = crossbeam_channel::unbounded::<f64>();
@@ -68,7 +70,7 @@ impl Player {
         let mpv = Mpv::start(set.exe, set.config, Some(set.wid), &options(db, &set, entry), move |e| on_event(e, &st, &d, &*sg, &cl, &tx))?;
 
         mpv.set("user-data/vitrine", overlay(db, entry, &files, &q, set.full)?)?;
-        load(&mpv, entry, &q, at, from_start)?;
+        load(&mpv, entry, &q, at, from)?;
 
         // Thumbnails are fetched on their own thread; only the newest request matters.
         let (th, m2, st2, exe, cache) = (thumbs.clone(), mpv.clone(), state.clone(), set.exe.to_path_buf(), set.cache.to_path_buf());
@@ -112,11 +114,12 @@ fn overlay(db: &Db, entry: &Entry, files: &[MediaFile], q: &[MediaFile], full: b
     Ok(json!({"queue": items, "accent": if c == 0 { "BFD68F".into() } else { bgr }, "upnext": db.num("upnext"), "autoplay": db.on("autoplay"), "full": full}))
 }
 /// Lines the files up in mpv and starts at one of them.
-fn load(mpv: &Mpv, entry: &Entry, q: &[MediaFile], at: usize, from_start: bool) -> Result<()> {
+fn load(mpv: &Mpv, entry: &Entry, q: &[MediaFile], at: usize, from: From) -> Result<()> {
     for (i, f) in q.iter().enumerate() {
         let mut o = serde_json::Map::new();
         o.insert("force-media-title".into(), json!(format!("{} \u{2013} {}", entry.title, label(f))));
-        if f.position > 5.0 && !(from_start && i == at) { o.insert("start".into(), json!(format!("{:.2}", f.position))); }
+        // A line is easier to follow with a breath before it.
+        let start = match from { From::Second(t) if i == at => (t - 1.2).max(0.0), From::Start if i == at => 0.0, _ => f.position }; if start > 5.0 || (i == at && start > 0.0 && from != From::Resume) { o.insert("start".into(), json!(format!("{start:.2}"))); }
         mpv.cmd(json!({"name": "loadfile", "url": f.path().to_string_lossy(), "flags": "append", "options": o}))?;
     }
     mpv.set("playlist-pos", json!(at))
@@ -167,6 +170,7 @@ fn react_prop(name: &str, v: &serde_json::Value, s: &mut State, db: &Db, closing
 fn opened(path: &str, s: &mut State, db: &Db) {
     let want = path.replace('/', "\\").to_lowercase();
     if let Some(i) = s.queue.iter().position(|f| f.path().to_string_lossy().to_lowercase() == want) {
+        if s.visit.take() == Some(s.queue[i].id) { return; }
         // Fresh numbers: the same episode may have been played earlier in this session.
         let f = db.file(s.queue[i].id).ok().flatten().unwrap_or_else(|| s.queue[i].clone());
         s.track.open(f.id, f.duration, f.position, f.played);

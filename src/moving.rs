@@ -216,7 +216,7 @@ fn awake(on: bool) {
 }
 
 fn run(db: &Db, p: &Plan) -> Result<End> {
-    let mut p = p.clone(); check(&p)?; p.made = missing_dirs(&p);
+    let mut p = p.clone(); check(&p)?; crate::lines::let_go(); p.made = missing_dirs(&p);
     let id = begin(db, &p)?;
     let r = copy_all(&p).and_then(|()| hand_over(db, id, &p));
     let end = match r {

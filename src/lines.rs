@@ -9,16 +9,22 @@ use serde_json::Value;
 use std::io::{BufRead, BufReader};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+use std::time::Duration;
 
 const SCHEMA: &str = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;
-CREATE TABLE IF NOT EXISTS seen(file INTEGER PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, state INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS seen(file INTEGER PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, state INTEGER NOT NULL, lines INTEGER NOT NULL);
 CREATE VIRTUAL TABLE IF NOT EXISTS lines USING fts5(text, next, file UNINDEXED, at UNINDEXED, tokenize='unicode61 remove_diacritics 2');";
 /// How a file turned out: its lines are in, it has only pictures, it has nothing, or it couldn't be read.
 const READ: i64 = 0; const PICTURES: i64 = 1; const NOTHING: i64 = 2; const FAILED: i64 = 3;
 /// How many lines a search shows.
 const MOST: usize = 60;
 
+/// The index, on disk if at all possible. It can always be read anew, so a broken one is thrown away.
+pub fn open(path: &Path) -> Result<Index> {
+    Index::open(path).or_else(|e| { crate::note(&format!("the lines: {e:#}, starting over")); for x in ["", "-wal", "-shm"] { let _ = std::fs::remove_file(format!("{}{x}", path.display())); } Index::open(path) }).or_else(|_| Index::open(Path::new(":memory:")))
+}
 pub struct Index { c: Mutex<Connection>, wake: Sender<()>, heard: Receiver<()> }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hit { pub file: i64, pub at: f64, /** The line in pieces; those that match are true. */ pub parts: Vec<(String, bool)>, pub before: String, pub after: String }
@@ -34,7 +40,7 @@ impl Index {
     pub fn wake(&self) { let _ = self.wake.try_send(()); }
     pub fn count(&self) -> Result<Count> {
         let c = self.c.lock(); let of = |s: i64| c.query_row("SELECT COUNT(*) FROM seen WHERE state=?1", [s], |r| r.get::<_, i64>(0));
-        Ok(Count { files: of(READ)?, pictures: of(PICTURES)?, lines: c.query_row("SELECT COUNT(*) FROM lines", [], |r| r.get(0))? })
+        Ok(Count { files: of(READ)?, pictures: of(PICTURES)?, lines: c.query_row("SELECT COALESCE(SUM(lines),0) FROM seen", [], |r| r.get(0))? })
     }
     /// Forgets every line.
     pub fn clear(&self) -> Result<()> { self.c.lock().execute_batch("DELETE FROM lines; DELETE FROM seen; VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?; Ok(()) }
@@ -49,7 +55,7 @@ impl Index {
             // A sentence often runs on into the next line, so each one also knows what follows it.
             let next = said.get(i + 1).filter(|n| n.0 - at < 12.0).map_or("", |n| n.1.as_str()); t.execute("INSERT INTO lines(text,next,file,at) VALUES(?1,?2,?3,?4)", params![text, next, f.id, at])?;
         }
-        t.execute("INSERT OR REPLACE INTO seen(file,size,mtime,state) VALUES(?1,?2,?3,?4)", params![f.id, f.size, f.mtime, state])?; t.commit()?; Ok(())
+        t.execute("INSERT OR REPLACE INTO seen(file,size,mtime,state,lines) VALUES(?1,?2,?3,?4,?5)", params![f.id, f.size, f.mtime, state, said.len() as i64])?; t.commit()?; Ok(())
     }
     /// Drops the lines of files the library has let go of.
     fn prune(&self, db: &Db) -> Result<()> {
@@ -59,7 +65,7 @@ impl Index {
     }
 
     /// Lines with all these words, wherever they are; if there are none, those with most of them. `file` gives the library's file for a number.
-    pub fn search(&self, asked: &str, file: impl Fn(i64) -> Option<MediaFile>) -> Result<Vec<Hit>> {
+    pub fn search(&self, asked: &str, mut file: impl FnMut(i64) -> Option<MediaFile>) -> Result<Vec<Hit>> {
         let w = words(asked); if w.iter().map(|w| w.chars().count()).sum::<usize>() < 2 { return Ok(vec![]); }
         let last = w.len() - 1; let quoted: Vec<String> = w.iter().enumerate().map(|(i, w)| format!("\"{w}\"{}", if i == last { "*" } else { "" })).collect();
         let mut found = self.matching(&quoted.join(" AND "))?; let mut need = 1;
@@ -133,12 +139,19 @@ fn choose(info: &Value, files: Vec<(PathBuf, String, String)>, want: &[String]) 
 /// Runs ffprobe over one track and collects its lines. `stop` ends it early.
 fn read(exe: &Path, file: &Path, track: usize, kind: &str, stop: &dyn Fn() -> bool) -> Result<Vec<(f64, String)>> {
     const IDLE: u32 = 0x40; // the lowest priority
+    if stop() { bail!("Stopped"); }
     let mut child = Command::new(exe).args(["-v", "error", "-select_streams", &format!("s:{track}"), "-show_entries", "packet=pts_time,data", "-show_data", "-of", "default=nw=1"]).arg(file).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(NO_WINDOW | IDLE).spawn().context("ffprobe did not start")?;
     crate::win::adopt(&child); let mut out = Lines { kind, ..Lines::default() }; let pipe = child.stdout.take().context("ffprobe gave nothing")?;
-    for l in BufReader::new(pipe).split(b'\n') { out.take(&String::from_utf8_lossy(&l?)); if stop() { let _ = child.kill(); let _ = child.wait(); bail!("Stopped"); } }
-    out.end(); if !child.wait()?.success() && out.said.is_empty() { bail!("ffprobe could not read it"); }
+    let no = LET_GO.load(SeqCst); *READER.lock() = Some(child);
+    for l in BufReader::new(pipe).split(b'\n') { let Ok(l) = l else { break }; out.take(&String::from_utf8_lossy(&l)); }
+    out.end(); let ended = READER.lock().take().map(|mut c| c.wait()); if stop() || LET_GO.load(SeqCst) != no { bail!("Stopped"); }
+    if !ended.context("ffprobe is gone")??.success() && out.said.is_empty() { bail!("ffprobe could not read it"); }
     Ok(out.said)
 }
+/// The program reading right now, and how often it was told to stop.
+static READER: Mutex<Option<Child>> = Mutex::new(None); static LET_GO: AtomicU64 = AtomicU64::new(0);
+/// Lets go of the file being read, because it's about to be played, moved or deleted.
+pub fn let_go() { LET_GO.fetch_add(1, SeqCst); if let Some(c) = READER.lock().as_mut() { let _ = c.kill(); let _ = c.wait(); } }
 /// Puts ffprobe's output back together: a time, then the bytes of a line in hexadecimal.
 #[derive(Default)]
 struct Lines<'a> { kind: &'a str, at: f64, raw: Vec<u8>, said: Vec<(f64, String)> }
@@ -168,7 +181,7 @@ fn said(kind: &str, raw: &[u8]) -> Option<String> {
 
 /// What has been watched since the lines are kept, newest first, that hasn't been read yet.
 fn todo(db: &Db, ix: &Index) -> Result<Vec<MediaFile>> {
-    let ids: Vec<i64> = { let c = db.lock(); let mut s = c.prepare("SELECT f.id FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.missing=0 AND d.online=1 AND f.kind!='extra' AND f.probed=1 AND f.last_watched>=?1 AND (f.watched=1 OR (f.duration>0 AND f.played>=f.duration*0.4)) ORDER BY f.last_watched DESC")?; let v = s.query_map([since(db)], |r| r.get(0))?.collect::<Result<_, _>>()?; v };
+    let from = since(db); let ids: Vec<i64> = { let c = db.lock(); let mut s = c.prepare("SELECT f.id FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.missing=0 AND d.online=1 AND f.kind!='extra' AND f.probed=1 AND f.last_watched>=?1 AND (f.watched=1 OR (f.duration>0 AND f.played>=f.duration*0.4)) ORDER BY f.last_watched DESC")?; let v = s.query_map([from], |r| r.get(0))?.collect::<Result<_, _>>()?; v };
     let mut out = vec![]; for i in ids { if let Some(f) = db.file(i)? { if !ix.has(&f)? { out.push(f); } } } Ok(out)
 }
 const SINCE: &str = "lines_since";
@@ -185,14 +198,14 @@ pub fn forget(db: &Db, ix: &Index) -> Result<()> { db.put(SINCE, &now().to_strin
 fn read_one(db: &Db, ix: &Index, exe: &Path, f: &MediaFile, stop: &dyn Fn() -> bool) -> Result<()> {
     let slang = db.entry(f.entry_id)?.map(|e| e.slang).unwrap_or_default(); let usual = crate::update::mpv_get(db, "mpv.slang"); let want: Vec<String> = std::iter::once(slang.as_str()).chain(usual.split(',')).chain(["eng"]).map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty() && s != "no").collect();
     let r = match choose(&serde_json::from_str(&f.info).unwrap_or_default(), beside(&f.path()), &want) { Source::Pictures => return ix.store(f, PICTURES, &[]), Source::Nothing => return ix.store(f, NOTHING, &[]), Source::Inside(n, k) => read(exe, &f.path(), n, &k, stop), Source::Beside(p, k) => read(exe, &p, 0, &k, stop) };
-    match r { Ok(v) => ix.store(f, if v.is_empty() { NOTHING } else { READ }, &v), Err(e) if stop() || !f.path().is_file() => Err(e), Err(e) => { crate::note(&format!("lines of {}: {e:#}", f.path().display())); ix.store(f, FAILED, &[]) } }
+    match r { Ok(v) => ix.store(f, if v.is_empty() { NOTHING } else { READ }, &v), Err(e) if stop() || e.to_string() == "Stopped" || !f.path().is_file() => Err(e), Err(e) => { crate::note(&format!("lines of {}: {e:#}", f.path().display())); ix.store(f, FAILED, &[]) } }
 }
 /// Reads on a thread of its own, one file at a time, and never while something is playing. `tell` hears how many are left.
 pub fn start(db: Db, ix: std::sync::Arc<Index>, tell: impl Fn(usize) + Send + 'static) {
-    std::thread::spawn(move || { if let Err(e) = begin(&db) { crate::note(&format!("lines: {e:#}")); } while ix.heard.recv().is_ok() { if let Err(e) = pass(&db, &ix, &tell) { crate::note(&format!("lines: {e:#}")); } tell(0); } });
+    std::thread::spawn(move || { if let Err(e) = begin(&db) { crate::note(&format!("lines: {e:#}")); } while ix.heard.recv().is_ok() { let no = LET_GO.load(SeqCst); if let Err(e) = pass(&db, &ix, &tell) { if LET_GO.load(SeqCst) == no { crate::note(&format!("lines: {e:#}")); } } tell(0); if LET_GO.load(SeqCst) != no { std::thread::sleep(Duration::from_secs(5)); ix.wake(); } } });
 }
 fn pass(db: &Db, ix: &Index, tell: &dyn Fn(usize)) -> Result<()> {
-    let busy = || crate::moving::watched() || !db.on("lines"); ix.prune(db)?;
+    let busy = || crate::moving::watched() || !db.on("lines"); if busy() { return Ok(()); } ix.prune(db)?;
     loop {
         // Closing the player asks again.
         if busy() { return Ok(()); }

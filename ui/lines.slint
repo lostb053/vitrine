@@ -1,0 +1,83 @@
+import { ScrollView } from "std-widgets.slint";
+import { T, Curve, Btn, Quiet, Label, Data, Title, Field } from "kit.slint";
+
+/// One word of a line. It is lit when it was asked for.
+export struct LineWord { text: string, lit: bool }
+/// A line that was found, with the ones around it and where it was said.
+export struct LineHit { key: string, file: int, title: string, place: string, time: string, before: string, after: string, words: [LineWord], poster: image, ready: bool, color: color, offline: bool, label: string }
+
+export global Said {
+    in property <[LineHit]> hits; in property <string> facts; in property <string> empty; in property <bool> older; in property <bool> reading;
+    in-out property <string> asked; in-out property <int> hot: -1;
+    callback opened(); callback search(string); callback play(int); callback read-older();
+}
+
+component Word inherits Rectangle {
+    in property <LineWord> w;
+    property <float> lit: w.lit ? 1 : 0;
+    animate lit { duration: T.glide; easing: Curve.soft; }
+    // the room's own light behind the word
+    Rectangle { x: -7px; y: 1px; width: parent.width + 14px; height: parent.height - 2px; border-radius: 7px; opacity: root.lit; background: @radial-gradient(circle, T.light.with-alpha(0.30) 0%, transparent 72%); }
+    t := Text { text: w.text; font-family: T.display; font-size: 21px; color: T.ink.with-alpha(0.72).mix(T.light.brighter(25%), 1 - root.lit); }
+    Rectangle { x: 0; y: parent.height - 2px; height: 1.5px; width: parent.width * root.lit; border-radius: 1px; background: T.light.with-alpha(0.75); }
+    width: t.preferred-width; height: t.preferred-height + 2px;
+}
+
+component Hit inherits Rectangle {
+    in property <LineHit> h; in property <int> nth;
+    callback go(); callback over();
+    property <bool> hot: Said.hot == nth;
+    property <float> here: 0;
+    animate here { duration: T.glide; delay: T.motion ? min(root.nth, 8) * 28ms : 0ms; easing: Curve.soft; }
+    init => { here = 1; }
+    accessible-role: button; accessible-label: h.label; accessible-action-default => { root.go(); }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.go(); } changed has-hover => { if (self.has-hover) { root.over(); } } }
+    Rectangle { x: 2px; y: 3px; width: parent.width - 4px; height: parent.height - 6px; border-radius: 9px; opacity: root.hot ? 1 : 0; background: @linear-gradient(96deg, h.color.with-alpha(0.34) 0%, #ffffff0c 46%, #ffffff05 100%); border-width: 1px; border-color: #ffffff1c; animate opacity { duration: T.quick; easing: Curve.soft; } }
+    HorizontalLayout { padding: 14px; padding-left: 16px; padding-right: 22px; spacing: 20px; opacity: root.here * (h.offline ? 0.55 : 1);
+        VerticalLayout { alignment: start; Rectangle { width: 52px; height: 78px; border-radius: 4px; clip: true; background: h.color;
+            if h.ready: Image { width: 100%; height: 100%; source: h.poster; image-fit: cover; image-rendering: smooth; }
+            Rectangle { background: #0d1413a0; opacity: root.hot && !h.offline ? 1 : 0; animate opacity { duration: T.quick; easing: Curve.soft; } Path { x: 19px; y: 30px; width: 15px; height: 18px; viewbox-width: 15; viewbox-height: 18; fill: T.ink; commands: "M 0 0 L 15 9 L 0 18 Z"; } } } }
+        VerticalLayout { horizontal-stretch: 1; spacing: 3px; alignment: start;
+            if h.before != "": Label { text: h.before; overflow: elide; font-size: 13.5px; color: T.dim.with-alpha(0.72); }
+            FlexboxLayout { spacing: 6px; spacing-vertical: 1px; for w in h.words: Word { w: w; } }
+            if h.after != "": Label { text: h.after; overflow: elide; font-size: 13.5px; color: T.dim.with-alpha(0.72); }
+            HorizontalLayout { padding-top: 5px; spacing: 10px;
+                Label { text: h.title; font-size: 13px; font-weight: 600; overflow: elide; }
+                Data { text: h.place; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                Data { text: h.time; vertical-alignment: center; color: root.hot && !h.offline ? T.light : T.dim; } } } }
+    Rectangle { x: 90px; y: parent.height - 1px; width: parent.width - 112px; height: 1px; background: #ffffff0d; }
+}
+
+export component LinesView inherits Rectangle {
+    callback back();
+    background: T.wall;
+    public function grab-focus() { f.grab(); }
+    init => { f.text = Said.asked; f.grab(); Said.opened(); }
+    property <length> wide: min(root.width - 80px, 940px);
+    /// Keeps the chosen line in view. The rows differ in height, so each one tells where it is.
+    property <length> hot-y; property <length> hot-h;
+    changed hot-y => { root.follow(); }
+    function follow() { if (sv.content-height > sv.height) { if (root.hot-y < -sv.content-y) { sv.content-y = -root.hot-y; } else if (root.hot-y + root.hot-h > sv.height - sv.content-y) { sv.content-y = max(sv.height - sv.content-height, sv.height - root.hot-y - root.hot-h); } } }
+    HorizontalLayout { x: 24px; y: 16px; width: 300px; height: 32px; alignment: start; Quiet { text: "‹  Back"; clicked => { root.back(); } } }
+    Title { x: (parent.width - root.wide) / 2; y: 54px; height: 40px; text: "Find a line"; font-size: 32px; vertical-alignment: center; }
+    fs := FocusScope { x: (parent.width - root.wide) / 2; y: 106px; width: root.wide; height: 46px;
+        capture-key-pressed(e) => {
+            if (e.text == Key.DownArrow) { if (Said.hits.length > 0) { Said.hot = min(Said.hot + 1, Said.hits.length - 1); } return accept; }
+            if (e.text == Key.UpArrow) { Said.hot = max(Said.hot - 1, 0); return accept; }
+            if (e.text == Key.Return) { Said.play(max(Said.hot, 0)); return accept; }
+            if (e.text == Key.Escape) { if (f.text != "") { f.text = ""; Said.asked = ""; Said.search(""); } else { root.back(); } return accept; }
+            reject
+        }
+        f := Field { width: 100%; height: 46px; size: 18px; border-radius: 10px; placeholder: "Words you remember"; edited(t) => { Said.asked = t; sv.content-y = 0; Said.search(t); } } }
+    sv := ScrollView { x: (parent.width - root.wide) / 2; y: 166px; width: root.wide; height: parent.height - self.y - 58px; content-width: self.width; content-height: max(self.height, list.preferred-height); horizontal-scrollbar-policy: always-off;
+        list := VerticalLayout { width: root.wide; alignment: start;
+            for h[i] in Said.hits: Hit { h: h; nth: i; go => { Said.play(i); } over => { Said.hot = i; }
+                property <bool> mine: Said.hot == i; changed mine => { if (self.mine) { root.hot-h = self.height; root.hot-y = self.y; } } } } }
+    if Said.hits.length == 0: VerticalLayout { x: (parent.width - self.width) / 2; y: 236px; width: min(root.wide, 560px); spacing: 18px; alignment: start;
+        Label { text: Said.empty; horizontal-alignment: center; wrap: word-wrap; color: T.dim; font-size: 15px; }
+        if Said.older && f.text == "": HorizontalLayout { alignment: center; Btn { text: "Read what I've watched so far"; clicked => { Said.read-older(); f.grab(); } } } }
+    // the placard
+    Rectangle { y: parent.height - 58px; height: 58px; background: #0d1413b8; Rectangle { y: 0; height: 1px; background: T.glass.with-alpha(0.22); }
+        if Said.reading: Rectangle { x: 0; y: 0; width: 100%; height: 1px; background: T.light.with-alpha(0.6); }
+        Data { x: 40px; width: parent.width - 72px; height: 100%; text: Said.facts; vertical-alignment: center; overflow: elide; } }
+}

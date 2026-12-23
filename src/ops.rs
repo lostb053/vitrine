@@ -52,7 +52,7 @@ pub fn clear_empty(mut d: PathBuf, root: &Path) {
 
 /// Recycles (or, only when the person agreed to it, permanently deletes) the given library files.
 pub fn delete(db: &Db, e: &Entry, files: &[MediaFile], what: &str, permanent: bool, tidy: bool) -> Result<Outcome> {
-    if files.is_empty() { bail!("There are no files to delete."); } still(db, e.id)?;
+    if files.is_empty() { bail!("There are no files to delete."); } still(db, e.id)?; crate::lines::let_go();
     let mut out = Outcome { done: 0, size: 0, failed: vec![] };
     let (mut gone, mut bin, mut ids, mut dirs) = (vec![], Vec::<PathBuf>::new(), vec![], HashSet::new());
     for f in files {

@@ -77,6 +77,9 @@ pub fn rows(db: &Db, section: i32, mpv: &str) -> Vec<crate::Setting> {
             num("mpv.subsize", "Size", "", ""),
             num("mpv.subpos", "Height on screen", "100 is the bottom, lower numbers move it up.", ""),
             choice("mpv.subback", "Style", "Applies to plain subtitles.", g("mpv.subback"), &[("Outline", "outline"), ("Shadow", "shadow"), ("Box", "box")]),
+            tog("lines", "Keep the lines", "So you can find something that was said in what you've watched. Kept on this PC only. Subtitles that are pictures can't be searched."),
+            btn("lines-all", "Lines from before", "Reads the subtitles of everything you've watched so far. It works through whole files, so this can take hours. It waits while you watch.", "Read them"),
+            btn("lines-clear", "Clear the lines", "Removes all lines kept so far.", "Clear"),
         ],
         "Sonarr and Radarr" => { let mut v = arr_rows(db); v.extend([
             btn("arr-add sonarr", "One more Sonarr", "If you run several, such as one for anime. Each title remembers which one manages it.", "Add Sonarr"), btn("arr-add radarr", "One more Radarr", "", "Add Radarr"),
