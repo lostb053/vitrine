@@ -12,7 +12,7 @@ fn codes(s: &Space) -> String {
     match &s.parts[..] { [one] => one.code.clone(), many => { let (a, b) = (&many[0].code, &many[many.len() - 1].code); match (a.split_once(" E"), b.split_once(" E")) { (Some(x), Some(y)) if x.0 == y.0 && x.1.parse::<usize>().ok().zip(y.1.parse::<usize>().ok()).is_some_and(|(x, y)| y + 1 == x + many.len()) => format!("{a} to E{}", y.1), _ => plural(many.len() as i64, "episode") } } }
 }
 /// The line under a title: when it's shown, or what became of it.
-fn note(s: &Space, now: i64) -> String {
+fn note(s: &Space, on: NaiveDate, now: i64) -> String {
     let (n, here) = (s.parts.len(), here(s)); let hour = s.at.map(|t| week::local(t).format("%H:%M").to_string());
     if here > 0 && here < n && !s.parts.iter().any(|p| p.state == Is::Due) { return format!("{here} of {n} here"); }
     if here == 0 { return if s.parts.iter().any(|p| p.state == Is::Due) { hour.unwrap_or_else(|| "Due".into()) } else if s.parts.iter().all(|p| p.state == Is::Gone) { "Watched".into() } else { "Not here yet".into() }; }
@@ -20,7 +20,7 @@ fn note(s: &Space, now: i64) -> String {
     if seen(s) == n { return "Watched".into(); }
     let came = s.parts.iter().filter_map(|p| if let Is::Here { added, .. } = p.state { Some(added) } else { None }).max().unwrap_or(0); let t = week::local(came);
     // Another day than the one it stands under is named, unless that's long ago.
-    let same = s.came || s.at.is_some_and(|a| week::local(a).date_naive() == t.date_naive()); if !same && now - came > 6 * 86400 { return "Here".into(); }
+    let same = t.date_naive() == on; if !same && now - came > 6 * 86400 { return "Here".into(); }
     format!("Arrived {}", t.format(if same { "%H:%M" } else { "%a %H:%M" }))
 }
 fn here(s: &Space) -> usize { s.parts.iter().filter(|p| matches!(p.state, Is::Here { .. })).count() }
@@ -28,10 +28,10 @@ fn seen(s: &Space) -> usize { s.parts.iter().filter(|p| matches!(p.state, Is::Go
 /// "in 3 hours"
 fn until(s: i64) -> String { match s / 60 { 0..2 => "any minute".into(), m @ 2..90 => format!("in {m} minutes"), m if m < 36 * 60 => format!("in {}", plural((m + 30) / 60, "hour")), m => format!("in {}", plural((m + 720) / 1440, "day")) } }
 /// The sentence for the placard.
-fn facts(s: &Space, now: i64) -> String {
+fn facts(s: &Space, on: NaiveDate, now: i64) -> String {
     let mut v = vec![codes(s)]; if let [p] = &s.parts[..] { if !p.title.is_empty() { v.push(p.title.clone()); } }
     if let Some(t) = s.at.filter(|_| !s.came) { let d = week::local(t); v.push(if t > now { format!("Shown {}, {}", d.format("%A at %H:%M"), until(t - now)) } else { format!("Shown {}", d.format("%A at %H:%M")) }); }
-    let n = note(s, now); if !(here(s) == 0 && s.at.is_some() && s.parts.iter().any(|p| p.state == Is::Due)) { v.push(n); } v.join("  ·  ")
+    let n = note(s, on, now); if !(here(s) == 0 && s.at.is_some() && s.parts.iter().any(|p| p.state == Is::Due)) { v.push(n); } v.join("  ·  ")
 }
 
 impl Ui {
@@ -48,7 +48,7 @@ impl Ui {
         while self.week.bays.len() < 7 { self.week.bays.push(Rc::default()); }
         let mut rows = 1; let mut need = vec![];
         for d in 0..7 {
-            let day = first + Days::new(d as u64); let v: Vec<WeekSpace> = w.spaces.iter().filter(|s| s.day == d).map(|s| self.week_space(s, now)).collect(); rows = rows.max(v.len());
+            let day = first + Days::new(d as u64); let v: Vec<WeekSpace> = w.spaces.iter().filter(|s| s.day == d).map(|s| self.week_space(s, day, now)).collect(); rows = rows.max(v.len());
             need.extend(v.iter().filter(|s| !s.ready).map(|s| i64::from(s.entry))); drives::sync(&self.week.bays[d], v, |s| s.key.clone());
             let more = if w.more[d] > 0 { format!("{} more", w.more[d]) } else { String::default() };
             let line = WeekDay { name: if day == today { "Today".into() } else { day.format("%A").to_string().into() }, date: day.format("%-d %b").to_string().into(), today: day == today, past: day < today, more: more.into(), spaces: self.week.bays[d].clone().into() };
@@ -58,8 +58,8 @@ impl Ui {
         self.week.clock.start(slint::TimerMode::SingleShot, Duration::from_secs((week::next_change(&w, now) - now + 1).clamp(5, 86400) as u64), || { ui(|u| u.show_week()); });
         self.week.spaces = w.spaces.into_iter().map(|s| (key(&s), s)).collect(); let hot = self.week.hot.clone(); self.week_hover(&hot); for i in need { self.need(i); }
     }
-    fn week_space(&self, s: &Space, now: i64) -> WeekSpace {
-        let e = self.entries.iter().find(|e| e.id == s.entry); let img = self.images.get(&s.entry).filter(|i| e.is_some_and(|e| e.poster == i.0)); let n = note(s, now); let (title, code) = (e.map(|e| e.title.clone()).unwrap_or_default(), codes(s));
+    fn week_space(&self, s: &Space, on: NaiveDate, now: i64) -> WeekSpace {
+        let e = self.entries.iter().find(|e| e.id == s.entry); let img = self.images.get(&s.entry).filter(|i| e.is_some_and(|e| e.poster == i.0)); let n = note(s, on, now); let (title, code) = (e.map(|e| e.title.clone()).unwrap_or_default(), codes(s));
         let file = s.parts.iter().filter_map(|p| if let Is::Here { file, watched, online: true, .. } = p.state { Some((watched, file)) } else { None }).min_by_key(|x| x.0).map_or(0, |x| x.1);
         WeekSpace { key: key(s), entry: s.entry as i32, file: file as i32, label: format!("{title}, {code}, {n}").into(), title: title.into(), code: code.into(), note: n.into(), ready: img.is_some(), poster: img.map(|i| i.1.clone()).unwrap_or_default(), color: rgb(e.map_or(0, |e| e.color)),
             n: s.parts.len() as i32, got: here(s) as i32, seen: seen(s) as i32, late: s.parts.iter().any(|p| p.state == Is::Late), offline: s.parts.iter().any(|p| matches!(p.state, Is::Here { online: false, .. })) }
@@ -67,7 +67,7 @@ impl Ui {
     fn week_hover(&mut self, k: &str) {
         let g = self.app.global::<Week>(); let hit = self.week.spaces.iter().find(|s| s.0 == k); self.week.hot = hit.map(|s| s.0.clone()).unwrap_or_default(); g.set_hot(self.week.hot.clone());
         let Some((_, s)) = hit else { g.set_name("".into()); g.set_facts("".into()); return };
-        g.set_name(self.entries.iter().find(|e| e.id == s.entry).map(|e| e.title.as_str()).unwrap_or_default().into()); g.set_facts(facts(s, crate::db::now()).into());
+        g.set_name(self.entries.iter().find(|e| e.id == s.entry).map(|e| e.title.as_str()).unwrap_or_default().into()); let now = crate::db::now(); let first = self.week.first.unwrap_or_else(|| week::monday(week::local(now).date_naive())); g.set_facts(facts(s, first + Days::new(s.day as u64), now).into());
         let row = self.week.spaces.iter().filter(|o| o.1.day == s.day).position(|o| o.0 == k).unwrap_or(0); g.set_hot_y(row as f32 * g.get_row());
     }
     fn week_turn(&mut self, by: i32) {
@@ -109,9 +109,10 @@ mod tests {
     use crate::week::Part;
     fn part(c: &str, state: Is) -> Part { Part { code: c.into(), title: String::default(), state } }
     #[test] fn what_a_space_says() {
-        let now = 1_800_000_000; let got = |watched, online| Is::Here { file: 1, watched, online, added: now - 60 }; let one = |state, at| Space { entry: 1, day: 0, at, came: false, parts: vec![part("S1 E3", state)] };
-        assert_eq!(note(&one(Is::Late, None), now), "Not here yet"); assert_eq!(note(&one(Is::Due, None), now), "Due"); assert_eq!(note(&one(Is::Gone, None), now), "Watched"); assert_eq!(note(&one(got(false, false), None), now), "Unplugged"); assert!(note(&one(got(false, true), None), now).starts_with("Arrived "));
-        let many = Space { parts: vec![part("S1 E3", got(true, true)), part("S1 E4", Is::Late), part("S1 E5", Is::Late)], ..one(Is::Due, None) }; assert_eq!((codes(&many).as_str(), note(&many, now).as_str()), ("S1 E3 to E5", "1 of 3 here"));
+        let now = 1_800_000_000; let on = week::local(now - 60).date_naive(); let got = |watched, online| Is::Here { file: 1, watched, online, added: now - 60 }; let one = |state, at| Space { entry: 1, day: 0, at, came: false, parts: vec![part("S1 E3", state)] };
+        assert_eq!(note(&one(Is::Late, None), on, now), "Not here yet"); assert_eq!(note(&one(Is::Due, None), on, now), "Due"); assert_eq!(note(&one(Is::Gone, None), on, now), "Watched"); assert_eq!(note(&one(got(false, false), None), on, now), "Unplugged"); assert!(note(&one(got(false, true), None), on, now).starts_with("Arrived "));
+        let hour = week::local(now - 60).format("%H:%M").to_string(); assert_eq!(note(&one(got(false, true), None), on, now), format!("Arrived {hour}")); assert!(note(&one(got(false, true), None), on - Days::new(1), now).ends_with(&format!(" {hour}")) && note(&one(got(false, true), None), on - Days::new(1), now).len() > hour.len() + 8);
+        let many = Space { parts: vec![part("S1 E3", got(true, true)), part("S1 E4", Is::Late), part("S1 E5", Is::Late)], ..one(Is::Due, None) }; assert_eq!((codes(&many).as_str(), note(&many, on, now).as_str()), ("S1 E3 to E5", "1 of 3 here"));
         let gaps = Space { parts: vec![part("S1 E3", Is::Late), part("S1 E9", Is::Late)], ..one(Is::Due, None) }; assert_eq!(codes(&gaps), "2 episodes");
         assert_eq!([30, 600, 3 * 3600, 40 * 3600, 5 * 86400].map(until), ["any minute", "in 10 minutes", "in 3 hours", "in 2 days", "in 5 days"].map(String::from));
     }
