@@ -118,7 +118,6 @@ local function do_skip()
 end
 
 -- saving a scene -------------------------------------------------------
-local LONGEST = 600
 local function ease(k) return k * k * (3 - 2 * k) end
 local function scene_off()
   scene = nil; dirty = true
@@ -135,7 +134,7 @@ end
 local function scene_end()
   local a, b = math.min(scene.a, p.pos), math.max(scene.a, p.pos)
   if b - a < .5 then return end
-  scene.a, scene.b = a, math.min(b, a + LONGEST); mp.set_property_bool('pause', true); dirty = true
+  scene.a, scene.b = a, b; mp.set_property_bool('pause', true); dirty = true
 end
 -- One key moves it along: where it starts, where it ends, save.
 local function scene_key()
@@ -151,14 +150,14 @@ local function scene_play()
 end
 local function scene_drag(final)
   local t = bar_time(mx); scene.playing = nil
-  if dragging == 'from' then scene.a = math.max(0, scene.b - LONGEST, math.min(t, scene.b - .5)); t = scene.a
-  else scene.b = math.min(p.dur, scene.a + LONGEST, math.max(t, scene.a + .5)); t = scene.b end
+  if dragging == 'from' then scene.a = math.max(0, math.min(t, scene.b - .5)); t = scene.a
+  else scene.b = math.min(p.dur, math.max(t, scene.a + .5)); t = scene.b end
   mp.commandv('seek', t, final and 'absolute+exact' or 'absolute+keyframes'); dirty = true
 end
 local function toward(now, want) if not data.motion or math.abs(want - now) < p.dur / 4000 then return want end; return now + (want - now) * .35 end
 local function mind_scene()
   if scene then
-    if not scene.b and (p.pos - scene.a >= LONGEST or p.pos > p.dur - .4) then scene_end() end
+    if not scene.b and p.pos > p.dur - .4 then scene_end() end
     if scene.playing and p.pos >= scene.b then scene.playing = nil; mp.set_property_bool('pause', true) end
     local a, b = toward(scene.sa, scene.a), scene.b and toward(scene.sb, scene.b) or p.pos
     if a ~= scene.sa or b ~= scene.sb then scene.sa, scene.sb = a, b; dirty = true end
@@ -169,11 +168,11 @@ local function mind_scene()
   if new and new < 1 then shelf[#shelf] = data.motion and math.min(1, new + .06) or 1; dirty = true end
   if saving and saving.state ~= 'saving' and mp.get_time() - saving.since > (saving.state == 'failed' and 12 or 7) then saving = nil; dirty = true end
 end
-mp.register_script_message('vitrine-scene-state', function(kind, what)
+mp.register_script_message('vitrine-scene-state', function(kind, what, extra)
   if kind == 'part' then if saving and saving.state == 'saving' then saving.part = tonumber(what) or 0; dirty = true end; return end
   if kind == 'saved' then if #shelf == 9 then table.remove(shelf, 1) end; shelf[#shelf + 1] = 0 end
   local more = saving and saving.more or 0
-  if more > 0 and kind ~= 'failed' then saving = { state = 'saving', part = 0, more = more - 1 } else saving = { state = kind, text = what, since = mp.get_time(), more = 0 } end
+  if more > 0 and kind ~= 'failed' then saving = { state = 'saving', part = 0, more = more - 1 } else saving = { state = kind, text = what, extra = extra, since = mp.get_time(), more = 0 } end
   dirty = true
 end)
 
@@ -299,9 +298,9 @@ local function draw_saving(y2)
   if s.state == 'saving' then
     x, y = strip(y2, 424, { { 'Stop', function() mp.commandv('script-message', 'vitrine-scene-stop') end } }); left = 'Saving the scene' .. (s.more > 0 and ', ' .. s.more .. ' more' or '')
   elseif s.state == 'saved' then
-    x, y = strip(y2, 480, { { 'Show it', function() mp.set_property_bool('pause', true); mp.commandv('script-message', 'vitrine-scene-show') end } }); left = 'Saved'
+    x, y = strip(y2, (s.extra or '') ~= '' and 560 or 480, { { 'Show it', function() mp.set_property_bool('pause', true); mp.commandv('script-message', 'vitrine-scene-show') end } }); left = 'Saved' .. ((s.extra or '') ~= '' and ', ' .. s.extra or '')
   elseif s.state == 'failed' then
-    x, y = strip(y2, 560, {}); text(x + 20, y - 9, 4, 18, "The scene wasn't saved", INK); text(x + 20, y + 11, 4, 14, clip(s.text, 78), DIM); return
+    x, y = strip(y2, math.max(560, math.min(760, 40 + 7 * #(s.text or ''))), {}); text(x + 20, y - 9, 4, 18, "The scene wasn't saved", INK); text(x + 20, y + 11, 4, 14, clip(s.text, 104), DIM); return
   else x, y = strip(y2, 424, {}); left = 'Stopped. Nothing was saved.' end
   local sx, sy, sw = x + 18, y + 13, 68
   box(sx, sy, sx + sw, sy + 2, INK, .3, 1)

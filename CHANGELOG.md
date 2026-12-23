@@ -7,7 +7,7 @@ What's new in each version, newest first. The text of a release is taken from he
 **New**
 - **Find a line.** Search what was said in everything you've watched, and play it from there. The lines are read from the subtitles and stay on your PC. Subtitles that are pictures can't be searched.
 - **This week.** Shows which episodes came in, which air on which day, and which ones you don't have yet.
-- **Save a scene.** Press C where it starts and again where it ends. It's saved as a video with the sound and subtitles you had on.
+- **Save a scene.** Press C where it starts and again where it ends. It's saved beside the film, in its original quality and with all its sound and subtitles. It can start a few seconds before your mark. This needs `ffmpeg.exe` beside `ffprobe.exe`.
 - **Scenes in the credits.** Near the end of a film, a small card says if there's a scene during or after the credits. This needs a TMDB key.
 - **Match the screen to the film.** In full screen, the refresh rate can follow the film, and HDR can be turned on for HDR films. Both are off until you turn them on in Settings > Video.
 

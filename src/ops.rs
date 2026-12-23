@@ -206,6 +206,9 @@ mod tests {
         assert!(!s.join("Show - S01E01 - One.mkv").exists() && s.join("Show - S01E01 - One 2.srt").exists()); assert!(db.entries(None).unwrap().is_empty());
         undo(&db, db.logs(1).unwrap()[0].id).unwrap(); assert!(s.join("Show - S01E01 - One.mkv").exists());
         crate::scan::scan(&db, None, |_| {}).unwrap(); assert!(db.files(e.id).unwrap()[0].watched);
+        // A scene that was saved from it stays when the title goes.
+        let scene = s.join("Show - S1 E1 - 0.12-scene.mkv"); std::fs::write(&scene, "x").unwrap(); let f = db.files(e.id).unwrap(); assert_eq!(f.len(), 1);
+        delete(&db, &e, &f, "Show", false, false).unwrap(); assert!(scene.exists() && !s.join("Show - S01E01 - One.mkv").exists()); crate::scan::scan(&db, None, |_| {}).unwrap(); assert!(db.entries(None).unwrap().is_empty());
         drop(db); let _ = std::fs::remove_dir_all(d);
     }
 }

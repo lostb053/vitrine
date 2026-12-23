@@ -264,3 +264,13 @@ fn ok() -> End { End::Done(Left::default()) }
     assert!(l.open() == 1 && !busy(&l.db, l.entry).unwrap()); let n = l.db.files(l.entry).unwrap().len(); scan::scan(&l.db, None, |_| {}).unwrap(); assert_eq!(l.db.files(l.entry).unwrap().len(), n); assert!(l.on(l.entry, "A"));
     drop(held); done(&l); l.untouched();
 }
+#[test] fn saved_scenes_go_along() {
+    let _t = TURN.lock(); CANCEL.store(false, SeqCst); let l = Lab::new("scene", false); let put = |r: &str| { let p = l.at("A", r); std::fs::write(&p, "a scene").unwrap(); p };
+    // In a folder of its own, everything goes. A scan never takes a scene for an episode.
+    let s = r"Harbour (2020)\Season 01\Harbour - S1 E2 - 1.02-scene.mkv"; put(s); assert_eq!(scan::scan(&l.db, None, |_| {}).unwrap(), scan::Report::default());
+    assert_eq!(run(&l.db, &l.plan().unwrap()).unwrap(), ok()); assert!(l.at("B", s).exists() && !l.at("A", "Harbour (2020)").exists()); l.rescanned("B");
+    // Lying loose among others, only its own do.
+    for r in ["Quay - S01E01.mkv", "Reef - S01E01.mkv"] { let p = l.at("A", r); std::fs::write(&p, body(r)).unwrap(); } scan::scan(&l.db, None, |_| {}).unwrap(); let quay = l.db.entries(None).unwrap().into_iter().find(|e| e.title == "Quay").unwrap().id;
+    let (mine, second, theirs) = ("Quay - S1 E1 - 1.02-scene.mkv", "Quay - S1 E1 - 1.02 (2)-scene.mkv", "Reef - S1 E1 - 1.02-scene.mkv"); for r in [mine, second, theirs] { put(r); }
+    assert_eq!(run(&l.db, &plan(&l.db, quay, &l.a, &l.b).unwrap()).unwrap(), ok()); assert!(l.at("B", mine).exists() && l.at("B", second).exists() && !l.at("A", mine).exists() && l.at("A", theirs).exists() && !l.at("B", theirs).exists());
+}
