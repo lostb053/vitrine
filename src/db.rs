@@ -202,7 +202,7 @@ impl Db {
     pub fn place(&self, f: &MediaFile, to: Option<Place>) -> Result<()> {
         let mut c = self.lock(); let t = c.transaction()?; let item = crate::order::item(f);
         t.execute("DELETE FROM places WHERE entry_id=?1 AND (item=?2 OR file=?3)", params![f.entry_id, item, f.id])?;
-        if let Some(p) = to { t.execute("INSERT INTO places VALUES(?1,?2,?3,?4,?5,?6)", params![f.entry_id, item, f.id, p.season, p.episode, p.rank])?; }
+        if let Some(p) = to { t.execute("INSERT INTO places(entry_id,item,file,season,episode,rank) VALUES(?1,?2,?3,?4,?5,?6)", params![f.entry_id, item, f.id, p.season, p.episode, p.rank])?; }
         t.commit()?; Ok(())
     }
     pub fn file(&self, id: i64) -> Result<Option<MediaFile>> { Ok(self.lock().query_row(&format!("{FILE_SQL} WHERE f.id=?1"), [id], file).optional()?) }

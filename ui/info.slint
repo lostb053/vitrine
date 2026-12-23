@@ -116,6 +116,7 @@ export component InfoView inherits Rectangle {
                     if root.info.gap != "" && !root.info.offline: HorizontalLayout { alignment: start; spacing: 9px;
                         VerticalLayout { alignment: center; Rectangle { width: 8px; height: 8px; border-radius: 4px; background: T.warn; } }
                         Label { text: root.info.gap; vertical-alignment: center; color: T.ink; } }
+                    if root.info.note != "": Label { text: root.info.note; wrap: word-wrap; }
                     if root.info.offline: Label { text: "This title is on " + root.info.drive + ", which isn't connected. Its details stay here."; color: T.ink; }
                     if root.info.matched == "review": HorizontalLayout { alignment: start; spacing: 10px; Label { text: "This match is a guess."; vertical-alignment: center; } Btn { text: "Check it"; clicked => { root.fix(); } } }
                     if root.info.plot != "": Text { text: root.info.plot; wrap: word-wrap; font-family: T.text; font-size: 15px; color: T.ink; }

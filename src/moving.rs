@@ -2,6 +2,7 @@
 //!
 //! A row in `moves` says how far each move is. `copying`: the originals are all there and the copies are ours to throw away.
 //! `removing`: the copies are complete and in the library, so what is left of the originals can go.
+//! `clearing`: given up while a drive was away. The title is free again, and this is only a note of copies to clear when the drive comes back.
 use crate::db::{Db, Folder, MediaFile};
 use crate::{disks, ops, scan};
 use anyhow::{anyhow, bail, Context, Result};
@@ -15,20 +16,23 @@ use std::io::{Read, Write};
 use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::SeqCst};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
-/// Room left free on the drive a title goes to.
-pub const SPARE: i64 = 256 << 20;
+/// Room left free on the drive a title goes to. Windows itself needs some to breathe.
+pub fn spare(letter: &str) -> i64 { let own = std::env::var("SystemDrive").unwrap_or_default(); if !own.is_empty() && own.eq_ignore_ascii_case(letter) { 10 << 30 } else { 1 << 30 } }
 const CHUNK: usize = 4 << 20;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct Item { pub from: PathBuf, pub to: PathBuf, pub size: i64, pub mtime: i64, /** The library's file, or none for a subtitle, picture or note. */ pub file: Option<i64>, rel: String, target: usize }
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct Target { pub path: PathBuf, /** The shelf doesn't have this folder yet. */ pub new: bool, /** It is new to the shelf, but holds something already. */ pub used: bool }
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct Plan {
     pub entry: i64, pub tab: i64, pub title: String, pub from: String, pub from_name: String, pub to: String, pub to_name: String,
-    pub items: Vec<Item>, pub targets: Vec<Target>, /** Small files that are at the target already, so they stay where they are. */ pub left: usize, roots: Vec<PathBuf>, made: Vec<PathBuf>,
+    pub items: Vec<Item>, pub targets: Vec<Target>, /** Small files that are at the target already, so they stay where they are. */ pub left: usize, roots: Vec<PathBuf>, made: Vec<PathBuf>, /** Why some originals are still there. */ why: String,
 }
 impl Plan {
     pub fn bytes(&self) -> i64 { self.items.iter().map(|i| i.size).sum() }
@@ -36,14 +40,27 @@ impl Plan {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct Progress { pub entry: i64, pub title: String, pub to: String, pub from_id: String, pub to_id: String, pub done: i64, pub total: i64, /** Copies are being read back. */ pub finishing: bool }
+pub struct Progress { pub entry: i64, pub title: String, pub to: String, pub from_id: String, pub to_id: String, pub done: i64, pub total: i64, /** Copies are being read back. */ pub finishing: bool, /** All is copied, but the title is being watched. */ pub waiting: bool, started: Option<Instant> }
+impl Progress {
+    /// Seconds left, once there is something to go by.
+    pub fn left(&self) -> Option<f64> { let t = self.started?.elapsed().as_secs_f64(); (t > 4.0 && self.done * 50 > self.total && self.total > self.done).then(|| t * (self.total - self.done) as f64 / self.done as f64) }
+}
+/// Originals that could not be removed yet, and why.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Left { pub count: usize, pub why: String }
 #[derive(Debug, PartialEq)]
-pub enum End { Done(/** Originals that could not be removed yet. */ usize), Cancelled }
+pub enum End { Done(Left), Cancelled }
 
 static QUEUE: Mutex<VecDeque<Plan>> = Mutex::new(VecDeque::new());
 static NOW: Mutex<Option<Progress>> = Mutex::new(None);
 static ACTIVE: AtomicI64 = AtomicI64::new(0);
 static CANCEL: AtomicBool = AtomicBool::new(false);
+/// The titles being played. The player was given the paths of the whole show, so they have to stay good until it closes.
+static WATCHED: Mutex<Vec<i64>> = Mutex::new(vec![]);
+/// Keeps a title where it is for as long as this lives.
+pub struct Watching(i64);
+pub fn watching(entry: i64) -> Watching { WATCHED.lock().push(entry); Watching(entry) }
+impl Drop for Watching { fn drop(&mut self) { let mut w = WATCHED.lock(); if let Some(i) = w.iter().position(|e| *e == self.0) { w.swap_remove(i); } } }
 
 pub fn low(p: &Path) -> String { p.to_string_lossy().to_lowercase() }
 fn part(p: &Path) -> PathBuf { let mut s = p.as_os_str().to_owned(); s.push(".vitrine-part"); s.into() }
@@ -60,8 +77,9 @@ fn same(p: &Path, i: &Item) -> bool { stat(p).is_some_and(|(size, t)| size == i.
 /// What moving a title from one drive to another would do. Changes nothing.
 pub fn plan(db: &Db, entry: i64, from: &str, to: &str) -> Result<Plan> {
     let e = db.entry(entry)?.ok_or_else(|| anyhow!("That title is gone."))?;
+    if rows(db)?.iter().any(|r| r.1 == State::Clearing) { recover(db)?; }
     if busy(db, entry)? { bail!("{} is being moved already.", e.title); }
-    let folders = db.folders(None)?; let shown = disks::all(db)?;
+    let mut folders = db.folders(None)?; folders.iter_mut().for_each(scan::locate); let shown = disks::all(db)?;
     let name = |id: &str| shown.iter().find(|s| s.disk.id == id).map(disks::Shown::name).ok_or_else(|| anyhow!("That drive isn't on a shelf any more."));
     let mut p = Plan { entry, tab: e.tab_id, title: e.title, from: from.into(), from_name: name(from)?, to: to.into(), to_name: name(to)?, ..Default::default() };
     if from == to { bail!("{} is on {} already.", p.title, p.to_name); }
@@ -144,20 +162,25 @@ fn check(p: &Plan) -> Result<()> {
         if i.to.exists() || !to.insert(low(&i.to)) { bail!("{} has a file named {} in the same place already.", p.to_name, i.to.file_name().unwrap_or_default().to_string_lossy()); }
     }
     let d = p.targets.first().and_then(|t| disks::of(&t.path.to_string_lossy())).filter(|d| d.id == p.to).ok_or_else(|| anyhow!("{} isn't plugged in.", p.to_name))?;
-    let need = p.bytes() + SPARE;
+    let need = p.bytes() + spare(&d.letter);
     if d.free < need { bail!("{} doesn't have enough room. It has {} free and this needs {}.", p.to_name, crate::ui::size(d.free), crate::ui::size(need)); }
     Ok(())
 }
 
 // ---- moving
 
-/// Whether a title is being moved, waits to be, or has a move that isn't finished.
+/// Whether a title is being moved or waits to be. Once the copies are in the library it is free again, even if an original is still there.
 pub fn busy(db: &Db, entry: i64) -> Result<bool> {
     let waits = QUEUE.lock().iter().any(|p| p.entry == entry); let runs = NOW.lock().as_ref().is_some_and(|n| n.entry == entry);
-    Ok(waits || runs || rows(db)?.iter().any(|r| r.2.entry == entry))
+    Ok(waits || runs || rows(db)?.iter().any(|r| r.1 == State::Copying && r.2.entry == entry))
+}
+/// What a finished move could not remove yet.
+pub fn left(db: &Db, entry: i64) -> Option<String> {
+    let (_, _, p) = rows(db).ok()?.into_iter().find(|r| r.1 == State::Removing && r.2.entry == entry && r.0 != ACTIVE.load(SeqCst))?; let n = p.items.len();
+    Some(format!("{} still on {}{}. Vitrine tries again at every scan, or you can delete {} yourself.", if n == 1 { "1 original is".into() } else { format!("{n} originals are") }, p.from_name, if p.why.is_empty() { String::default() } else { format!(", because {}", p.why) }, if n == 1 { "it" } else { "them" }))
 }
 pub fn now() -> Option<Progress> { NOW.lock().clone() }
-fn start_of(p: &Plan) -> Progress { Progress { entry: p.entry, title: p.title.clone(), to: p.to_name.clone(), from_id: p.from.clone(), to_id: p.to.clone(), total: p.bytes(), ..Default::default() } }
+fn start_of(p: &Plan) -> Progress { Progress { entry: p.entry, title: p.title.clone(), to: p.to_name.clone(), from_id: p.from.clone(), to_id: p.to.clone(), total: p.bytes() * 2, ..Default::default() } }
 /// The move that is running and those behind it.
 pub fn line() -> Vec<Progress> { let mut v: Vec<Progress> = NOW.lock().iter().filter(|n| n.entry != 0).cloned().collect(); v.extend(QUEUE.lock().iter().map(start_of)); v }
 pub fn waiting() -> usize { QUEUE.lock().len() }
@@ -184,7 +207,7 @@ fn awake(on: bool) {
 fn run(db: &Db, p: &Plan) -> Result<End> {
     let mut p = p.clone(); check(&p)?; p.made = missing_dirs(&p);
     let id = begin(db, &p)?;
-    let r = copy_all(&p).and_then(|()| { let _one = scan::COMPARING.lock(); if CANCEL.load(SeqCst) { bail!("Cancelled"); } commit(db, id, &p) });
+    let r = copy_all(&p).and_then(|()| hand_over(db, id, &p));
     let end = match r {
         Ok(()) => finish(db, id, &p).map(End::Done),
         // The same way out as after a crash: the copies go, the originals were never touched.
@@ -193,6 +216,20 @@ fn run(db: &Db, p: &Plan) -> Result<End> {
     ACTIVE.store(0, SeqCst);
     end
 }
+
+/// Switches the library over, but not under somebody who is watching the title.
+fn hand_over(db: &Db, id: i64, p: &Plan) -> Result<()> {
+    loop {
+        {
+            let _one = scan::COMPARING.lock(); let w = WATCHED.lock(); if CANCEL.load(SeqCst) { bail!("Cancelled"); }
+            if !w.contains(&p.entry) { return commit(db, id, p); }
+        }
+        if let Some(n) = NOW.lock().as_mut() { n.waiting = true; }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+/// Lets a playing video have the disk most of the time.
+fn give_way(busy: Instant) { if !WATCHED.lock().is_empty() { std::thread::sleep((busy.elapsed() * 3).clamp(Duration::from_millis(20), Duration::from_millis(500))); } }
 
 /// Notes the move down before anything is written.
 fn begin(db: &Db, p: &Plan) -> Result<i64> {
@@ -212,9 +249,9 @@ fn copy(i: &Item) -> Result<()> {
     let (mut buf, mut sum, mut left) = (vec![0u8; CHUNK], Sha256::new(), i.size);
     loop {
         if CANCEL.load(SeqCst) { bail!("Cancelled"); }
-        let n = src.read(&mut buf)?; if n == 0 { break; }
+        let t = Instant::now(); let n = src.read(&mut buf)?; if n == 0 { break; }
         left -= n as i64; if left < 0 { break; }
-        dst.write_all(&buf[..n])?; sum.update(&buf[..n]); advance(n as i64, false); slow();
+        dst.write_all(&buf[..n])?; sum.update(&buf[..n]); advance(n as i64, false); give_way(t); slow();
     }
     if left != 0 { bail!("The file changed while it was copied"); }
     let mut t = std::fs::FileTimes::new().set_modified(meta.modified()?); if let Ok(c) = meta.created() { t = t.set_created(c); }
@@ -224,15 +261,16 @@ fn copy(i: &Item) -> Result<()> {
     if !same(&i.from, i) { bail!("The file changed while it was copied"); }
     rename_new(&tmp, &i.to)
 }
-fn advance(n: i64, finishing: bool) { if let Some(p) = NOW.lock().as_mut() { p.done += n; p.finishing = finishing; } }
+fn advance(n: i64, finishing: bool) { if let Some(p) = NOW.lock().as_mut() { p.started.get_or_insert_with(Instant::now); p.done += n; p.finishing = finishing; } }
 /// Debug builds can copy slowly, to see what happens half way.
 fn slow() { if cfg!(debug_assertions) { if let Some(ms) = std::env::var("VITRINE_SLOW").ok().and_then(|s| s.parse().ok()) { std::thread::sleep(std::time::Duration::from_millis(ms)); } } }
 
 /// Reads a file back from the drive itself, past Windows' memory of what was just written.
 fn digest(p: &Path, size: i64) -> Result<Vec<u8>> {
     const NO_BUFFERING: u32 = 0x2000_0000;
+    let done = NOW.lock().as_ref().map_or(0, |n| n.done);
     let direct = OpenOptions::new().read(true).custom_flags(NO_BUFFERING).open(p).map_err(Into::into).and_then(|f| hash(f, size));
-    match direct { Err(e) if !CANCEL.load(SeqCst) => { crate::note(&format!("reading {} back the plain way: {e:#}", p.display())); hash(File::open(p)?, size) } r => r }
+    match direct { Err(e) if !CANCEL.load(SeqCst) => { crate::note(&format!("reading {} back the plain way: {e:#}", p.display())); if let Some(n) = NOW.lock().as_mut() { n.done = done; } hash(File::open(p)?, size) } r => r }
 }
 fn hash(mut f: File, size: i64) -> Result<Vec<u8>> {
     const SECTOR: usize = 4096; // such reads have to start and end on a sector, in memory too
@@ -240,8 +278,8 @@ fn hash(mut f: File, size: i64) -> Result<Vec<u8>> {
     let (mut sum, mut got) = (Sha256::new(), 0);
     while got < size {
         if CANCEL.load(SeqCst) { bail!("Cancelled"); }
-        let n = f.read(buf)?; if n == 0 { break; }
-        sum.update(&buf[..n]); got += n as i64;
+        let t = Instant::now(); let n = f.read(buf)?; if n == 0 { break; }
+        sum.update(&buf[..n]); got += n as i64; advance(n as i64, true); give_way(t); slow();
     }
     if got != size { bail!("The copy is not complete"); }
     Ok(sum.finalize().to_vec())
@@ -264,8 +302,11 @@ fn commit(db: &Db, id: i64, p: &Plan) -> Result<()> {
     let mut c = db.lock(); let t = c.transaction()?; let mut ids = vec![];
     for f in &p.targets {
         let path = f.path.to_string_lossy(); let (volume, label) = scan::volume(&path).unwrap_or_default();
-        t.execute("INSERT OR IGNORE INTO folders(tab_id,path,volume,label) VALUES(?1,?2,?3,?4)", params![p.tab, path, volume, label])?;
-        ids.push(t.query_row("SELECT id FROM folders WHERE tab_id=?1 AND path=?2", params![p.tab, path], |r| r.get::<_, i64>(0))?);
+        // The shelf may know this folder under the letter its drive had before.
+        let had: Vec<Folder> = { let mut s = t.prepare("SELECT id,path,volume FROM folders WHERE tab_id=?1")?; let v = s.query_map([p.tab], |r| Ok(Folder { id: r.get(0)?, path: r.get(1)?, volume: r.get(2)?, ..Default::default() }))?.collect::<Result<_, _>>()?; v };
+        let alike = |a: &str| a.eq_ignore_ascii_case(&path) || (volume != 0 && a.get(1..2) == Some(":") && a.get(1..).map(str::to_lowercase) == path.get(1..).map(str::to_lowercase));
+        ids.push(if let Some(x) = had.iter().find(|x| alike(&x.path) && (x.path.eq_ignore_ascii_case(&path) || x.volume == volume)) { t.execute("UPDATE folders SET path=?2,online=1 WHERE id=?1", params![x.id, path])?; x.id }
+            else { t.execute("INSERT INTO folders(tab_id,path,volume,label) VALUES(?1,?2,?3,?4)", params![p.tab, path, volume, label])?; t.last_insert_rowid() });
     }
     for i in &p.items {
         let (Some(file), Some((_, mtime))) = (i.file, stat(&i.to)) else { continue };
@@ -276,23 +317,30 @@ fn commit(db: &Db, id: i64, p: &Plan) -> Result<()> {
     t.commit()?; flush(&c)
 }
 
-/// Removes the originals whose copies are in place, and returns how many are left for later.
-fn finish(db: &Db, id: i64, p: &Plan) -> Result<usize> {
-    let mut left = vec![]; let there = |x: &Path, id: &str| disks::of(&x.to_string_lossy()).is_some_and(|d| d.id == id);
+/// Where the library has this file now: it may have been renamed or moved on since.
+fn placed(db: &Db, i: &Item, or: &Path) -> PathBuf { i.file.and_then(|f| db.file(f).ok().flatten()).map_or_else(|| or.into(), |f| f.path()) }
+fn reason(e: &std::io::Error) -> String { match e.raw_os_error() { Some(32 | 33) => "another program has it open".into(), Some(5) => "Windows doesn't allow it".into(), _ => e.to_string().to_lowercase() } }
+
+/// Removes the originals whose copies are in place, and tells what is left for later.
+fn finish(db: &Db, id: i64, p: &Plan) -> Result<Left> {
+    let mut left = vec![]; let mut why = String::default(); let there = |x: &Path, id: &str| disks::of(&x.to_string_lossy()).is_some_and(|d| d.id == id);
     for i in &p.items {
-        if !same(&i.from, i) || !whole(&i.to, i) {
+        let copy = placed(db, i, &i.to); let moved_on = low(&copy) != low(&i.to);
+        if low(&copy) == low(&i.from) { continue; }
+        if !same(&i.from, i) || !whole(&copy, i) {
             // A drive that went away is waited for. Otherwise the original is gone, is a different file by now, or is all there is, so it stays.
-            if !there(&i.from, &p.from) || !there(&i.to, &p.to) { left.push(i.clone()); }
+            let away = !there(&i.from, &p.from) || if moved_on { disks::of(&copy.to_string_lossy()).is_none() } else { !there(&i.to, &p.to) };
+            if away { left.push(i.clone()); why = "a drive isn't plugged in".into(); }
             continue;
         }
-        if let Err(e) = remove(&i.from) { crate::note(&format!("removing {}: {e:#}", i.from.display())); left.push(i.clone()); }
+        if let Err(e) = remove(&i.from) { crate::note(&format!("removing {}: {e:#}", i.from.display())); left.push(i.clone()); why = reason(&e); }
     }
     let dirs: BTreeSet<PathBuf> = p.items.iter().filter_map(|i| i.from.parent().map(Path::to_path_buf)).collect();
     for d in dirs.into_iter().rev() { if let Some(r) = p.roots.iter().find(|r| d.starts_with(r)) { empty(&d, r); } }
     let c = db.lock(); let n = left.len();
-    if n == 0 { c.execute("DELETE FROM moves WHERE id=?1", [id])?; } else { c.execute("UPDATE moves SET plan=?2 WHERE id=?1", params![id, serde_json::to_string(&Plan { items: left, ..p.clone() })?])?; }
+    if n == 0 { c.execute("DELETE FROM moves WHERE id=?1", [id])?; } else { c.execute("UPDATE moves SET plan=?2 WHERE id=?1", params![id, serde_json::to_string(&Plan { items: left, why: why.clone(), ..p.clone() })?])?; }
     drop(c);
-    log(db, p)?; Ok(n)
+    log(db, p)?; Ok(Left { count: n, why })
 }
 fn empty(d: &Path, root: &Path) { ops::clear_empty(d.to_path_buf(), root); }
 #[allow(clippy::permissions_set_readonly_false)] // Windows only, where this is one flag on one file
@@ -311,11 +359,13 @@ fn log(db: &Db, p: &Plan) -> Result<()> {
 
 // ---- after a crash or an unplugged drive
 
-type Row = (i64, bool, Plan);
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum State { Copying, Removing, Clearing }
+type Row = (i64, State, Plan);
 fn rows(db: &Db) -> Result<Vec<Row>> {
-    let c = db.lock(); let mut s = c.prepare("SELECT id,state='removing',plan FROM moves")?;
-    let v: Vec<(i64, bool, String)> = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
-    Ok(v.into_iter().filter_map(|(i, r, p)| Some((i, r, serde_json::from_str(&p).ok()?))).collect())
+    let c = db.lock(); let mut s = c.prepare("SELECT id,state,plan FROM moves")?;
+    let v: Vec<(i64, String, String)> = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+    Ok(v.into_iter().filter_map(|(i, r, p)| Some((i, match r.as_str() { "copying" => State::Copying, "removing" => State::Removing, _ => State::Clearing }, serde_json::from_str(&p).ok()?))).collect())
 }
 /// The same move with its paths as they are now, in case a drive came back under another letter. Tells which of the two drives are there.
 fn located(mut p: Plan) -> (Plan, bool, bool) {
@@ -329,7 +379,7 @@ fn located(mut p: Plan) -> (Plan, bool, bool) {
 
 /// Files a scan has to leave alone: copies that aren't complete yet, and originals that are about to go.
 pub fn in_between(db: &Db) -> Result<HashSet<String>> {
-    Ok(rows(db)?.into_iter().flat_map(|(_, removing, p)| { let p = located(p).0; p.items.into_iter().map(move |i| low(if removing { &i.from } else { &i.to })) }).collect())
+    Ok(rows(db)?.into_iter().filter(|r| r.1 != State::Clearing).flat_map(|(_, state, p)| { let p = located(p).0; p.items.into_iter().map(move |i| low(if state == State::Removing { &i.from } else { &i.to })) }).collect())
 }
 
 /// Ends the moves that were cut short, as far as the drives that are there allow. Does nothing to the one that is running.
@@ -341,18 +391,25 @@ pub fn recover(db: &Db) -> Result<()> {
 fn drop_row(db: &Db, id: i64) -> Result<()> { db.lock().execute("DELETE FROM moves WHERE id=?1", [id])?; Ok(()) }
 
 fn settle(db: &Db, id: i64) -> Result<()> {
-    let Some((_, removing, p)) = rows(db)?.into_iter().find(|r| r.0 == id) else { return Ok(()) };
+    let Some((_, state, p)) = rows(db)?.into_iter().find(|r| r.0 == id) else { return Ok(()) };
     let (p, from, to) = located(p);
-    if removing {
+    if state == State::Removing {
         if from && to { finish(db, id, &p)?; }
         // The shelf gave that folder up, so the originals are what's left of the title.
         else if !to && !known(db, &p)? { drop_row(db, id)?; }
         return Ok(());
     }
     if to { for i in &p.items { let _ = std::fs::remove_file(part(&i.to)); } }
-    if !(from && to) { return Ok(()); }
-    if p.items.iter().any(|i| !whole(&i.from, i)) && p.items.iter().all(|i| whole(&i.to, i)) { commit(db, id, &p)?; finish(db, id, &p)?; return Ok(()); }
-    for i in &p.items { if whole(&i.from, i) && same(&i.to, i) { let _ = std::fs::remove_file(&i.to); } }
+    if !(from && to) {
+        // With the originals away the finished copies may be all there is, so they are left for the shelf to find. With the target away there is only something to tidy up some day.
+        if to && state == State::Clearing { return drop_row(db, id); }
+        db.lock().execute("UPDATE moves SET state='clearing' WHERE id=?1", [id])?; return Ok(());
+    }
+    if state == State::Copying && p.items.iter().any(|i| !whole(&i.from, i)) && p.items.iter().all(|i| whole(&i.to, i)) { commit(db, id, &p)?; finish(db, id, &p)?; return Ok(()); }
+    for i in &p.items {
+        let own = placed(db, i, &i.from); // never the copy itself, should the library have found it there
+        if low(&own) != low(&i.to) && whole(&own, i) && same(&i.to, i) { let _ = std::fs::remove_file(&i.to); }
+    }
     for d in p.made.iter().rev() { let _ = std::fs::remove_dir(d); }
     drop_row(db, id)
 }

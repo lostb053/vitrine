@@ -59,22 +59,22 @@ fn done(l: &Lab) { ACTIVE.store(0, SeqCst); CANCEL.store(false, SeqCst); recover
     let _t = TURN.lock(); CANCEL.store(false, SeqCst); let l = Lab::new("whole", false); let p = l.plan().unwrap();
     assert_eq!((p.items.len(), p.videos(), p.left, p.targets[0].new), (4, 2, 0, false));
     let ids: Vec<i64> = l.db.files(l.entry).unwrap().iter().map(|f| f.id).collect();
-    assert_eq!(run(&l.db, &p).unwrap(), End::Done(0)); l.moved();
+    assert_eq!(run(&l.db, &p).unwrap(), End::Done(Left::default())); l.moved();
     assert_eq!(l.db.files(l.entry).unwrap().iter().map(|f| f.id).collect::<Vec<_>>(), ids);
     let log = l.db.logs(9).unwrap(); assert_eq!((log.len(), log[0].summary.as_str()), (1, "Harbour from A A to B B"));
     // and back again, though the picture there isn't ours to replace
     std::fs::create_dir_all(l.at("A", "Harbour (2020)")).unwrap(); std::fs::write(l.at("A", ART), "mine").unwrap();
     let p = plan(&l.db, l.entry, &l.b, &l.a).unwrap(); assert_eq!((p.items.len(), p.left), (3, 1));
-    assert_eq!(run(&l.db, &p).unwrap(), End::Done(0)); assert_eq!(std::fs::read(l.at("A", ART)).unwrap(), b"mine"); assert!(l.at("B", ART).exists()); l.rescanned("A");
+    assert_eq!(run(&l.db, &p).unwrap(), End::Done(Left::default())); assert_eq!(std::fs::read(l.at("A", ART)).unwrap(), b"mine"); assert!(l.at("B", ART).exists()); l.rescanned("A");
 }
 #[test] fn adds_a_folder_to_the_shelf() {
     let _t = TURN.lock(); CANCEL.store(false, SeqCst); let l = Lab::new("bare", true); let p = l.plan().unwrap();
-    assert!(p.targets[0].new && p.targets[0].path.ends_with("TV (Vitrine)")); assert_eq!(run(&l.db, &p).unwrap(), End::Done(0));
+    assert!(p.targets[0].new && p.targets[0].path.ends_with("TV (Vitrine)")); assert_eq!(run(&l.db, &p).unwrap(), End::Done(Left::default()));
     let to = l.d.join(r"B\TV (Vitrine)"); assert!(to.join(ONE).exists()); l.rescanned("B"); assert_eq!(l.db.folders(None).unwrap().len(), 3);
 }
 #[test] fn refuses_what_would_not_fit_or_would_replace() {
     let _t = TURN.lock(); CANCEL.store(false, SeqCst); let l = Lab::new("refuse", false); let p = l.plan().unwrap();
-    l.set(&l.b, |d| d.free = SPARE + 1000); assert!(l.plan().unwrap_err().to_string().contains("enough room")); assert!(run(&l.db, &p).is_err()); l.untouched();
+    l.set(&l.b, |d| d.free = spare("B:") + 1000); assert!(l.plan().unwrap_err().to_string().contains("enough room")); assert!(run(&l.db, &p).is_err()); l.untouched();
     l.set(&l.b, |d| d.free = 1 << 39); std::fs::create_dir_all(l.at("B", ONE).parent().unwrap()).unwrap(); std::fs::write(l.at("B", ONE), "someone else's").unwrap();
     assert!(l.plan().unwrap_err().to_string().contains("already")); assert!(run(&l.db, &p).is_err());
     // It turns up only after the check: the copy must not replace it, and clearing up must not remove it.
@@ -90,7 +90,7 @@ fn done(l: &Lab) { ACTIVE.store(0, SeqCst); CANCEL.store(false, SeqCst); recover
     let _t = TURN.lock(); CANCEL.store(false, SeqCst); let l = Lab::new("crash", false); let p = l.plan().unwrap();
     begin(&l.db, &p).unwrap(); copy(&p.items[0]).unwrap(); std::fs::write(part(&p.items[1].to), "half").unwrap();
     // A scan in the meantime doesn't take the copy for a second file, and an unplugged target is waited for.
-    l.rescanned("A"); ACTIVE.store(0, SeqCst); std::fs::rename(l.d.join("B"), l.d.join("away")).unwrap(); recover(&l.db).unwrap(); assert_eq!(l.open(), 1); assert!(l.plan().is_err());
+    l.rescanned("A"); ACTIVE.store(0, SeqCst); std::fs::rename(l.d.join("B"), l.d.join("away")).unwrap(); recover(&l.db).unwrap(); assert_eq!(l.open(), 1); assert!(l.plan().is_err() && !busy(&l.db, l.entry).unwrap());
     std::fs::rename(l.d.join("away"), l.d.join("B")).unwrap(); done(&l); l.untouched();
 }
 #[test] fn crashed_while_removing() {
@@ -112,6 +112,51 @@ fn done(l: &Lab) { ACTIVE.store(0, SeqCst); CANCEL.store(false, SeqCst); recover
     // The library's word on the last step was lost in a power cut, but the originals had begun to go.
     begin(&l.db, &p).unwrap(); copy_all(&p).unwrap(); remove(&p.items[0].from).unwrap(); done(&l); l.moved();
     let l = Lab::new("lock", false); let p = l.plan().unwrap(); let held = OpenOptions::new().read(true).share_mode(1).open(l.at("A", TWO)).unwrap();
-    assert_eq!(run(&l.db, &p).unwrap(), End::Done(1)); l.rescanned("B"); assert!(l.at("A", TWO).exists() && busy(&l.db, l.entry).unwrap());
+    assert_eq!(run(&l.db, &p).unwrap(), End::Done(Left { count: 1, why: "another program has it open".into() })); l.rescanned("B");
+    // The title is free, and its page can say what is left and why.
+    assert!(l.at("A", TWO).exists() && !busy(&l.db, l.entry).unwrap()); assert!(left(&l.db, l.entry).unwrap().starts_with("1 original is still on A A, because another program has it open."));
     drop(held); done(&l); l.moved();
+}
+#[test] fn deleting_the_last_original_by_hand_ends_it() {
+    let _t = TURN.lock(); CANCEL.store(false, SeqCst); let l = Lab::new("byhand", false); let p = l.plan().unwrap(); let held = OpenOptions::new().read(true).share_mode(1).open(l.at("A", TWO)).unwrap();
+    run(&l.db, &p).unwrap(); recover(&l.db).unwrap(); assert_eq!(l.open(), 1); drop(held); std::fs::remove_file(l.at("A", TWO)).unwrap(); done(&l); assert!(left(&l.db, l.entry).is_none()); l.moved();
+    // Renamed on its new drive while an original was still held: the copy is found by what it is, not by its old name.
+    let l = Lab::new("renamed", false); let p = l.plan().unwrap(); let held = OpenOptions::new().read(true).share_mode(1).open(l.at("A", TWO)).unwrap(); run(&l.db, &p).unwrap();
+    let new = l.at("B", TWO).with_file_name("Harbour - S01E02 - High tide.mkv"); std::fs::rename(l.at("B", TWO), &new).unwrap(); scan::scan(&l.db, None, |_| {}).unwrap(); drop(held); done(&l); assert!(new.exists() && !l.at("A", TWO).exists() && l.open() == 0);
+}
+#[test] fn a_target_that_never_comes_back_frees_the_title() {
+    let _t = TURN.lock(); CANCEL.store(false, SeqCst); let l = Lab::new("gone", false); let c = format!("{}9", l.b);
+    std::fs::create_dir_all(l.d.join(r"C\TV")).unwrap(); PRETEND.lock().push(Disk { id: c.clone(), letter: "C:".into(), label: "C".into(), root: l.d.join("C").to_string_lossy().into(), total: 1 << 40, free: 1 << 39 });
+    let tab = l.db.entry(l.entry).unwrap().unwrap().tab_id; l.db.add_folder(tab, l.d.join(r"C\TV").to_str().unwrap(), 0, "").unwrap();
+    let p = l.plan().unwrap(); begin(&l.db, &p).unwrap(); copy(&p.items[0]).unwrap(); std::fs::write(part(&p.items[1].to), "half").unwrap(); std::fs::write(l.at("B", "note.txt"), "mine").unwrap(); ACTIVE.store(0, SeqCst);
+    assert!(busy(&l.db, l.entry).unwrap()); std::fs::rename(l.d.join("B"), l.d.join("away")).unwrap(); recover(&l.db).unwrap(); assert!(!busy(&l.db, l.entry).unwrap());
+    // One episode is renamed, another deleted, and the rest goes to a third drive.
+    let f = l.db.files(l.entry).unwrap(); ops::rename(&l.db, &f[0], "Harbour - S01E01 - Fog").unwrap(); let new = l.db.file(f[0].id).unwrap().unwrap().path(); assert!(new.ends_with("Harbour - S01E01 - Fog.mkv") && new.exists());
+    let e = l.db.entry(l.entry).unwrap().unwrap(); ops::delete(&l.db, &e, &[f[1].clone()], "Harbour", true, false).unwrap(); assert!(!l.at("A", TWO).exists());
+    let p = plan(&l.db, l.entry, &l.a, &c).unwrap(); assert_eq!(run(&l.db, &p).unwrap(), End::Done(Left::default())); assert!(!l.at("A", "Harbour (2020)").exists());
+    // The old target is back: our copies go, nothing else does, and nothing is moved.
+    std::fs::rename(l.d.join("away"), l.d.join("B")).unwrap(); done(&l); assert_eq!((l.files(), l.open()), (1, 0)); assert!(l.at("B", "note.txt").exists());
+    let f = l.db.files(l.entry).unwrap(); assert!(f.len() == 1 && f[0].path().starts_with(l.d.join("C")) && f[0].path().exists()); PRETEND.lock().retain(|d| d.id != c);
+}
+#[test] fn copies_stay_when_the_originals_are_gone() {
+    let _t = TURN.lock(); CANCEL.store(false, SeqCst); let l = Lab::new("source", false); let p = l.plan().unwrap(); begin(&l.db, &p).unwrap(); copy(&p.items[0]).unwrap(); std::fs::write(part(&p.items[1].to), "half").unwrap(); ACTIVE.store(0, SeqCst);
+    std::fs::rename(l.d.join("A"), l.d.join("away")).unwrap(); recover(&l.db).unwrap(); recover(&l.db).unwrap(); assert_eq!((l.files(), l.open()), (1, 0)); assert!(p.items[0].to.exists()); std::fs::rename(l.d.join("away"), l.d.join("A")).unwrap();
+}
+#[test] fn waits_while_the_title_is_watched() {
+    let _t = TURN.lock(); CANCEL.store(false, SeqCst); let l = Lab::new("watch", false); let p = l.plan().unwrap(); let here = watching(l.entry); let (db, q) = (l.db.clone(), p.clone());
+    let h = std::thread::spawn(move || run(&db, &q).unwrap()); let until = Instant::now() + Duration::from_secs(20); while !p.items.iter().all(|i| i.to.exists()) && Instant::now() < until { std::thread::sleep(Duration::from_millis(20)); }
+    std::thread::sleep(Duration::from_millis(500)); assert!(!h.is_finished()); for f in l.db.files(l.entry).unwrap() { assert!(f.path().starts_with(l.d.join("A")) && f.path().exists()); }
+    drop(here); assert_eq!(h.join().unwrap(), End::Done(Left::default())); l.moved();
+    // Cancelling works while it waits. Another title being watched is no reason to.
+    let l = Lab::new("watch2", false); let p = l.plan().unwrap(); let here = watching(l.entry); let db = l.db.clone(); let q = p.clone(); let h = std::thread::spawn(move || run(&db, &q).unwrap());
+    while !p.items.iter().all(|i| i.to.exists()) { std::thread::sleep(Duration::from_millis(20)); } cancel(); assert_eq!(h.join().unwrap(), End::Cancelled); CANCEL.store(false, SeqCst); drop(here); l.untouched();
+    let _other = watching(l.entry + 1000); assert_eq!(run(&l.db, &p).unwrap(), End::Done(Left::default())); l.moved();
+}
+#[test] fn a_folder_known_under_an_old_letter_is_not_added_twice() {
+    let _t = TURN.lock(); CANCEL.store(false, SeqCst); let l = Lab::new("letter", false); let p = l.plan().unwrap(); let id = begin(&l.db, &p).unwrap(); copy_all(&p).unwrap();
+    let path = l.d.join(r"B\TV").to_string_lossy().into_owned(); l.db.lock().execute("UPDATE folders SET path=?2,volume=?3 WHERE path=?1", params![path, format!("Q{}", &path[1..]), l.b[1..].parse::<i64>().unwrap()]).unwrap();
+    { let _one = scan::COMPARING.lock(); commit(&l.db, id, &p).unwrap(); } let v = l.db.folders(None).unwrap(); assert_eq!(v.iter().filter(|f| f.path == path).count(), 1); assert_eq!(v.len(), 2); done(&l); l.moved();
+}
+#[test] fn plans_of_other_versions_can_be_read() {
+    let p: Plan = serde_json::from_str(r#"{"entry":4,"title":"Harbour","from":"v1","newer":true,"items":[{"from":"A","to":"B","size":3}]}"#).unwrap(); assert!(p.entry == 4 && p.items[0].size == 3 && p.items[0].file.is_none());
 }

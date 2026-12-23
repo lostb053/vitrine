@@ -108,7 +108,7 @@ impl Ui {
     fn verdict(&self, (entry, from): (i64, usize), to: usize) -> (bool, String) {
         let (a, b) = (&self.drives.stands[from].disk, &self.drives.stands[to].disk); let need = a.titles.iter().find(|t| t.entry == entry).map_or(0, |t| t.size);
         if from == to { (false, "Let go over another drive".into()) } else if !a.online { (false, format!("{} isn't plugged in", a.name())) } else if !b.online { (false, format!("{} isn't plugged in", b.name())) }
-        else if b.disk.free < need + moving::SPARE { (false, format!("Not enough room on {}: {} free, {} needed", b.name(), size(b.disk.free), size(need))) } else { (true, format!("Move it to {}, {}", b.name(), size(need))) }
+        else if b.disk.free < need + moving::spare(&b.disk.letter) { (false, format!("Not enough room on {}: {} free, {} needed", b.name(), size(b.disk.free), size(need))) } else { (true, format!("Move it to {}, {}", b.name(), size(need))) }
     }
     fn drives_drop(&mut self, keep: bool) {
         let (held, aim) = (self.drives.held.take(), self.drives.aim.take()); self.app.global::<Drives>().set_target("".into());
@@ -153,7 +153,7 @@ impl Ui {
     pub(super) fn run_move(&mut self, p: moving::Plan) {
         moving::enqueue(self.db(), p, |p, r| { let (title, to) = (p.title.clone(), p.to_name.clone()); let jobs = r.is_ok(); later(move |u| {
             let said = match r {
-                Ok(moving::End::Done(0)) => format!("{title} is on {to} now."), Ok(moving::End::Done(n)) => format!("{title} is on {to} now. {} couldn't be removed yet and will be later.", plural(n as i64, "original")),
+                Ok(moving::End::Done(l)) if l.count == 0 => format!("{title} is on {to} now."), Ok(moving::End::Done(l)) => format!("{title} is on {to} now. {} couldn't be removed yet, because {}.", plural(l.count as i64, "original"), l.why),
                 Ok(moving::End::Cancelled) => format!("Stopped. {title} is where it was."), Err(e) => { note(&format!("moving {title}: {e:#}")); format!("{title} was not moved. {e:#}.") }
             };
             u.say(&said); if jobs { let _ = u.cx.jobs.send(Job::Scan); }
@@ -170,9 +170,12 @@ impl Ui {
         let g = self.app.global::<Drives>(); let Some(n) = moving::now() else { g.set_moving("".into()); g.set_moving_more("".into()); return false };
         let part = if n.total > 0 { n.done as f64 / n.total as f64 } else { 0.0 }; let more = moving::waiting();
         g.set_part(part as f32); g.set_moving(format!("Moving {} to {}", n.title, n.to).into());
-        g.set_moving_more(format!("{:.0}%{}{}", (part * 100.0).floor(), if n.finishing { ", checking" } else { "" }, if more > 0 { format!(", {more} waiting") } else { String::default() }).into()); true
+        let how = if n.waiting { "copied, waiting until you've stopped watching".into() } else { format!("{:.0}%{}", (part * 100.0).floor(), n.left().map(|s| format!(", {}", soon(s))).unwrap_or_default()) };
+        g.set_moving_more(format!("{how}{}", if more > 0 { format!(", {more} waiting") } else { String::default() }).into()); true
     }
 }
+/// "about 4 min left"
+fn soon(s: f64) -> String { if s < 60.0 { "less than a minute left".into() } else { format!("about {} left", time(s)) } }
 /// What the dialog says: the message, and the warning if there is one.
 fn move_words(p: &moving::Plan, who: &Result<Vec<String>>, left: i64) -> (String, String) {
     let others = p.items.len() - p.videos(); let to = p.targets.iter().map(|t| disks::show(&t.path)).collect::<Vec<_>>().join(" and ");
@@ -181,8 +184,8 @@ fn move_words(p: &moving::Plan, who: &Result<Vec<String>>, left: i64) -> (String
     if p.targets.iter().any(|t| t.used) { m += " What is in it already will show up on the shelf too."; }
     if p.left > 0 { m += &format!(" {} there already and won't be replaced.", if p.left == 1 { "1 small file is".into() } else { format!("{} small files are", p.left) }); }
     m += "\n\nVitrine copies everything, reads the copies back to check them, and only then removes the originals. You can go on using Vitrine and stop at any time. History and watching order stay.";
-    let warn = match who { Ok(v) if v.is_empty() => String::default(), Ok(v) => { let n = v.join(" and "); format!("{n} {} this title. Its path there has to change to the new folder too, or the files will seem to be gone. Vitrine doesn't change it for you.", if v.len() == 1 { "manages" } else { "manage" }) }
-        Err(_) => "Sonarr or Radarr didn't answer. If one of them manages this title, its path there has to change to the new folder too.".into() };
+    let warn = match who { Ok(v) if v.is_empty() => String::default(), Ok(v) => { let n = v.join(" and "); format!("{n} {} this title. Its path there has to change to the new folder too, or it will think the files are gone and may download them again.", if v.len() == 1 { "manages" } else { "manage" }) }
+        Err(_) => "Sonarr or Radarr didn't answer. If one of them manages this title, its path there has to change to the new folder too, or it may download the files again.".into() };
     (m, warn)
 }
 

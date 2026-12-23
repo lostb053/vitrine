@@ -47,14 +47,14 @@ pub fn resume_point(q: &[MediaFile]) -> usize {
 
 pub enum Signal { Fullscreen(bool), Window(String), Playing, Closed(Option<String>) }
 
-pub struct Player { mpv: Mpv, thumbs: Arc<Mutex<Option<Thumbs>>>, closing: Arc<AtomicBool>, state: Arc<Mutex<State>>, db: Db }
+pub struct Player { mpv: Mpv, thumbs: Arc<Mutex<Option<Thumbs>>>, closing: Arc<AtomicBool>, state: Arc<Mutex<State>>, db: Db, /** Its files stay where they are until this is gone. */ _here: crate::moving::Watching }
 struct State { track: Tracker, queue: Vec<MediaFile>, speed: f64, loaded: bool, seen_any: bool, entry: i64, error: Option<String> }
 
 pub struct Setup<'a> { pub exe: &'a Path, pub config: &'a Path, pub cache: &'a Path, pub wid: isize, pub extra: Vec<String>, /** The app itself is full screen. */ pub full: bool }
 
 impl Player {
     pub fn play(db: &Db, set: Setup, entry: &Entry, start: Option<i64>, from_start: bool, signal: impl Fn(Signal) + Send + Sync + 'static) -> Result<Self> {
-        let files = db.files(entry.id)?;
+        let here = crate::moving::watching(entry.id); let files = db.files(entry.id)?;
         if let Some(f) = files.iter().find(|f| Some(f.id) == start) { if !f.online { bail!("The drive with this file is not connected."); } }
         let (q, at) = queue(&files, start, !db.on("skip_specials"));
         if q.is_empty() { bail!("Nothing to play. The drive may not be connected."); }
@@ -98,7 +98,7 @@ impl Player {
                 let _ = m2.cmd(json!(["script-message-to", "vitrine", "vitrine-thumb-ready", w.to_string(), h.to_string(), p.to_string_lossy()]));
             } }
         });
-        Ok(Self { mpv, thumbs, closing, state, db: db.clone() })
+        Ok(Self { mpv, thumbs, closing, state, db: db.clone(), _here: here })
     }
     #[cfg(debug_assertions)] pub fn mpv(&self) -> &Mpv { &self.mpv }
     /// Saves where we are, then stops mpv.

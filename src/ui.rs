@@ -245,7 +245,7 @@ impl Ui {
         let back = if same && old.has_backdrop { Some(old.backdrop.clone()) } else if e.backdrop.is_empty() { None } else { faded(&art.join(&e.backdrop)) };
         self.app.set_info(Info { id: e.id as i32, title: e.title.as_str().into(), meta: facts(&e).into(), plot: e.plot.as_str().into(), genres: e.genres.as_str().into(), people: e.people.as_str().into(), source: e.provider.as_str().into(), size: size(e.size).into(), runtime: time(e.duration).into(), count: contents.into(),
             video: video_label(&info["video"]).into(), audio: tracks(&info["audio"], true).into(), subs: tracks(&info["subs"], false).into(), drive: e.drives.as_str().into(), poster: self.images.get(&e.id).map(|i| i.1.clone()).unwrap_or_default(), has_backdrop: back.is_some(), backdrop: back.unwrap_or_default(),
-            glow: if e.poster.is_empty() { Image::default() } else { load(&meta::glow_name(&e.poster)).unwrap_or_default() }, color: rgb(e.color), play: play.into(), offline: !e.online, watched_all: e.count > 0 && e.watched == e.count, matched: e.matched.as_str().into(), gap: ahead.1.as_str().into(), stuck: next.is_none() && !ahead.1.is_empty() });
+            glow: if e.poster.is_empty() { Image::default() } else { load(&meta::glow_name(&e.poster)).unwrap_or_default() }, color: rgb(e.color), play: play.into(), offline: !e.online, watched_all: e.count > 0 && e.watched == e.count, matched: e.matched.as_str().into(), gap: ahead.1.as_str().into(), note: moving::left(&d, e.id).unwrap_or_default().into(), stuck: next.is_none() && !ahead.1.is_empty() });
         self.deepen(&files); self.show_order(&files);
         let hide = d.on("hide_spoilers"); let now = next.map_or(0, |n| n.id);
         let show = seasons.iter().any(|s| *s > 0);
@@ -420,6 +420,7 @@ impl Ui {
             Pending::Arr(id) => { let r = arr::remove(&d, &id); self.ok(r); self.section(7); }
             Pending::Quit => { let _ = slint::quit_event_loop(); return; }
             Pending::Reset => { let r = update::reset_config(&d, &self.cx.paths); if self.ok(r).is_some() { self.say("Player reset. Your previous files are in the backups folder."); let f = self.app.get_file(); self.load_file(f); } }
+            Pending::Restore(_) if moving::now().is_some() => self.say(NOT_NOW),
             Pending::Restore(p) => { let r = restore(&self.cx, &p); if self.ok(r).is_some() { self.say("Backup restored."); self.look(); } }
             Pending::Update(v) => self.install(v),
             Pending::None => {}
@@ -432,7 +433,7 @@ impl Ui {
         std::thread::spawn(move || { let r = update::app_check(); later(move |u| match u.ok(r) {
             Some(None) => u.say("Vitrine is up to date."),
             Some(Some(_)) if u.app.get_dialog() != "" || u.player.is_some() => u.say("A new version is ready. Check again when you're done here."),
-            Some(Some(v)) => { u.app.set_toast("".into()); u.ask("confirm", &format!("Install Vitrine {}?", v.version), &format!("You have {}. Vitrine downloads the new version from GitHub, closes, installs it and opens again. Your library, history and settings stay as they are.", env!("CARGO_PKG_VERSION")), "", "Install", Pending::Update(v)); }
+            Some(Some(v)) => { u.app.set_toast("".into()); u.ask("confirm", &format!("Install Vitrine {}?", v.version), &format!("You have {}. Vitrine downloads the new version from GitHub, closes, installs it and opens again. Your library, history and settings stay as they are.", env!("CARGO_PKG_VERSION")), if moving::now().is_some() { "A title is on its way to another drive. Installing stops that. Nothing is lost: it stays complete where it was." } else { "" }, "Install", Pending::Update(v)); }
             None => {}
         }); });
     }
@@ -520,6 +521,7 @@ impl Ui {
             "licences" => { if self.app.get_licences().row_count() == 0 { self.app.set_licences(model(licence_lines())); } self.app.set_page("licences".into()); }
             k if k.starts_with("web https://") => { let _ = std::process::Command::new("explorer.exe").arg(&k[4..]).spawn(); }
             "backup" => self.background("Backing up…", move || d.backup(&p.backups(), 10).map(|_| "Backup saved.".into())),
+            "restore" if moving::now().is_some() => self.say(NOT_NOW),
             "restore" => { let dir = p.backups(); std::thread::spawn(move || if let Some(f) = rfd::FileDialog::new().set_directory(dir).add_filter("Vitrine backup", &["db"]).pick_file() { later(move |u| u.ask("confirm", "Restore this backup?", &format!("{} replaces the current library, watch history and settings. Today's state is backed up first.", f.file_name().unwrap_or_default().to_string_lossy()), "", "Restore", Pending::Restore(f.clone()))); }); }
             "open-data" => explore(&p.data, false), "open-config" => explore(&p.config(), false),
             "reset-config" => self.ask("confirm", "Reset the player?", "Player files and the player options in Settings go back to their defaults. Your current files are kept in the backups folder.", "", "Reset player", Pending::Reset),
@@ -601,6 +603,7 @@ fn explore(p: &std::path::Path, select: bool) {
     use std::os::windows::process::CommandExt;
     let mut c = std::process::Command::new("explorer.exe"); if select { c.raw_arg(format!("/select,\"{}\"", p.display())); } else { c.arg(p); } let _ = c.spawn();
 }
+const NOT_NOW: &str = "A title is on its way to another drive. Wait for it or cancel the move, then restore the backup.";
 fn restore(cx: &Cx, from: &std::path::Path) -> Result<()> {
     let src = rusqlite::Connection::open_with_flags(from, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let n: i64 = src.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('tabs','files','settings')", [], |r| r.get(0))?; if n != 3 { anyhow::bail!("That file isn't a Vitrine backup."); }

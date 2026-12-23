@@ -25,8 +25,8 @@ pub fn pretend_volume(path: &str) -> Option<Result<(i64, String), ()>> { pretend
 fn share(path: &str) -> Option<String> { let mut p = path.strip_prefix(r"\\")?.split('\\'); Some(format!(r"\\{}\{}", p.next()?, p.next()?)) }
 /// The top of the drive a path is on.
 fn root(path: &str) -> Option<String> { pretend(path).map(|d| d.root).or_else(|| share(path)).or_else(|| path.get(..2).filter(|r| r.ends_with(':')).map(Into::into)) }
-/// The drive a shelf folder is on, connected or not.
-pub fn id(f: &Folder) -> String { if f.volume != 0 { format!("v{}", f.volume) } else { of(&f.path).map_or_else(|| root(&f.path).unwrap_or_default().to_lowercase(), |d| d.id) } }
+/// The drive a shelf folder is on, connected or not. A share is known by its name, so that nothing waits for a server that sleeps.
+pub fn id(f: &Folder) -> String { if let Some(s) = share(&f.path) { s.to_lowercase() } else if f.volume != 0 { format!("v{}", f.volume) } else { of(&f.path).map_or_else(|| root(&f.path).unwrap_or_default().to_lowercase(), |d| d.id) } }
 /// "E:" for a drive with a letter, empty for a network share.
 pub fn letter(path: &str) -> String { pretend(path).map_or_else(|| path.get(..2).filter(|r| r.ends_with(':')).unwrap_or("").to_uppercase(), |d| d.letter) }
 
@@ -39,7 +39,7 @@ pub fn of(path: &str) -> Option<Disk> {
     if let Some(d) = pretend(path) { return Path::new(&d.root).is_dir().then_some(d); }
     let root = root(path)?; let (mut free, mut total) = (0u64, 0u64);
     unsafe { GetDiskFreeSpaceExW(&HSTRING::from(format!("{root}\\")), Some(&mut free), Some(&mut total), None).ok()?; }
-    let (id, label) = match crate::scan::volume(path) { Some((serial, label)) => (format!("v{serial}"), label), None => (root.to_lowercase(), root.clone()) };
+    let (id, label) = match crate::scan::volume(path).filter(|_| share(path).is_none()) { Some((serial, label)) => (format!("v{serial}"), label), None => (root.to_lowercase(), root.clone()) };
     Some(Disk { id, letter: letter(path), label, root, total: total as i64, free: free as i64 })
 }
 /// Where a path is now, if its drive is connected, perhaps under another letter.
@@ -55,7 +55,7 @@ pub fn refresh(db: &Db) -> Result<()> {
     let mut seen = std::collections::HashSet::new();
     for f in db.folders(None)?.into_iter().filter(|f| f.online) {
         let Some(d) = of(&f.path).filter(|d| seen.insert(d.id.clone())) else { continue };
-        db.lock().execute("INSERT INTO drives VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO UPDATE SET letter=?2,label=?3,total=?4,free=?5,seen=?6", params![d.id, d.letter, d.label, d.total, d.free, now()])?;
+        db.lock().execute("INSERT INTO drives(id,letter,label,total,free,seen) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO UPDATE SET letter=?2,label=?3,total=?4,free=?5,seen=?6", params![d.id, d.letter, d.label, d.total, d.free, now()])?;
     }
     Ok(())
 }
