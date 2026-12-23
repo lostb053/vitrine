@@ -1,0 +1,140 @@
+import { ScrollView, ListView, TextEdit } from "std-widgets.slint";
+import { T, Btn, Quiet, Label, Data, Title, Toggle, Segments, Field } from "kit.slint";
+import { TabEdit, Setting, LogLine, Found } from "types.slint";
+
+component Row inherits Rectangle {
+    in property <Setting> s;
+    callback change(string, string);
+    callback act(string);
+    min-height: 62px;
+    HorizontalLayout { spacing: 24px; padding-top: 10px; padding-bottom: 10px;
+        VerticalLayout { alignment: center; spacing: 3px; horizontal-stretch: 1; min-width: 200px;
+            Label { text: s.label; font-weight: 600; wrap: word-wrap; }
+            if s.help != "": Text { text: s.help; wrap: word-wrap; font-family: T.text; font-size: 13px; color: T.dim; } }
+        VerticalLayout { alignment: center; horizontal-stretch: 0;
+            if s.kind == "toggle": Toggle { checked: s.value == "1"; label: s.label; toggled(v) => { root.change(s.key, v ? "1" : "0"); } }
+            if s.kind == "choice": Segments { options: s.options; current: s.current; picked(i) => { root.change(s.key, s.values[i]); } }
+            if s.kind == "text" || s.kind == "secret": Field { width: 310px; text: s.value; placeholder: s.unit; secret: s.kind == "secret"; accepted(t) => { if (t != s.value) { root.change(s.key, t); } } }
+            if s.kind == "number": HorizontalLayout { spacing: 8px; Field { width: 120px; text: s.value; accepted(t) => { if (t != s.value) { root.change(s.key, t); } } } Data { text: s.unit; vertical-alignment: center; min-width: 56px; } }
+            if s.kind == "button": Btn { text: s.unit; clicked => { root.act(s.key); } }
+        }
+    }
+    Rectangle { y: parent.height - 1px; height: 1px; background: T.line.with-alpha(0.55); }
+}
+
+export component SettingsView inherits Rectangle {
+    in property <[string]> sections;
+    in-out property <int> section;
+    in property <[Setting]> settings;
+    in property <[TabEdit]> tabs;
+    in property <[string]> kinds: ["Movies", "TV shows", "Anime", "Mixed", "Files only"];
+    in property <[string]> files;
+    in-out property <int> file;
+    in-out property <string> body;
+    in property <bool> body-dirty;
+    callback back(); callback pick(int); callback change(string, string); callback act(string);
+    callback add-tab(); callback name-tab(int, string); callback kind-tab(int, int); callback move-tab(int, int); callback remove-tab(int); callback add-folder(int); callback remove-folder(int);
+    callback pick-file(int); callback save-file(); callback edited();
+    background: T.wall;
+    HorizontalLayout {
+        VerticalLayout { width: 232px; padding: 22px; padding-top: 16px; spacing: 3px; alignment: start;
+            HorizontalLayout { alignment: start; padding-left: -10px; padding-bottom: 12px; Quiet { text: "‹  Back"; clicked => { root.back(); } } }
+            for n[i] in root.sections: Rectangle { height: 36px; border-radius: 8px; background: i == root.section ? T.raised : t.has-hover ? #ffffff0c : transparent;
+                accessible-role: AccessibleRole.tab; accessible-label: n; accessible-action-default => { root.pick(i); }
+                Label { x: 13px; height: 100%; vertical-alignment: center; text: n; color: i == root.section ? T.ink : T.dim; font-weight: i == root.section ? 600 : 400; }
+                t := TouchArea { mouse-cursor: pointer; clicked => { root.pick(i); } } }
+        }
+        Rectangle { width: 1px; background: T.line.with-alpha(0.5); }
+        if root.sections[root.section] != "Player files": sv := ScrollView { horizontal-stretch: 1; content-width: self.visible-width; content-height: vl.preferred-height;
+            vl := VerticalLayout { x: 0; width: min(860px, sv.visible-width); padding: 38px; padding-top: 24px; spacing: 0px; alignment: start;
+                Title { text: root.sections[root.section]; font-size: 32px; }
+                Rectangle { height: 16px; }
+                for s in root.settings: Row { s: s; change(k, v) => { root.change(k, v); } act(k) => { root.act(k); } }
+                if root.section == 0: VerticalLayout { spacing: 16px; padding-top: 4px;
+                    for t[i] in root.tabs: Rectangle { border-radius: 10px; background: T.panel;
+                        VerticalLayout { padding: 18px; spacing: 12px;
+                            HorizontalLayout { spacing: 10px;
+                                Field { width: 210px; text: t.name; accepted(x) => { if (x != t.name && x != "") { root.name-tab(t.id, x); } } }
+                                Segments { options: root.kinds; current: t.kind; picked(k) => { root.kind-tab(t.id, k); } }
+                                Rectangle { horizontal-stretch: 1; } }
+                            for f in t.folders: HorizontalLayout { spacing: 12px; height: 26px;
+                                Label { text: f.path; vertical-alignment: center; overflow: elide; horizontal-stretch: 0; }
+                                Data { text: f.online ? f.label : "Not connected"; vertical-alignment: center; horizontal-stretch: 1; }
+                                Quiet { text: "Remove"; height: 26px; clicked => { root.remove-folder(f.id); } } }
+                            HorizontalLayout { alignment: start; spacing: 2px; Btn { text: "Add folder"; clicked => { root.add-folder(t.id); } } Rectangle { width: 8px; }
+                                Quiet { text: "Move left"; clicked => { root.move-tab(t.id, -1); } } Quiet { text: "Move right"; clicked => { root.move-tab(t.id, 1); } } Quiet { text: "Remove shelf"; clicked => { root.remove-tab(t.id); } } }
+                        } }
+                    HorizontalLayout { alignment: start; Btn { text: "Add shelf"; clicked => { root.add-tab(); } } }
+                }
+            }
+        }
+        if root.sections[root.section] == "Player files": VerticalLayout { padding: 38px; padding-top: 24px; spacing: 14px; horizontal-stretch: 1;
+            Title { text: "Player files"; font-size: 32px; }
+            Label { text: "These belong to Vitrine only. Changes apply the next time you press play."; color: T.dim; wrap: word-wrap; }
+            HorizontalLayout { spacing: 8px; Segments { options: root.files; current: root.file; picked(i) => { root.pick-file(i); } } Rectangle { horizontal-stretch: 1; }
+                Btn { text: "Save"; primary: true; enabled: root.body-dirty; clicked => { root.save-file(); } } }
+            TextEdit { text <=> root.body; font-size: 14px; wrap: no-wrap; vertical-stretch: 1; edited => { root.edited(); } }
+            HorizontalLayout { alignment: start; spacing: 8px; Btn { text: "Open config folder"; clicked => { root.act("open-config"); } } Btn { text: "Reset player to defaults"; danger: true; clicked => { root.act("reset-config"); } } }
+        }
+    }
+}
+
+export component LogView inherits Rectangle {
+    in property <[LogLine]> lines;
+    callback back(); callback undo(int); callback errors();
+    background: T.wall;
+    VerticalLayout { padding: 22px; padding-left: 34px; padding-right: 34px; padding-top: 16px; spacing: 10px;
+        HorizontalLayout { alignment: start; padding-left: -10px; Quiet { text: "‹  Back"; clicked => { root.back(); } } }
+        HorizontalLayout { Title { text: "Activity"; font-size: 32px; } Rectangle { horizontal-stretch: 1; } VerticalLayout { alignment: center; Quiet { text: "Open error log"; clicked => { root.errors(); } } } }
+        if root.lines.length == 0: Label { text: "Deletes, renames, match changes and resets will be listed here."; color: T.dim; }
+        ListView { vertical-stretch: 1;
+            for l in root.lines: Rectangle { height: 70px;
+                HorizontalLayout { spacing: 20px; padding-top: 10px; padding-bottom: 10px; padding-right: 16px;
+                    Data { text: l.time; width: 128px; vertical-alignment: center; }
+                    Data { text: l.kind; width: 70px; vertical-alignment: center; color: l.kind == "Deleted" ? T.danger : T.dim; }
+                    VerticalLayout { alignment: center; spacing: 3px; horizontal-stretch: 1; Label { text: l.summary; overflow: elide; font-weight: 600; } Data { text: l.detail; overflow: elide; } }
+                    Data { text: l.size; vertical-alignment: center; }
+                    VerticalLayout { alignment: center; width: 80px; if l.can-undo && !l.undone: Btn { text: "Undo"; clicked => { root.undo(l.id); } } if l.undone: Data { text: "Undone"; horizontal-alignment: center; } }
+                }
+                Rectangle { y: 69px; height: 1px; background: T.line.with-alpha(0.5); } } }
+    }
+}
+
+export component Dialog inherits Rectangle {
+    in property <string> kind; // delete | rename | match | confirm
+    in property <string> heading;
+    in property <string> message;
+    in property <string> warning;
+    in property <string> action;
+    in property <bool> offer-arr;
+    in-out property <bool> arr;
+    in-out property <string> input;
+    in-out property <string> input2;
+    in property <[Found]> found;
+    in property <bool> searching;
+    callback cancel(); callback confirm(); callback search(); callback choose(int);
+    background: #050908c8;
+    TouchArea { }
+    init => { fs.focus(); }
+    fs := FocusScope { key-pressed(e) => { if (e.text == Key.Escape) { root.cancel(); return accept; } reject } }
+    card := Rectangle {
+        width: min(parent.width - 80px, root.kind == "match" ? 760px : 520px); height: root.kind == "match" ? min(parent.height - 80px, 640px) : box.preferred-height; border-radius: 14px; background: T.panel; border-width: 1px; border-color: T.line;
+        box := VerticalLayout { padding: 26px; spacing: 14px;
+            Title { text: root.heading; wrap: word-wrap; }
+            if root.message != "": Text { text: root.message; wrap: word-wrap; font-family: T.text; font-size: 14px; color: T.dim; }
+            if root.warning != "": Text { text: root.warning; wrap: word-wrap; font-family: T.text; font-size: 14px; font-weight: 600; color: T.danger; }
+            if root.kind == "rename": Field { text <=> root.input; init => { self.grab(); } }
+            if root.offer-arr: HorizontalLayout { spacing: 12px; Toggle { checked: root.arr; label: "Also remove from Sonarr/Radarr"; toggled(v) => { root.arr = v; } } Label { text: "Also remove from Sonarr/Radarr"; vertical-alignment: center; } Rectangle { horizontal-stretch: 1; } }
+            if root.kind == "match": HorizontalLayout { spacing: 8px; Field { text <=> root.input; placeholder: "Title"; horizontal-stretch: 1; init => { self.grab(); } } Field { width: 96px; text <=> root.input2; placeholder: "Year"; } Btn { text: "Search"; clicked => { root.search(); } } }
+            if root.kind == "match": ListView { vertical-stretch: 1;
+                for f in root.found: Rectangle { height: 104px; border-radius: 8px; background: ft.has-hover ? T.raised : transparent;
+                    ft := TouchArea { mouse-cursor: pointer; clicked => { root.choose(f.index); } }
+                    Image { x: 8px; y: 8px; width: 58px; height: 88px; source: f.poster; image-fit: cover; }
+                    Label { x: 82px; y: 12px; width: parent.width - 220px; text: f.title; font-weight: 600; overflow: elide; } Data { x: parent.width - 134px; width: 120px; y: 13px; horizontal-alignment: right; text: f.provider + "  " + f.year; }
+                    Text { x: 82px; y: 36px; width: parent.width - 104px; height: 56px; text: f.plot; wrap: word-wrap; overflow: elide; font-family: T.text; font-size: 13px; color: T.dim; } } }
+            if root.kind == "match" && root.found.length == 0: Data { text: root.searching ? "Searching…" : "Nothing found. Try a shorter title or remove the year."; }
+            HorizontalLayout { alignment: end; spacing: 8px; Btn { text: "Cancel"; clicked => { root.cancel(); } }
+                if root.kind != "match": Btn { text: root.action; primary: root.kind != "delete"; danger: root.kind == "delete"; clicked => { root.confirm(); } } }
+        }
+    }
+}

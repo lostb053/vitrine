@@ -1,0 +1,157 @@
+import { ScrollView, ListView } from "std-widgets.slint";
+import { T, Btn, Quiet, Label, Data, Title } from "kit.slint";
+import { Info, SeasonInfo, FileInfo, Spec, PathLine } from "types.slint";
+
+component Episode inherits Rectangle {
+    in property <FileInfo> f;
+    in property <color> tint;
+    callback play(); callback toggle(); callback rename(); callback remove();
+    height: f.plot != "" ? 86px : 58px; border-radius: 9px;
+    background: ta.has-hover || p.has-hover || w.has-hover || r.has-hover || d.has-hover ? #ffffff0d : transparent;
+    property <bool> hot: ta.has-hover || p.has-hover || w.has-hover || r.has-hover || d.has-hover;
+    opacity: f.offline ? 0.45 : 1;
+    ta := TouchArea { double-clicked => { root.play(); } }
+    p := TouchArea { x: 10px; y: 10px; width: 38px; height: 38px; mouse-cursor: pointer; accessible-role: button; accessible-label: "Play " + root.f.code; accessible-action-default => { root.play(); } clicked => { root.play(); }
+        Rectangle { border-radius: 19px; background: p.has-hover ? root.tint : T.raised;
+            Path { width: 13px; height: 15px; x: 14px; viewbox-width: 13; viewbox-height: 15; fill: p.has-hover ? T.wall : T.ink; commands: "M 0 0 L 13 7.5 L 0 15 Z"; } } }
+    Data { x: 62px; y: 10px; width: 78px; height: 20px; vertical-alignment: center; text: root.f.code; color: root.f.now ? root.tint : T.dim; font-size: 14px; }
+    Label { x: 142px; y: 9px; width: parent.width - 470px; height: 21px; vertical-alignment: center; text: root.f.title; font-weight: 600; overflow: elide; color: root.f.watched ? T.dim : T.ink; }
+    if root.f.plot != "": Text { x: 142px; y: 32px; width: parent.width - 470px; height: 40px; text: root.f.plot; wrap: word-wrap; overflow: elide; font-family: T.text; font-size: 13px; color: T.dim; }
+    if root.f.plot == "": Data { x: 142px; y: 31px; width: parent.width - 470px; text: root.f.detail; overflow: elide; }
+    if !root.hot: HorizontalLayout { x: parent.width - 316px; width: 300px; y: 10px; height: 20px; spacing: 18px; alignment: end;
+        Data { text: root.f.watched ? "Watched" : ""; vertical-alignment: center; } Data { text: root.f.runtime; vertical-alignment: center; } Data { text: root.f.size; vertical-alignment: center; } }
+    if root.hot: Data { x: parent.width - 316px; width: 300px; y: 42px; horizontal-alignment: right; text: root.f.plot != "" ? root.f.detail : ""; overflow: elide; }
+    HorizontalLayout { x: parent.width - 316px; width: 300px; y: 6px; height: 30px; alignment: end; spacing: 4px; opacity: root.hot ? 1 : 0;
+        w := TouchArea { width: root.f.watched ? 124px : 108px; mouse-cursor: pointer; clicked => { root.toggle(); } Data { text: root.f.watched ? "Mark unwatched" : "Mark watched"; color: w.has-hover ? T.ink : T.dim; } }
+        r := TouchArea { width: 66px; mouse-cursor: pointer; clicked => { root.rename(); } Data { text: "Rename"; color: r.has-hover ? T.ink : T.dim; } }
+        d := TouchArea { width: 58px; mouse-cursor: pointer; clicked => { root.remove(); } Data { text: "Delete"; color: d.has-hover ? T.danger : T.dim; } } }
+    if root.f.progress > 0 && !root.f.watched: Rectangle { x: 142px; y: parent.height - 7px; width: 180px; height: 3px; border-radius: 1px; background: T.line; Rectangle { x: 0; width: parent.width * root.f.progress; background: root.tint; } }
+}
+
+component PathRow inherits Rectangle {
+    in property <PathLine> p;
+    in property <color> tint;
+    callback show(); callback copy();
+    property <bool> hot: t.has-hover || c.has-hover;
+    height: p.head ? 38px : 30px; border-radius: 7px;
+    background: !p.head && hot ? #ffffff0d : transparent;
+    if p.head: Data { x: 10px; y: 14px; width: parent.width - 20px; text: root.p.text; overflow: elide; }
+    if !p.head: Data { x: 10px; width: 84px; height: 100%; vertical-alignment: center; text: root.p.code; color: root.hot ? root.tint : T.dim; }
+    if !p.head: Label { x: root.p.code == "" ? 10px : 96px; width: parent.width - self.x - (root.hot ? 190px : 90px); height: 100%; vertical-alignment: center; text: root.p.text; overflow: elide; opacity: root.p.offline ? 0.5 : 1; }
+    t := TouchArea { enabled: !root.p.head; mouse-cursor: root.p.head ? default : pointer; clicked => { root.show(); } }
+    if !p.head: Data { x: parent.width - 82px; width: 72px; height: 100%; vertical-alignment: center; horizontal-alignment: right; text: root.p.size; }
+    c := TouchArea { visible: !root.p.head; x: parent.width - 176px; width: 84px; mouse-cursor: pointer; clicked => { root.copy(); }
+        Data { text: "Copy path"; color: c.has-hover ? T.ink : T.dim; opacity: root.hot ? 1 : 0; } }
+}
+
+component FileList inherits VerticalLayout {
+    in property <[PathLine]> paths;
+    in property <color> tint;
+    callback show-file(int); callback copy(string);
+    Data { text: root.paths.length > 2 ? "Files on disk" : "File on disk"; color: root.tint.brighter(35%); height: 18px; }
+    Rectangle { height: min(330px, root.paths.length * 32px + 12px);
+        ListView { x: -10px; width: parent.width + 20px; height: 100%;
+            for p in root.paths: PathRow { p: p; tint: root.tint.brighter(35%); show => { root.show-file(p.id); } copy => { root.copy(p.full); } } } }
+}
+
+// what the strip opens into: every track, and where the files are
+component Details inherits Rectangle {
+    in property <[Spec]> specs;
+    in property <[PathLine]> paths;
+    in property <color> tint;
+    callback show-file(int);
+    function copy(t: string) { clip.text = t; clip.select-all(); clip.copy(); }
+    opacity: 0; init => { self.opacity = 1; } animate opacity { duration: 220ms; easing: ease-out; }
+    VerticalLayout { padding: 20px; padding-top: 4px; spacing: 18px;
+        Rectangle { height: 1px; background: T.line; }
+        if root.paths.length <= 3: FileList { paths: root.paths; tint: root.tint; show-file(i) => { root.show-file(i); } copy(t) => { root.copy(t); } }
+        HorizontalLayout { spacing: 34px;
+            for s in root.specs: VerticalLayout { alignment: start; spacing: 7px; horizontal-stretch: 1; preferred-width: 0px; min-width: 120px;
+                Data { text: s.heading; color: root.tint.brighter(35%); height: 20px; }
+                for l in s.lines: VerticalLayout { spacing: 1px;
+                    if s.tight: HorizontalLayout { spacing: 10px; Label { text: l.main; horizontal-stretch: 0; } Data { text: l.note; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; min-width: 20px; } }
+                    if !s.tight: Label { text: l.main; wrap: word-wrap; } if !s.tight && l.note != "": Data { text: l.note; wrap: word-wrap; } } } }
+        if root.paths.length > 3: FileList { paths: root.paths; tint: root.tint; show-file(i) => { root.show-file(i); } copy(t) => { root.copy(t); } }
+        clip := TextInput { height: 0px; width: 0px; opacity: 0; enabled: false; }
+    }
+}
+
+export component InfoView inherits Rectangle {
+    in property <Info> info;
+    in property <[SeasonInfo]> seasons;
+    in property <[FileInfo]> films;
+    in property <[FileInfo]> ribbon;
+    in property <int> season;
+    in property <bool> deep; in property <[Spec]> specs; in property <[PathLine]> paths; callback deepen(); callback show-file(int);
+    callback back(); callback play(int); callback play-start(); callback pick-season(int); callback toggle(int, bool); callback toggle-season(int, bool); callback toggle-all(bool);
+    callback fix(); callback poster(); callback reveal(); callback rename(int); callback remove-file(int); callback remove-season(int); callback remove-entry();
+    in-out property <length> scroll <=> sv.content-y;
+    background: T.wall;
+    Image { width: 100%; height: 100%; source: root.info.glow; image-fit: fill; opacity: 0.38; image-rendering: smooth; }
+    if root.info.has-backdrop: Image { x: parent.width * 0.3; y: 0; width: parent.width * 0.7; height: min(470px, parent.height); source: root.info.backdrop; image-fit: cover; opacity: 0.6; }
+
+    sv := ScrollView { content-width: self.visible-width; content-height: col.preferred-height;
+        col := VerticalLayout { padding: 40px; padding-top: 62px; spacing: 30px; width: sv.visible-width;
+            HorizontalLayout { spacing: 34px; alignment: stretch;
+                VerticalLayout { alignment: start; width: 232px;
+                    Rectangle { height: 348px; border-radius: 6px; clip: true; background: T.panel;
+                        Text { x: 18px; y: 20px; width: parent.width - 36px; text: root.info.title; wrap: word-wrap; font-family: T.display; font-size: 24px; color: T.dim; }
+                        Image { width: 100%; height: 100%; source: root.info.poster; image-fit: cover; }
+                        pt := TouchArea { mouse-cursor: pointer; clicked => { root.poster(); } }
+                        if pt.has-hover: Rectangle { y: parent.height - 38px; height: 38px; background: #0d1413d0; Label { text: "Change poster"; } } }
+                }
+                VerticalLayout { alignment: start; spacing: 13px; max-width: 760px;
+                    Text { text: root.info.title; font-family: T.display; font-size: 46px; color: T.ink; wrap: word-wrap; }
+                    Label { text: root.info.meta; color: T.ink; wrap: word-wrap; }
+                    HorizontalLayout { alignment: start; spacing: 9px; padding-top: 6px; padding-bottom: 4px;
+                        Btn { text: root.info.play; primary: true; height: 42px; enabled: !root.info.offline; clicked => { root.play(0); } }
+                        if root.info.play != "Play": Btn { text: "Play from start"; height: 42px; enabled: !root.info.offline; clicked => { root.play-start(); } }
+                        Btn { text: root.info.watched-all ? "Mark unwatched" : "Mark watched"; height: 42px; clicked => { root.toggle-all(!root.info.watched-all); } }
+                    }
+                    if root.info.offline: Label { text: "This title is on " + root.info.drive + ", which isn't connected. Its details stay here."; color: T.ink; }
+                    if root.info.matched == "review": HorizontalLayout { alignment: start; spacing: 10px; Label { text: "This match is a guess."; vertical-alignment: center; } Btn { text: "Check it"; clicked => { root.fix(); } } }
+                    if root.info.plot != "": Text { text: root.info.plot; wrap: word-wrap; font-family: T.text; font-size: 15px; color: T.ink; }
+                    if root.info.people != "": Text { text: "With " + root.info.people; wrap: word-wrap; font-family: T.text; font-size: 13px; color: T.dim; }
+                    HorizontalLayout { alignment: start; spacing: 0px; padding-left: -10px;
+                        Quiet { text: "Fix match"; clicked => { root.fix(); } } Quiet { text: "Open folder"; clicked => { root.reveal(); } } Quiet { text: "Delete"; clicked => { root.remove-entry(); } } }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            // facts
+            Rectangle { border-radius: 10px; background: #0d1413b0; clip: true;
+                VerticalLayout { alignment: start;
+                    strip := Rectangle { height: 78px; background: fold.has-hover ? #ffffff0a : transparent;
+                        accessible-role: button; accessible-label: root.deep ? "Hide file details" : "Show file details"; accessible-expandable: true; accessible-expanded: root.deep; accessible-action-default => { root.deepen(); }
+                        fold := TouchArea { mouse-cursor: pointer; clicked => { root.deepen(); } }
+                        HorizontalLayout { padding-left: 20px; padding-right: 58px; spacing: 30px;
+                            for f in [{ a: "Size", b: root.info.size }, { a: "Runtime", b: root.info.runtime }, { a: "Contents", b: root.info.count }, { a: "Video", b: root.info.video }, { a: "Audio", b: root.info.audio }, { a: "Subtitles", b: root.info.subs }, { a: "Drive", b: root.info.drive }]:
+                                VerticalLayout { alignment: center; spacing: 5px; Data { text: f.a; } Label { text: f.b == "" ? "–" : f.b; overflow: elide; min-width: 40px; } } }
+                        Path { x: parent.width - 38px; width: 14px; height: 8px; viewbox-width: 14; viewbox-height: 8; stroke: fold.has-hover ? T.ink : T.dim; stroke-width: 2px; commands: "M 1 1 L 7 7 L 13 1"; transform-rotation: root.deep ? 180deg : 0deg; animate transform-rotation { duration: 180ms; easing: ease-out; } } }
+                    if root.deep: Details { specs: root.specs; paths: root.paths; tint: root.info.color; show-file(i) => { root.show-file(i); } } } }
+            // seasons
+            if root.seasons.length > 0: VerticalLayout { spacing: 14px;
+                HorizontalLayout { spacing: 4px; alignment: start;
+                    for s in root.seasons: Rectangle { height: 40px; border-radius: 8px; background: s.number == root.season ? T.raised : st.has-hover ? #ffffff0d : transparent; horizontal-stretch: 0;
+                        HorizontalLayout { padding-left: 14px; padding-right: 14px; spacing: 8px; Label { text: s.name; vertical-alignment: center; font-weight: 600; color: s.number == root.season ? T.ink : T.dim; } Data { text: s.watched == s.total ? "✓" : s.watched > 0 ? s.watched + "/" + s.total : s.total; vertical-alignment: center; } }
+                        st := TouchArea { mouse-cursor: pointer; clicked => { root.pick-season(s.number); } } }
+                }
+                // season ribbon: widths follow runtime
+                rib := Rectangle { height: 30px;
+                    HorizontalLayout { spacing: 2px;
+                        for e in root.ribbon: Rectangle { horizontal-stretch: e.weight; min-width: 3px; preferred-width: 0px;
+                            Rectangle { height: rt.has-hover ? 22px : 14px; border-radius: 2px; clip: true; background: #ffffff1c; animate height { duration: 120ms; }
+                                Rectangle { x: 0; width: parent.width * (e.watched ? 1 : e.progress); background: root.info.color; opacity: e.watched ? 0.75 : 1; } }
+                            rt := TouchArea { mouse-cursor: pointer; clicked => { root.play(e.id); } changed has-hover => { if (self.has-hover) { hint.text = e.code + "   " + e.title + "   " + e.runtime; } else { hint.text = ""; } } } } } }
+                HorizontalLayout { height: 20px; hint := Data { text: ""; horizontal-stretch: 1; overflow: elide; } 
+                    for s in root.seasons: HorizontalLayout { if s.number == root.season: HorizontalLayout { spacing: 16px; Data { text: s.runtime; } Data { text: s.size; }
+                        sa := TouchArea { width: 150px; mouse-cursor: pointer; clicked => { root.toggle-season(s.number, s.watched < s.total); } Data { text: s.watched < s.total ? "Mark season watched" : "Mark unwatched"; color: sa.has-hover ? T.ink : T.dim; } }
+                        sd := TouchArea { width: 96px; mouse-cursor: pointer; clicked => { root.remove-season(s.number); } Data { text: "Delete season"; color: sd.has-hover ? T.danger : T.dim; } } } } }
+                VerticalLayout { spacing: 2px; for e in root.ribbon: Episode { f: e; tint: root.info.color; play => { root.play(e.id); } toggle => { root.toggle(e.id, !e.watched); } rename => { root.rename(e.id); } remove => { root.remove-file(e.id); } } }
+            }
+            if root.films.length > 0: VerticalLayout { spacing: 10px;
+                Title { text: root.seasons.length > 0 ? "Movies" : "Files"; }
+                for e in root.films: Episode { f: e; tint: root.info.color; play => { root.play(e.id); } toggle => { root.toggle(e.id, !e.watched); } rename => { root.rename(e.id); } remove => { root.remove-file(e.id); } } }
+        }
+    }
+    Rectangle { x: 28px; y: 16px; width: 84px; height: 34px; border-radius: 17px; background: bt.has-hover ? T.raised : #0d1413a0; Label { text: "‹  Back"; } bt := TouchArea { mouse-cursor: pointer; clicked => { root.back(); } } accessible-role: button; accessible-label: "Back"; accessible-action-default => { root.back(); } }
+}

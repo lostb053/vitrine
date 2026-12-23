@@ -1,9 +1,10 @@
+<p align="center"><img src="assets/icon.png" width="128" alt="Vitrine icon: a lit glass cabinet with a play button inside"></p>
 <h1 align="center">Vitrine</h1>
 <p align="center">A lit cabinet for the films and shows on your own drives.</p>
 
 Vitrine is a Windows app that turns folders of video files into browsable shelves and plays them with [mpv](https://mpv.io) inside the same window. It has no server, account or streaming, and no browser engine.
 
-> **Status:** early. The code is on its way in a pull request, so there is nothing to build or download here yet.
+> **Status:** early. It works, but expect rough edges.
 
 ## What it does
 

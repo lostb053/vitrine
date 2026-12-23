@@ -1,0 +1,27 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod db; mod details; mod meta; mod mpv; mod ops; mod parse; mod player; mod probe; mod scan; mod settings; mod track; mod ui; mod update; mod win; mod worker;
+slint::include_modules!();
+
+use std::io::Write;
+use std::sync::OnceLock;
+
+static ERRORS: OnceLock<std::path::PathBuf> = OnceLock::new();
+/// Technical log, separate from the activity log.
+pub fn note(m: &str) {
+    #[cfg(debug_assertions)] eprintln!("note: {m}");
+    if let Some(p) = ERRORS.get() {
+        if std::fs::metadata(p).is_ok_and(|m| m.len() > 2_000_000) { let _ = std::fs::rename(p, p.with_extension("old.log")); }
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) { let _ = writeln!(f, "{} {m}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S")); }
+    }
+}
+
+fn main() -> anyhow::Result<()> {
+    let paths = update::Paths::new();
+    std::fs::create_dir_all(&paths.data)?;
+    let _ = ERRORS.set(paths.errors());
+    std::panic::set_hook(Box::new(|i| note(&format!("crash: {i}"))));
+    if std::env::var_os("VITRINE_DATA").is_none() && win::already_running() { return Ok(()); }
+    let r = ui::run(paths);
+    if let Err(e) = &r { note(&format!("fatal: {e:#}")); rfd::MessageDialog::new().set_title("Vitrine").set_description(format!("Vitrine could not start.\n\n{e:#}")).set_level(rfd::MessageLevel::Error).show(); }
+    r
+}

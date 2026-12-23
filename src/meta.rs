@@ -1,0 +1,336 @@
+//! Finds plots, posters and episode titles. Sonarr/Radarr already know what a folder is, so they are asked first.
+use crate::db::{now, Db, Entry};
+use crate::parse::key;
+use anyhow::{anyhow, bail, Context, Result};
+use rusqlite::params;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use std::time::Duration;
+
+static HTTP: LazyLock<ureq::Agent> = LazyLock::new(|| ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(25))).user_agent("Vitrine").build().into());
+
+#[derive(Debug, Clone, Default)]
+pub struct Candidate { pub provider: String, pub id: String, pub title: String, pub alt: Vec<String>, pub year: Option<i32>, pub kind: String, pub plot: String, pub poster: String, pub score: f64 }
+#[derive(Debug, Clone, Default)]
+pub struct Ep { pub season: i32, pub episode: i32, pub title: String, pub plot: String, pub aired: String }
+#[derive(Debug, Clone, Default)]
+pub struct Meta {
+    pub provider: String, pub id: String, pub title: String, pub year: Option<i32>, pub plot: String, pub genres: String, pub people: String, pub status: String,
+    pub rating: Option<f64>, pub poster: String, pub backdrop: String, pub tvdb: Option<i64>, pub tmdb: Option<i64>, pub imdb: String, pub episodes: Vec<Ep>,
+}
+
+fn get(url: &str, q: &[(&str, &str)], h: &[(&str, &str)]) -> Result<Value> {
+    let mut r = HTTP.get(url);
+    for (k, v) in q { r = r.query(*k, *v); }
+    for (k, v) in h { r = r.header(*k, *v); }
+    Ok(r.call()?.body_mut().read_json()?)
+}
+fn s(v: &Value) -> String { v.as_str().unwrap_or("").to_string() }
+fn year(v: &Value) -> Option<i32> { v.as_str().and_then(|x| x.get(..4)).and_then(|x| x.parse().ok()).or_else(|| v.as_i64().map(|x| x as i32)).filter(|y| *y > 1800) }
+fn names(v: &Value, k: &str, n: usize) -> String { v.as_array().map(|a| a.iter().filter_map(|x| if k.is_empty() { x.as_str() } else { x[k].as_str() }).take(n).collect::<Vec<_>>().join(", ")).unwrap_or_default() }
+pub fn strip_html(t: &str) -> String {
+    static TAG: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"<[^>]*>").unwrap());
+    TAG.replace_all(&t.replace("<br>", "\n"), "").replace("&amp;", "&").replace("&quot;", "\"").replace("&#039;", "'").replace("&lt;", "<").replace("&gt;", ">").trim().to_string()
+}
+
+// ---- scoring
+fn lev(a: &str, b: &str) -> f64 {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() { let mut prev = row[0]; row[0] = i; for j in 1..=b.len() { let t = row[j]; row[j] = (row[j] + 1).min(row[j - 1] + 1).min(prev + (a[i - 1] != b[j - 1]) as usize); prev = t; } }
+    1.0 - row[b.len()] as f64 / a.len().max(b.len()).max(1) as f64
+}
+pub fn score(title: &str, yr: Option<i32>, c: &Candidate) -> f64 {
+    let k = key(title);
+    // "The Office (US)" is listed simply as "The Office".
+    static REGION: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)\s*\((?:us|uk|au|nz|ca|in|jp|kr)\)$").unwrap());
+    let bare = key(&REGION.replace(title, ""));
+    let same_year = yr.is_some() && yr == c.year;
+    let inside = |a: &str, b: &str| a.len() >= 4 && (b.starts_with(&format!("{a} ")) || b.ends_with(&format!(" {a}")));
+    let t = std::iter::once(&c.title).chain(&c.alt).filter(|x| !x.is_empty()).map(|x| { let x = key(x);
+        if x == k { 1.0 } else if x == bare { if same_year { 0.97 } else { 0.8 } }
+        // "Andor" for "Star Wars - Andor": safe with the right year, otherwise only a suggestion.
+        else if inside(&x, &k) || inside(&k, &x) { f64::max(lev(&k, &x) * 0.95, if same_year { 0.88 } else { 0.72 }) }
+        else { lev(&k, &x) * 0.95 } }).fold(0.0, f64::max);
+    match (yr, c.year) {
+        (Some(a), Some(b)) if a == b => t,
+        (Some(a), Some(b)) if (a - b).abs() == 1 => t - 0.05,
+        (Some(_), Some(_)) => t - 0.35,
+        // Without a year an exact title is a good guess, not a certainty.
+        _ => t - 0.06,
+    }
+}
+pub const SURE: f64 = 0.86;
+pub const MAYBE: f64 = 0.55;
+
+// ---- TMDB
+const TMDB: &str = "https://api.themoviedb.org/3";
+fn tmdb(db: &Db, path: &str, q: &[(&str, &str)]) -> Result<Value> {
+    let k = db.get("tmdb_key");
+    if k.is_empty() { bail!("no TMDB key"); }
+    let url = format!("{TMDB}{path}");
+    if k.starts_with("eyJ") { get(&url, q, &[("Authorization", &format!("Bearer {k}"))]) } else { let mut q = q.to_vec(); q.push(("api_key", &k)); get(&url, &q, &[]) }
+}
+fn tmdb_img(v: &Value, size: &str) -> String { v.as_str().map(|p| format!("https://image.tmdb.org/t/p/{size}{p}")).unwrap_or_default() }
+fn tmdb_search(db: &Db, title: &str, yr: Option<i32>, kind: &str) -> Result<Vec<Candidate>> {
+    let k = if kind == "movie" { "movie" } else { "tv" };
+    let y = yr.map(|y| y.to_string()).unwrap_or_default();
+    let mut q = vec![("query", title)];
+    if yr.is_some() { q.push((if k == "movie" { "year" } else { "first_air_date_year" }, &y)); }
+    let mut v = tmdb(db, &format!("/search/{k}"), &q)?;
+    if v["results"].as_array().is_some_and(|a| a.is_empty()) && yr.is_some() { v = tmdb(db, &format!("/search/{k}"), &[("query", title)])?; }
+    Ok(v["results"].as_array().into_iter().flatten().take(10).map(|r| Candidate { provider: "TMDB".into(), id: r["id"].to_string(), kind: kind.into(),
+        title: s(&r[if k == "movie" { "title" } else { "name" }]), alt: vec![s(&r[if k == "movie" { "original_title" } else { "original_name" }])],
+        year: year(&r[if k == "movie" { "release_date" } else { "first_air_date" }]), plot: s(&r["overview"]), poster: tmdb_img(&r["poster_path"], "w500"), score: 0.0 }).collect())
+}
+fn tmdb_meta(db: &Db, id: &str, kind: &str, seasons: &[i32]) -> Result<Meta> {
+    let k = if kind == "movie" { "movie" } else { "tv" };
+    let v = tmdb(db, &format!("/{k}/{id}"), &[("append_to_response", "credits,external_ids")])?;
+    let mut m = Meta { provider: "TMDB".into(), id: id.into(), title: s(&v[if k == "movie" { "title" } else { "name" }]), year: year(&v[if k == "movie" { "release_date" } else { "first_air_date" }]),
+        plot: s(&v["overview"]), genres: names(&v["genres"], "name", 4), people: names(&v["credits"]["cast"], "name", 8), status: s(&v["status"]), rating: v["vote_average"].as_f64().filter(|r| *r > 0.0),
+        poster: tmdb_img(&v["poster_path"], "w500"), backdrop: tmdb_img(&v["backdrop_path"], "w1280"), tvdb: v["external_ids"]["tvdb_id"].as_i64(), tmdb: v["id"].as_i64(), imdb: s(&v["external_ids"]["imdb_id"]), episodes: vec![] };
+    if k == "tv" { for n in seasons { if let Ok(x) = tmdb(db, &format!("/tv/{id}/season/{n}"), &[]) { for e in x["episodes"].as_array().into_iter().flatten() {
+        m.episodes.push(Ep { season: *n, episode: e["episode_number"].as_i64().unwrap_or(0) as i32, title: s(&e["name"]), plot: s(&e["overview"]), aired: s(&e["air_date"]) }); } } } }
+    Ok(m)
+}
+
+// ---- TVmaze (no key needed)
+fn maze_search(title: &str) -> Result<Vec<Candidate>> {
+    let v = get("https://api.tvmaze.com/search/shows", &[("q", title)], &[])?;
+    Ok(v.as_array().into_iter().flatten().map(|r| { let r = &r["show"]; Candidate { provider: "TVmaze".into(), id: r["id"].to_string(), kind: "show".into(), title: s(&r["name"]), alt: vec![], year: year(&r["premiered"]),
+        plot: strip_html(&s(&r["summary"])), poster: s(&r["image"]["original"]), score: 0.0 } }).collect())
+}
+fn maze_meta(id: &str) -> Result<Meta> {
+    let v = get(&format!("https://api.tvmaze.com/shows/{id}"), &[("embed[]", "episodes"), ("embed[]", "cast"), ("embed[]", "images")], &[])?;
+    let e = &v["_embedded"];
+    let back = e["images"].as_array().into_iter().flatten().find(|i| i["type"] == "background").map(|i| s(&i["resolutions"]["original"]["url"])).unwrap_or_default();
+    Ok(Meta { provider: "TVmaze".into(), id: id.into(), title: s(&v["name"]), year: year(&v["premiered"]), plot: strip_html(&s(&v["summary"])), genres: names(&v["genres"], "", 4),
+        people: e["cast"].as_array().map(|a| a.iter().filter_map(|c| c["person"]["name"].as_str()).take(8).collect::<Vec<_>>().join(", ")).unwrap_or_default(), status: s(&v["status"]), rating: v["rating"]["average"].as_f64(),
+        poster: s(&v["image"]["original"]), backdrop: back, tvdb: v["externals"]["thetvdb"].as_i64(), tmdb: None, imdb: s(&v["externals"]["imdb"]),
+        episodes: e["episodes"].as_array().into_iter().flatten().map(|x| Ep { season: x["season"].as_i64().unwrap_or(0) as i32, episode: x["number"].as_i64().unwrap_or(0) as i32, title: s(&x["name"]), plot: strip_html(&s(&x["summary"])), aired: s(&x["airdate"]) }).collect() })
+}
+
+// ---- AniList (no key needed)
+const ANI: &str = "id seasonYear startDate{year} format status episodes averageScore genres description(asHtml:false) bannerImage coverImage{extraLarge} title{romaji english} synonyms";
+fn anilist(q: &str, vars: Value) -> Result<Value> { Ok(HTTP.post("https://graphql.anilist.co").send_json(json!({"query": q, "variables": vars}))?.body_mut().read_json()?) }
+fn ani_title(m: &Value) -> String { let e = s(&m["title"]["english"]); if e.is_empty() { s(&m["title"]["romaji"]) } else { e } }
+fn ani_search(title: &str) -> Result<Vec<Candidate>> {
+    let v = anilist(&format!("query($q:String){{Page(perPage:10){{media(search:$q,type:ANIME){{{ANI}}}}}}}"), json!({"q": title}))?;
+    Ok(v["data"]["Page"]["media"].as_array().into_iter().flatten().map(|m| { let mut alt: Vec<String> = m["synonyms"].as_array().into_iter().flatten().map(s).collect(); alt.push(s(&m["title"]["romaji"]));
+        Candidate { provider: "AniList".into(), id: m["id"].to_string(), kind: if m["format"] == "MOVIE" { "movie" } else { "show" }.into(), title: ani_title(m), alt, year: year(&m["startDate"]["year"]), plot: strip_html(&s(&m["description"])), poster: s(&m["coverImage"]["extraLarge"]), score: 0.0 } }).collect())
+}
+fn ani_meta(id: &str) -> Result<Meta> {
+    let v = anilist(&format!("query($i:Int){{Media(id:$i){{{ANI}}}}}"), json!({"i": id.parse::<i64>()?}))?;
+    let m = &v["data"]["Media"];
+    if m.is_null() { bail!("AniList has no such title"); }
+    Ok(Meta { provider: "AniList".into(), id: id.into(), title: ani_title(m), year: year(&m["startDate"]["year"]), plot: strip_html(&s(&m["description"])), genres: names(&m["genres"], "", 4), status: s(&m["status"]).replace('_', " ").to_lowercase(),
+        rating: m["averageScore"].as_f64().map(|x| x / 10.0), poster: s(&m["coverImage"]["extraLarge"]), backdrop: s(&m["bannerImage"]), ..Default::default() })
+}
+
+// ---- Sonarr / Radarr
+pub struct Arr { url: String, key: String, pub sonarr: bool }
+impl Arr {
+    pub fn new(db: &Db, sonarr: bool) -> Option<Self> {
+        let n = if sonarr { "sonarr" } else { "radarr" };
+        let (url, key) = (db.get(&format!("{n}_url")), db.get(&format!("{n}_key")));
+        (!url.is_empty() && !key.is_empty()).then(|| Self { url: url.trim_end_matches('/').into(), key, sonarr })
+    }
+    pub fn name(&self) -> &'static str { if self.sonarr { "Sonarr" } else { "Radarr" } }
+    fn get(&self, p: &str, q: &[(&str, &str)]) -> Result<Value> { get(&format!("{}/api/v3/{p}", self.url), q, &[("X-Api-Key", &self.key)]).with_context(|| format!("{} did not answer", self.name())) }
+    pub fn test(&self) -> Result<String> { Ok(s(&self.get("system/status", &[])?["version"])) }
+    pub fn list(&self) -> Result<Vec<Value>> { Ok(self.get(if self.sonarr { "series" } else { "movie" }, &[])?.as_array().cloned().unwrap_or_default()) }
+    /// The item whose folder holds this file.
+    pub fn owner<'a>(list: &'a [Value], file: &Path) -> Option<&'a Value> {
+        let f = file.to_string_lossy().to_lowercase().replace('/', "\\");
+        list.iter().find(|x| x["path"].as_str().is_some_and(|p| { let p = p.to_lowercase().replace('/', "\\"); f.starts_with(&format!("{}\\", p.trim_end_matches('\\'))) }))
+    }
+    fn meta(&self, v: &Value) -> Result<Meta> {
+        let img = |t: &str| v["images"].as_array().into_iter().flatten().find(|i| i["coverType"] == t).map(|i| s(&i["remoteUrl"])).unwrap_or_default();
+        let r = &v["ratings"];
+        let mut m = Meta { provider: self.name().into(), id: v["id"].to_string(), title: s(&v["title"]), year: year(&v["year"]), plot: s(&v["overview"]), genres: names(&v["genres"], "", 4), status: s(&v["status"]),
+            rating: r["value"].as_f64().or(r["tmdb"]["value"].as_f64()).or(r["imdb"]["value"].as_f64()).filter(|x| *x > 0.0), poster: img("poster"), backdrop: img("fanart"), tvdb: v["tvdbId"].as_i64(), tmdb: v["tmdbId"].as_i64().filter(|x| *x > 0), imdb: s(&v["imdbId"]), ..Default::default() };
+        if self.sonarr { for e in self.get("episode", &[("seriesId", &m.id)])?.as_array().into_iter().flatten() {
+            m.episodes.push(Ep { season: e["seasonNumber"].as_i64().unwrap_or(0) as i32, episode: e["episodeNumber"].as_i64().unwrap_or(0) as i32, title: s(&e["title"]), plot: s(&e["overview"]), aired: s(&e["airDate"]) }); } }
+        Ok(m)
+    }
+    /// Removes the title from Sonarr/Radarr without touching files; Vitrine has already recycled them.
+    pub fn forget(&self, id: i64) -> Result<()> {
+        HTTP.delete(format!("{}/api/v3/{}/{id}", self.url, if self.sonarr { "series" } else { "movie" })).query("deleteFiles", "false").header("X-Api-Key", &self.key).call()?; Ok(())
+    }
+    pub fn rescan(&self, id: i64) -> Result<()> {
+        let command: Value = if self.sonarr { json!({"name": "RescanSeries", "seriesId": id}) } else { json!({"name": "RescanMovie", "movieId": id}) };
+        HTTP.post(format!("{}/api/v3/command", self.url)).header("X-Api-Key", &self.key).header("Content-Type", "application/json").send(command.to_string())?; Ok(())
+    }
+}
+
+/// Lists fetched once per matching run.
+#[derive(Default)]
+pub struct Session { sonarr: Option<(Arr, Vec<Value>)>, radarr: Option<(Arr, Vec<Value>)> }
+impl Session {
+    pub fn new(db: &Db) -> Self { let f = |b| Arr::new(db, b).and_then(|a| match a.list() { Ok(l) => Some((a, l)), Err(e) => { crate::note(&format!("{e:#}")); None } }); Self { sonarr: f(true), radarr: f(false) } }
+}
+
+/// Search engines trip over " - " and symbols, so simpler spellings are tried until one gives a sure answer.
+pub fn search(db: &Db, title: &str, yr: Option<i32>, kind: &str, anime: bool) -> Vec<Candidate> {
+    let mut tries = vec![title.to_string(), key(title)];
+    if let Some((a, b)) = title.split_once(" - ") { tries.push(b.into()); tries.push(a.into()); }
+    if let Some((a, _)) = title.rsplit_once(" (") { tries.push(a.into()); }
+    let mut seen = std::collections::HashSet::new(); let mut out: Vec<Candidate> = vec![];
+    for q in tries {
+        if q.is_empty() || !seen.insert(q.to_lowercase()) { continue; }
+        let mut v = search_once(db, &q, yr, kind, anime);
+        for (i, c) in v.iter_mut().enumerate() {
+            c.score = score(title, yr, c);
+            // Listed under a foreign name: the site's own first answer with the right year is worth suggesting.
+            if i == 0 && c.score < MAYBE && yr.is_some() && c.year == yr { c.score = MAYBE; }
+        }
+        for c in v { if !out.iter().any(|o| o.provider == c.provider && o.id == c.id) { out.push(c); } }
+        if out.iter().any(|c| c.score >= SURE) { break; }
+    }
+    out.sort_by(|a, b| b.score.total_cmp(&a.score));
+    out
+}
+fn search_once(db: &Db, title: &str, yr: Option<i32>, kind: &str, anime: bool) -> Vec<Candidate> {
+    let mut out = vec![];
+    let mut add = |n: &str, r: Result<Vec<Candidate>>| match r { Ok(v) => out.extend(v), Err(e) => crate::note(&format!("{n} search failed: {e:#}")) };
+    if !db.get("tmdb_key").is_empty() { add("TMDB", tmdb_search(db, title, yr, kind)); }
+    if anime { add("AniList", ani_search(title)); }
+    if kind != "movie" { add("TVmaze", maze_search(title)); }
+    out
+}
+pub fn details(db: &Db, provider: &str, id: &str, kind: &str, seasons: &[i32]) -> Result<Meta> {
+    match provider { "TMDB" => tmdb_meta(db, id, kind, seasons), "TVmaze" => maze_meta(id), "AniList" => ani_meta(id), p => Err(anyhow!("cannot look up {p} titles directly")) }
+}
+
+/// Identifies one entry. Returns the new match state.
+pub fn identify(db: &Db, ses: &Session, art: &Path, e: &Entry, tab_kind: &str) -> Result<&'static str> {
+    let files = db.files(e.id)?;
+    let seasons: Vec<i32> = { let mut v: Vec<i32> = files.iter().filter_map(|f| f.season).collect(); v.sort(); v.dedup(); v };
+    if let Some(f) = files.first() {
+        for (a, l) in [&ses.sonarr, &ses.radarr].into_iter().flatten() {
+            if let Some(v) = Arr::owner(l, &f.path()) { let m = a.meta(v)?; apply(db, art, e, &m, "auto", &files.first().map(|f| f.path()))?; return Ok("auto"); }
+        }
+    }
+    let anime = tab_kind == "anime" || tab_kind == "mixed";
+    let c = search(db, &e.title, e.year, &e.kind, anime);
+    let state = match c.first() {
+        Some(b) if b.score >= SURE => "auto",
+        Some(b) if b.score >= MAYBE => "review",
+        _ => "none",
+    };
+    if state != "none" {
+        let b = &c[0];
+        let mut m = details(db, &b.provider, &b.id, &b.kind, &seasons)?;
+        // AniList lists every season as its own title; the shelf keeps one entry per show.
+        if b.provider == "AniList" { m.title.clone_from(&e.title); }
+        apply(db, art, e, &m, state, &files.first().map(|f| f.path()))?;
+    } else {
+        db.lock().execute("UPDATE entries SET tried=?2 WHERE id=?1 AND match!='manual'", params![e.id, now()])?;
+        if let Some(p) = files.first().and_then(|f| local_poster(&f.path())) { let _ = save_poster(db, art, e.id, &std::fs::read(p)?); }
+    }
+    Ok(state)
+}
+
+fn local_poster(file: &Path) -> Option<PathBuf> {
+    let d = file.parent()?; let up = d.parent();
+    std::iter::once(d).chain(up).flat_map(|d| ["poster.jpg", "folder.jpg", "cover.jpg", "poster.png"].map(|n| d.join(n))).find(|p| p.is_file())
+}
+
+pub fn apply(db: &Db, art: &Path, e: &Entry, m: &Meta, state: &str, file: &Option<PathBuf>) -> Result<()> {
+    {
+        let mut c = db.lock(); let t = c.transaction()?;
+        let n = t.execute("UPDATE entries SET title=?2,sort_title=?3,year=COALESCE(?4,year),match=?5,provider=?6,provider_id=?7,tvdb=?8,tmdb=?9,imdb=?10,plot=?11,genres=?12,people=?13,status=?14,rating=?15,tried=?16
+            WHERE id=?1 AND (match!='manual' OR ?5='manual')", params![e.id, if m.title.is_empty() { &e.title } else { &m.title }, crate::parse::sort_key(if m.title.is_empty() { &e.title } else { &m.title }), m.year, state, m.provider, m.id, m.tvdb, m.tmdb, m.imdb, m.plot, m.genres, m.people, m.status, m.rating, now()])?;
+        if n == 0 { return Ok(()); }
+        t.execute("DELETE FROM episodes WHERE entry_id=?1", [e.id])?;
+        for x in &m.episodes { if x.episode > 0 { t.execute("INSERT OR REPLACE INTO episodes VALUES(?1,?2,?3,?4,?5,?6)", params![e.id, x.season, x.episode, x.title, x.plot, x.aired])?; } }
+        t.commit()?;
+    }
+    let poster = if m.poster.is_empty() { file.as_deref().and_then(local_poster).and_then(|p| std::fs::read(p).ok()) } else { download(&m.poster).map_err(|x| crate::note(&format!("poster for {}: {x:#}", m.title))).ok() };
+    if let Some(b) = poster { save_poster(db, art, e.id, &b)?; }
+    if !m.backdrop.is_empty() { if let Ok(b) = download(&m.backdrop) { save_backdrop(db, art, e.id, &b)?; } }
+    Ok(())
+}
+
+pub fn download(url: &str) -> Result<Vec<u8>> { Ok(HTTP.get(url).call()?.body_mut().with_config().limit(40 << 20).read_to_vec()?) }
+
+/// Poster at shelf size, plus its accent colour and a tiny pre-blurred copy used as light.
+pub fn save_poster(db: &Db, art: &Path, id: i64, bytes: &[u8]) -> Result<()> {
+    std::fs::create_dir_all(art)?;
+    let img = image::load_from_memory(bytes)?.to_rgb8();
+    let stamp = now();
+    let (w, h) = (360u32, 540u32);
+    let scale = (w as f32 / img.width() as f32).max(h as f32 / img.height() as f32);
+    let big = image::imageops::resize(&img, (img.width() as f32 * scale).ceil() as u32, (img.height() as f32 * scale).ceil() as u32, image::imageops::FilterType::Lanczos3);
+    let p = image::imageops::crop_imm(&big, (big.width() - w) / 2, (big.height() - h) / 2, w, h).to_image();
+    let name = format!("{id}-{stamp}.jpg");
+    let mut f = std::io::BufWriter::new(std::fs::File::create(art.join(&name))?);
+    p.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut f, 88))?;
+    let tiny = image::imageops::resize(&p, 24, 36, image::imageops::FilterType::Triangle);
+    let color = accent(&tiny);
+    let glow = image::imageops::blur(&image::imageops::resize(&tiny, 96, 54, image::imageops::FilterType::CatmullRom), 9.0);
+    glow.save(art.join(format!("{id}-{stamp}-glow.png")))?;
+    let old: String = { let c = db.lock(); let o = c.query_row("SELECT poster FROM entries WHERE id=?1", [id], |r| r.get(0)).unwrap_or_default(); c.execute("UPDATE entries SET poster=?2,color=?3 WHERE id=?1", params![id, name, color])?; o };
+    if !old.is_empty() && old != name { let _ = std::fs::remove_file(art.join(&old)); let _ = std::fs::remove_file(art.join(glow_name(&old))); }
+    Ok(())
+}
+pub fn glow_name(poster: &str) -> String { poster.replace(".jpg", "-glow.png") }
+fn save_backdrop(db: &Db, art: &Path, id: i64, bytes: &[u8]) -> Result<()> {
+    let img = image::load_from_memory(bytes)?; let name = format!("{id}-back.jpg");
+    let mut f = std::io::BufWriter::new(std::fs::File::create(art.join(&name))?);
+    img.resize_to_fill(1280, 720, image::imageops::FilterType::Triangle).to_rgb8().write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut f, 84))?;
+    db.lock().execute("UPDATE entries SET backdrop=?2 WHERE id=?1", params![id, name])?; Ok(())
+}
+
+/// The most vivid colour that covers a fair share of the poster, lifted so it always reads on a dark wall.
+fn accent(img: &image::RgbImage) -> u32 {
+    let mut bins = [(0f32, 0f32, 0f32, 0f32); 12];
+    for p in img.pixels() {
+        let [r, g, b] = p.0.map(|c| c as f32 / 255.0);
+        let (mx, mn) = (r.max(g).max(b), r.min(g).min(b)); let d = mx - mn;
+        if d < 0.08 || mx < 0.15 { continue; }
+        let h = if mx == r { ((g - b) / d).rem_euclid(6.0) } else if mx == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 };
+        let w = d * d.sqrt() * mx; let x = &mut bins[((h * 2.0) as usize).min(11)];
+        x.0 += r * w; x.1 += g * w; x.2 += b * w; x.3 += w;
+    }
+    let b = bins.iter().max_by(|a, b| a.3.total_cmp(&b.3)).unwrap();
+    if b.3 < 0.5 { return 0xc9a56a; }
+    let (r, g, bl) = (b.0 / b.3, b.1 / b.3, b.2 / b.3); let k = 0.85 / r.max(g).max(bl);
+    let c = |v: f32| (v * k * 255.0).min(255.0) as u32; (c(r) << 16) | (c(g) << 8) | c(bl)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// A one-request stand-in server checks what Sonarr would receive.
+    #[test] fn rescan_sends_json() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let port = l.local_addr().unwrap().port();
+        let t = std::thread::spawn(move || { let (mut c, _) = l.accept().unwrap(); let mut got = String::default(); let mut b = [0u8; 2048];
+            while !got.contains("seriesId\":7") { let n = c.read(&mut b).unwrap(); if n == 0 { break; } got += &String::from_utf8_lossy(&b[..n]); }
+            c.write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap(); got });
+        let d = std::env::temp_dir().join(format!("vitrine-arr-{}", std::process::id())); let db = Db::open(&d.join("v.db")).unwrap();
+        db.put("sonarr_url", &format!("http://127.0.0.1:{port}")).unwrap(); db.put("sonarr_key", "k").unwrap();
+        Arr::new(&db, true).unwrap().rescan(7).unwrap();
+        let got = t.join().unwrap(); let low = got.to_lowercase();
+        assert!(got.starts_with("POST /api/v3/command") && got.contains("RescanSeries") && low.contains("content-type: application/json") && low.contains("x-api-key: k"), "{got}");
+        drop(db); let _ = std::fs::remove_dir_all(d);
+    }
+    fn c(t: &str, y: i32) -> Candidate { Candidate { title: t.into(), year: Some(y), ..Default::default() } }
+    #[test] fn scoring() {
+        assert!(score("Dark Matter", Some(2024), &c("Dark Matter", 2024)) >= SURE);
+        assert!(score("Dark Matter", Some(2024), &c("Dark Matter", 2015)) < SURE);
+        assert!(score("The Mandalorian and Grogu", Some(2026), &c("The Mandalorian & Grogu", 2026)) >= SURE);
+        assert!(score("Shrouding", None, &c("Shrouding the Heavens", 2023)) < SURE);
+        assert!(score("The Office (US)", Some(2005), &c("The Office", 2005)) >= SURE);
+        assert!(score("The Office (US)", Some(2005), &c("The Office", 2001)) < MAYBE);
+        assert!(score("Star Wars - Andor", Some(2022), &c("Andor", 2022)) >= SURE);
+        let s = score("Shrouding", None, &c("Shrouding the Heavens", 2023)); assert!((MAYBE..SURE).contains(&s));
+        assert!(score("Friends", None, &c("Friends", 1994)) >= SURE);
+    }
+    #[test] fn arr_owner_is_exact_folder() {
+        let l = vec![json!({"id":1,"path":"H:\\Media\\TV Shows\\Star"}), json!({"id":2,"path":"H:\\Media\\TV Shows\\Star Wars"})];
+        assert_eq!(Arr::owner(&l, Path::new(r"h:\media\TV Shows\Star Wars\Season 01\a.mkv")).unwrap()["id"], 2);
+    }
+}

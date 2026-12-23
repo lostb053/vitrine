@@ -1,0 +1,158 @@
+import { T, Btn, Quiet, Label, Data, Title, Segments, Field, Toggle, WinBtns, Grip } from "kit.slint";
+import { Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine } from "types.slint";
+import { ShelfView } from "shelf.slint";
+import { InfoView } from "info.slint";
+import { SettingsView, LogView, Dialog } from "pages.slint";
+export { T, Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine }
+
+component Menu inherits Rectangle {
+    in property <[string]> options; in property <int> current;
+    callback picked(int);
+    width: 180px; height: options.length * 34px + 12px; border-radius: 10px; background: T.raised; border-width: 1px; border-color: T.line;
+    VerticalLayout { padding: 6px;
+        for o[i] in root.options: Rectangle { height: 34px; border-radius: 6px; background: t.has-hover ? T.line : transparent;
+            Label { x: 12px; height: 100%; vertical-alignment: center; text: o; color: i == root.current ? T.light : T.ink; }
+            t := TouchArea { mouse-cursor: pointer; clicked => { root.picked(i); } } } }
+}
+
+export component App inherits Window {
+    title: "Vitrine";
+    icon: @image-url("../assets/icon.png");
+    preferred-width: 1280px; preferred-height: 800px; min-width: 960px; min-height: 560px;
+    background: T.wall;
+    default-font-family: T.text;
+
+    in-out property <string> page: "shelf"; // shelf | info | settings | log
+    in-out property <string> before: "shelf";
+    in property <bool> playing; in property <bool> full;
+    in-out property <bool> deep; in property <[Spec]> specs; in property <[PathLine]> paths;
+    callback win-act(string); callback deepen(); callback show-file(int);
+    in property <[TabInfo]> tabs; in property <int> tab;
+    in property <[Shelf]> shelves; in property <int> total;
+    in property <bool> spines; in property <int> spine-by; in property <int> sort; in property <bool> desc;
+    in property <[string]> sorts: ["Title", "Year", "Date added", "Date modified", "Last watched", "Runtime", "Size", "Rating"];
+    in-out property <float> have;
+    in property <length> cover-width: 176px;
+    in property <image> glow; in property <bool> glow-on: true; in property <image> glow-old;
+    in property <bool> glow-flip;
+    in property <string> plate-title; in property <string> plate-line; in property <string> plate-more;
+    in property <string> status; in property <int> review-count; in property <bool> need-key;
+    in property <string> toast;
+    in property <string> empty-title; in property <string> empty-text; in property <string> empty-action;
+
+    in property <Info> info; in property <[SeasonInfo]> seasons; in property <[FileInfo]> films; in property <[FileInfo]> ribbon; in property <int> season;
+    in property <[string]> sections; in-out property <int> section; in property <[Setting]> settings; in property <[TabEdit]> tab-edits;
+    in property <[string]> files; in-out property <int> file; in-out property <string> body; in-out property <bool> body-dirty;
+    in property <[LogLine]> lines;
+    in-out property <string> dialog; in property <string> dlg-heading; in property <string> dlg-message; in property <string> dlg-warning; in property <string> dlg-action; in property <bool> dlg-arr-offer;
+    in-out property <bool> dlg-arr; in-out property <string> dlg-input; in-out property <string> dlg-input2; in property <[Found]> found; in property <bool> searching;
+    in-out property <string> query <=> search.text;
+
+    callback pick-tab(int); callback open(int); callback hover(int); callback need(int); callback set-sort(int); callback flip-desc(); callback set-view(bool); callback set-spine-by(int); callback searched(string);
+    callback surprise(); callback review(); callback scan(); callback empty-act(); callback key(string) -> bool;
+    callback play(int); callback play-start(); callback pick-season(int); callback toggle-file(int, bool); callback toggle-season(int, bool); callback toggle-all(bool);
+    callback fix-match(); callback pick-poster(); callback reveal(); callback rename-file(int); callback remove-file(int); callback remove-season(int); callback remove-entry();
+    callback open-settings(); callback pick-section(int); callback change(string, string); callback act(string);
+    callback add-tab(); callback name-tab(int, string); callback kind-tab(int, int); callback move-tab(int, int); callback remove-tab(int); callback add-folder(int); callback remove-folder(int);
+    callback pick-file(int); callback save-file();
+    callback open-log(); callback undo(int); callback open-errors();
+    callback dlg-accept(); callback dlg-search(); callback dlg-choose(int); callback dlg-cancel(); callback resized();
+    public function focus-shelf() { keys.focus(); }
+    public function scroll-to(y: length) { shelf.scroll = y; }
+    out property <length> shelf-scroll: shelf.scroll;
+    out property <length> shelf-height: shelf.height;
+    changed width => { root.resized(); }
+
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.F11) { root.win-act("full"); return accept; }
+            if (e.modifiers.control && e.text == "f") { search.grab(); return accept; }
+            if (e.text == Key.Escape && root.page != "shelf") { root.page = root.page == "info" ? "shelf" : root.before; return accept; }
+            if (root.page == "shelf" && root.dialog == "") {
+                if (e.text == Key.LeftArrow) { return root.key("left") ? accept : reject; }
+                if (e.text == Key.RightArrow) { return root.key("right") ? accept : reject; }
+                if (e.text == Key.UpArrow) { return root.key("up") ? accept : reject; }
+                if (e.text == Key.DownArrow) { return root.key("down") ? accept : reject; }
+                if (e.text == Key.Return) { return root.key("enter") ? accept : reject; }
+            }
+            if (root.page == "info" && root.dialog == "" && e.text == Key.Return) { root.play(0); return accept; }
+            reject
+        }
+
+        // ---------------- shelf
+        Rectangle {
+            visible: root.page == "shelf";
+            if root.glow-on: Image { width: 100%; height: 100%; source: root.glow-old; image-fit: fill; image-rendering: smooth; opacity: root.glow-flip ? 0 : 0.42; animate opacity { duration: 520ms; } }
+            if root.glow-on: Image { width: 100%; height: 100%; source: root.glow; image-fit: fill; image-rendering: smooth; opacity: root.glow-flip ? 0.42 : 0; animate opacity { duration: 520ms; } }
+            Rectangle { background: @linear-gradient(180deg, T.wall.with-alpha(0.55) 0%, T.wall.with-alpha(0) 40%, T.wall.with-alpha(0.75) 100%); }
+
+            VerticalLayout { x: 0; y: 0; width: 100%; height: 100%;
+                HorizontalLayout { height: 66px; padding-left: 32px; padding-right: 156px; spacing: 4px;
+                    Flickable { horizontal-stretch: 0; min-width: 200px; preferred-width: tab-row.preferred-width; max-width: tab-row.preferred-width; content-width: max(self.width, tab-row.preferred-width); content-height: self.height;
+                        tab-row := HorizontalLayout { x: 0; width: self.preferred-width; height: 66px; spacing: 4px;
+                        for t in root.tabs: Rectangle { horizontal-stretch: 0; accessible-role: AccessibleRole.tab; accessible-label: t.name; accessible-action-default => { root.pick-tab(t.id); }
+                            HorizontalLayout { padding-left: 10px; padding-right: 10px; Text { text: t.name; vertical-alignment: center; font-family: T.display; font-size: 23px; color: t.id == root.tab ? T.ink : tt.has-hover ? T.ink.with-alpha(0.8) : T.dim.with-alpha(0.75); } }
+                            if t.id == root.tab: Rectangle { x: 10px; width: parent.width - 20px; y: 52px; height: 2px; background: T.light; }
+                            tt := TouchArea { mouse-cursor: pointer; clicked => { root.pick-tab(t.id); } } } } }
+                    Grip { horizontal-stretch: 1; min-width: 12px; act(a) => { root.win-act(a); } }
+                    VerticalLayout { alignment: center; search := Field { width: root.width < 1160px ? 120px : 210px; placeholder: "Search everything"; edited(t) => { root.searched(t); } accepted => { } } }
+                    Rectangle { width: 6px; }
+                    VerticalLayout { alignment: center; Quiet { text: "Activity"; clicked => { root.open-log(); } } }
+                    VerticalLayout { alignment: center; Quiet { text: "Settings"; clicked => { root.open-settings(); } } }
+                }
+                HorizontalLayout { height: 44px; padding-left: 40px; padding-right: 32px; spacing: 8px;
+                    Data { text: root.total == 0 ? "" : root.total == 1 ? "1 title" : root.total + " titles"; vertical-alignment: center; }
+                    Rectangle { width: 6px; }
+                    VerticalLayout { alignment: center; Quiet { text: "Sorted by " + root.sorts[root.sort].to-lowercase(); on: sort-menu.visible; clicked => { sort-menu.visible = !sort-menu.visible; } } }
+                    VerticalLayout { alignment: center; Quiet { text: root.desc ? "↓" : "↑"; clicked => { root.flip-desc(); } } }
+                    Rectangle { horizontal-stretch: 1; }
+                    // "I have ... minutes"
+                    Data { text: root.have < 5 ? "I have all the time" : "I have " + round(root.have) + " minutes"; vertical-alignment: center; color: root.have < 5 ? T.dim : T.ink; }
+                    Rectangle { width: 170px;
+                        track := Rectangle { height: 3px; border-radius: 1px; background: T.line; Rectangle { x: 0; width: parent.width * min(1, root.have / 180); background: T.light; } }
+                        Rectangle { x: (parent.width - 14px) * min(1, root.have / 180); width: 14px; height: 14px; border-radius: 7px; background: T.ink; }
+                        accessible-role: slider; accessible-label: "Minutes I have"; accessible-value: root.have;
+                        sl := TouchArea { mouse-cursor: pointer; function set() { root.have = round(max(0, min(180, self.mouse-x / self.width * 180)) / 5) * 5; } moved => { self.set(); } clicked => { self.set(); } } }
+                    Rectangle { width: 4px; }
+                    VerticalLayout { alignment: center; Quiet { text: "Pick for me"; clicked => { root.surprise(); } } }
+                    if root.spines: VerticalLayout { alignment: center; Segments { options: ["By runtime", "By size"]; current: root.spine-by; picked(i) => { root.set-spine-by(i); } } }
+                    VerticalLayout { alignment: center; Segments { options: ["Covers", "Spines"]; current: root.spines ? 1 : 0; picked(i) => { root.set-view(i == 1); } } }
+                }
+                shelf := ShelfView { vertical-stretch: 1; shelves: root.shelves; spines: root.spines; cover-width: root.cover-width; have-minutes: root.have < 5 ? 0 : round(root.have);
+                    open(i) => { root.open(i); } hover(i) => { root.hover(i); } need(i) => { root.need(i); } }
+                // the placard
+                Rectangle { height: 58px; background: #0d1413b8; Rectangle { y: 0; height: 1px; background: T.glass.with-alpha(0.22); }
+                    HorizontalLayout { padding-left: 40px; padding-right: 32px; spacing: 18px;
+                        Text { text: root.plate-title; vertical-alignment: center; font-family: T.display; font-size: 20px; color: T.ink; overflow: elide; max-width: 420px; }
+                        Label { text: root.plate-line; vertical-alignment: center; color: T.ink; }
+                        Data { text: root.plate-more; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                        Data { text: root.status; vertical-alignment: center; horizontal-alignment: right; }
+                        if root.need-key: VerticalLayout { alignment: center; Quiet { text: "Add a key for movie posters"; on: true; clicked => { root.section = 1; root.open-settings(); } } }
+                        if root.review-count > 0: VerticalLayout { alignment: center; Quiet { text: "Check " + root.review-count + (root.review-count == 1 ? " match" : " matches"); on: true; clicked => { root.review(); } } }
+                        VerticalLayout { alignment: center; Quiet { text: "Scan now"; clicked => { root.scan(); } } } } }
+            }
+            if root.empty-title != "": VerticalLayout { width: 560px; height: 260px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; spacing: 14px; alignment: center;
+                Title { text: root.empty-title; font-size: 34px; horizontal-alignment: center; wrap: word-wrap; }
+                Text { text: root.empty-text; font-family: T.text; font-size: 15px; color: T.dim; wrap: word-wrap; horizontal-alignment: center; }
+                HorizontalLayout { alignment: center; if root.empty-action != "": Btn { text: root.empty-action; primary: true; height: 42px; clicked => { root.empty-act(); } } } }
+            if sort-menu.visible: TouchArea { clicked => { sort-menu.visible = false; } }
+            sort-menu := Menu { visible: false; x: 100px; y: 106px; options: root.sorts; current: root.sort; picked(i) => { self.visible = false; root.set-sort(i); } }
+        }
+        if root.page == "info": InfoView { info: root.info; seasons: root.seasons; films: root.films; ribbon: root.ribbon; season: root.season; deep: root.deep; specs: root.specs; paths: root.paths; deepen => { root.deep = !root.deep; root.deepen(); } show-file(i) => { root.show-file(i); }
+            back => { root.page = "shelf"; root.focus-shelf(); } play(i) => { root.play(i); } play-start => { root.play-start(); } pick-season(i) => { root.pick-season(i); }
+            toggle(i, w) => { root.toggle-file(i, w); } toggle-season(i, w) => { root.toggle-season(i, w); } toggle-all(w) => { root.toggle-all(w); }
+            fix => { root.fix-match(); } poster => { root.pick-poster(); } reveal => { root.reveal(); } rename(i) => { root.rename-file(i); } remove-file(i) => { root.remove-file(i); } remove-season(i) => { root.remove-season(i); } remove-entry => { root.remove-entry(); } }
+        if root.page == "settings": SettingsView { sections: root.sections; section <=> root.section; settings: root.settings; tabs: root.tab-edits; files: root.files; file <=> root.file; body <=> root.body; body-dirty: root.body-dirty;
+            back => { root.page = root.before; root.focus-shelf(); } pick(i) => { root.pick-section(i); } change(k, v) => { root.change(k, v); } act(k) => { root.act(k); }
+            add-tab => { root.add-tab(); } name-tab(i, n) => { root.name-tab(i, n); } kind-tab(i, k) => { root.kind-tab(i, k); } move-tab(i, d) => { root.move-tab(i, d); } remove-tab(i) => { root.remove-tab(i); } add-folder(i) => { root.add-folder(i); } remove-folder(i) => { root.remove-folder(i); }
+            pick-file(i) => { root.pick-file(i); } save-file => { root.save-file(); } edited => { root.body-dirty = true; } }
+        if root.page == "log": LogView { lines: root.lines; back => { root.page = root.before; root.focus-shelf(); } undo(i) => { root.undo(i); } errors => { root.open-errors(); } }
+        if root.dialog != "": Dialog { kind: root.dialog; heading: root.dlg-heading; message: root.dlg-message; warning: root.dlg-warning; action: root.dlg-action; offer-arr: root.dlg-arr-offer; arr <=> root.dlg-arr; input <=> root.dlg-input; input2 <=> root.dlg-input2; found: root.found; searching: root.searching;
+            cancel => { root.dlg-cancel(); root.dialog = ""; root.focus-shelf(); } confirm => { root.dlg-accept(); } search => { root.dlg-search(); } choose(i) => { root.dlg-choose(i); } }
+        if root.page != "shelf": Grip { x: 130px; y: 0; width: parent.width - 280px; height: 28px; act(a) => { root.win-act(a); } }
+        if root.page == "info": Rectangle { x: parent.width - 146px; y: 14px; width: 132px; height: 38px; border-radius: 19px; background: #0d1413a0; }
+        WinBtns { x: parent.width - 142px; y: 16px; width: 124px; height: 34px; full: root.full; act(a) => { root.win-act(a); } }
+        if root.toast != "": Rectangle { width: min(parent.width - 60px, tl.preferred-width + 40px); height: 46px; x: (parent.width - self.width) / 2; y: parent.height - 122px; border-radius: 10px; background: T.ink; tl := Text { text: root.toast; color: T.wall; font-family: T.text; font-size: 14px; font-weight: 600; } }
+    }
+    if root.playing: Rectangle { background: black; TouchArea { } }
+}
