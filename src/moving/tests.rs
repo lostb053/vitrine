@@ -182,3 +182,12 @@ fn done(l: &Lab) { ACTIVE.store(0, SeqCst); CANCEL.store(false, SeqCst); recover
         let End::Done(d) = run(&l.db, &p).unwrap() else { panic!() }; assert!(d.told.contains(says) && d.told.contains("by hand"), "{}", d.told); assert_eq!(got.lock().unwrap().len(), usize::from(name == "deaf")); l.moved(); assert!(l.db.logs(9).unwrap().iter().any(|x| x.kind == "Not changed"));
     }
 }
+#[test] fn a_move_that_never_began_leaves_the_title_free() {
+    let _t = TURN.lock(); let l = Lab::new("never", false); let p = l.plan().unwrap(); let id = begin(&l.db, &p).unwrap(); assert_eq!((l.open(), ACTIVE.load(SeqCst)), (1, id));
+    let e = forget(&l.db.lock(), id, anyhow!("The disk is full")); assert_eq!((e.to_string().as_str(), l.open(), ACTIVE.load(SeqCst)), ("The disk is full", 0, 0));
+    assert!(in_between(&l.db).unwrap().is_empty()); l.plan().unwrap(); l.untouched();
+}
+#[test] fn a_read_only_original_goes_too() {
+    let d = std::env::temp_dir().join(format!("vitrine-ro-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); std::fs::create_dir_all(&d).unwrap(); let f = d.join("a.nfo"); std::fs::write(&f, "x").unwrap();
+    std::process::Command::new("attrib").args(["+r", "+h"]).arg(&f).status().unwrap(); assert!(std::fs::remove_file(d.join("none")).is_err()); remove(&f).unwrap(); assert!(!f.exists()); let _ = std::fs::remove_dir_all(d);
+}

@@ -32,7 +32,7 @@ fn natural(f: &MediaFile, eps: &[&MediaFile]) -> usize {
     if eps.iter().all(|e| e.aired.is_empty()) { return eps.len(); }
     let Some(last) = eps.iter().rposition(|e| !e.aired.is_empty() && e.aired <= day) else { return 0 };
     // With only a year to go by, a whole season is let through rather than cut in two.
-    if day.ends_with("-99-99") { eps.iter().rposition(|e| e.season == eps[last].season).map_or(last, |i| i) + 1 } else { last + 1 }
+    if day.ends_with("-99-99") { eps.iter().rposition(|e| e.season == eps[last].season).unwrap_or(last) + 1 } else { last + 1 }
 }
 
 /// One file in watching order. `rank` sorts films and specials that share a spot.

@@ -106,9 +106,15 @@ const FILE_SQL: &str = "SELECT f.id,f.entry_id,f.folder_id,d.path,f.rel,f.size,f
  COALESCE(NULLIF(p.title,''),f.title),f.year,f.source,f.duration,f.info,f.position,f.played,f.watched,f.last_watched,d.online,COALESCE(p.plot,''),COALESCE(p.aired,''),f.released
  FROM files f JOIN folders d ON d.id=f.folder_id LEFT JOIN episodes p ON p.entry_id=f.entry_id AND p.season=f.season AND p.episode=f.episode ";
 fn file(r: &Row) -> rusqlite::Result<MediaFile> {
-    Ok(MediaFile { id: r.get(0)?, entry_id: r.get(1)?, folder_id: r.get(2)?, root: r.get(3)?, rel: r.get(4)?, size: r.get(5)?, mtime: r.get(6)?, added: r.get(7)?,
-        kind: r.get(8)?, season: r.get(9)?, episode: r.get(10)?, episode_end: r.get(11)?, title: r.get(12)?, year: r.get(13)?, source: r.get(14)?, duration: r.get(15)?,
-        info: r.get(16)?, position: r.get(17)?, played: r.get(18)?, watched: r.get(19)?, last_watched: r.get(20)?, online: r.get(21)?, plot: r.get(22)?, aired: r.get(23)?, released: r.get(24)?, place: None })
+    let mut f = MediaFile { id: r.get(0)?, entry_id: r.get(1)?, folder_id: r.get(2)?, root: r.get(3)?, rel: r.get(4)?, size: r.get(5)?, mtime: r.get(6)?, added: r.get(7)?,
+        kind: r.get(8)?, season: r.get(9)?, episode: r.get(10)?, episode_end: r.get(11)?, title: r.get(12)?, year: r.get(13)?, source: r.get(14)?, ..Default::default() };
+    history(&mut f, r)?;
+    Ok(f)
+}
+/// What is known about a file beyond its name: its length, how far it was watched, and what the lists say.
+fn history(f: &mut MediaFile, r: &Row) -> rusqlite::Result<()> {
+    f.duration = r.get(15)?; f.info = r.get(16)?; f.position = r.get(17)?; f.played = r.get(18)?; f.watched = r.get(19)?; f.last_watched = r.get(20)?;
+    f.online = r.get(21)?; f.plot = r.get(22)?; f.aired = r.get(23)?; f.released = r.get(24)?; Ok(())
 }
 
 impl Db {

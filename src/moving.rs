@@ -19,8 +19,12 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::SeqCst};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// Room left free on the drive a title goes to. Windows itself needs some to breathe.
-pub fn spare(letter: &str) -> i64 { let own = std::env::var("SystemDrive").unwrap_or_default(); if !own.is_empty() && own.eq_ignore_ascii_case(letter) { 10 << 30 } else { 1 << 30 } }
+pub fn spare(letter: &str) -> i64 { let own = std::env::var(SYSTEM_DRIVE).unwrap_or_default(); if !own.is_empty() && own.eq_ignore_ascii_case(letter) { 10 << 30 } else { 1 << 30 } }
 const CHUNK: usize = 4 << 20;
+/// Windows keeps the letter of its own drive here.
+const SYSTEM_DRIVE: &str = "SystemDrive";
+/// Debug builds wait this many milliseconds after every piece they copy.
+const SLOW: &str = "VITRINE_SLOW";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -195,9 +199,11 @@ pub fn stop() { for _ in 0..60 { QUEUE.lock().clear(); cancel(); if NOW.lock().i
 
 /// Adds a move to the line and works through it, one at a time. `tell` hears how each one ended.
 pub fn enqueue(db: Db, p: Plan, tell: impl Fn(&Plan, Result<End>) + Send + 'static) {
-    let mut now = NOW.lock(); QUEUE.lock().push_back(p);
-    if now.is_some() { return; }
-    *now = Some(Progress::default()); drop(now);
+    {
+        let mut now = NOW.lock(); QUEUE.lock().push_back(p);
+        if now.is_some() { return; }
+        *now = Some(Progress::default());
+    }
     std::thread::spawn(move || loop {
         let p = { let mut now = NOW.lock(); let Some(p) = QUEUE.lock().pop_front() else { *now = None; return }; *now = Some(start_of(&p)); CANCEL.store(false, SeqCst); p };
         awake(true); let r = run(&db, &p); awake(false); tell(&p, r);
@@ -239,7 +245,13 @@ fn give_way(busy: Instant) { if !WATCHED.lock().is_empty() { std::thread::sleep(
 fn begin(db: &Db, p: &Plan) -> Result<i64> {
     let _one = scan::COMPARING.lock(); let c = db.lock();
     c.execute("INSERT INTO moves(state,plan) VALUES('copying',?1)", [serde_json::to_string(p)?])?;
-    let id = c.last_insert_rowid(); ACTIVE.store(id, SeqCst); flush(&c)?; Ok(id)
+    let id = c.last_insert_rowid(); ACTIVE.store(id, SeqCst);
+    if let Err(e) = flush(&c) { return Err(forget(&c, id, e)); }
+    Ok(id)
+}
+/// Takes back a move that never began, so that its title isn't held up.
+fn forget(c: &rusqlite::Connection, id: i64, e: anyhow::Error) -> anyhow::Error {
+    ACTIVE.store(0, SeqCst); if let Err(x) = c.execute("DELETE FROM moves WHERE id=?1", [id]) { crate::note(&format!("taking back a move: {x}")); } e
 }
 /// Makes sure what was written to the library is on the disk before files are touched.
 fn flush(c: &rusqlite::Connection) -> Result<()> { c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?; Ok(()) }
@@ -248,9 +260,17 @@ fn copy_all(p: &Plan) -> Result<()> { for i in &p.items { copy(i).with_context(|
 
 fn copy(i: &Item) -> Result<()> {
     if let Some(d) = i.to.parent() { std::fs::create_dir_all(d)?; }
-    let tmp = part(&i.to); let mut src = File::open(&i.from)?; let meta = src.metadata()?;
-    let mut dst = OpenOptions::new().write(true).create_new(true).open(&tmp)?; dst.set_len(i.size as u64)?;
-    let (mut buf, mut sum, mut left) = (vec![0u8; CHUNK], Sha256::new(), i.size);
+    let tmp = part(&i.to); let sum = write(i, &tmp)?;
+    advance(0, true);
+    if digest(&tmp, i.size)? != sum { bail!("The copy doesn't match the original, so the drive may have a problem"); }
+    if !same(&i.from, i) { bail!("The file changed while it was copied"); }
+    rename_new(&tmp, &i.to)
+}
+/// Writes the copy under its temporary name, and gives the checksum of what was read.
+fn write(i: &Item, tmp: &Path) -> Result<Vec<u8>> {
+    let mut src = File::open(&i.from)?; let meta = src.metadata()?;
+    let mut dst = OpenOptions::new().write(true).create_new(true).open(tmp)?; dst.set_len(i.size as u64)?;
+    let (mut buf, mut sum, mut left) = (vec![0u8; CHUNK], Sha256::default(), i.size);
     loop {
         if CANCEL.load(SeqCst) { bail!("Cancelled"); }
         let t = Instant::now(); let n = src.read(&mut buf)?; if n == 0 { break; }
@@ -259,15 +279,12 @@ fn copy(i: &Item) -> Result<()> {
     }
     if left != 0 { bail!("The file changed while it was copied"); }
     let mut t = std::fs::FileTimes::new().set_modified(meta.modified()?); if let Ok(c) = meta.created() { t = t.set_created(c); }
-    dst.set_times(t)?; dst.sync_all()?; drop(dst);
-    advance(0, true);
-    if digest(&tmp, i.size)? != sum.finalize()[..] { bail!("The copy doesn't match the original, so the drive may have a problem"); }
-    if !same(&i.from, i) { bail!("The file changed while it was copied"); }
-    rename_new(&tmp, &i.to)
+    dst.set_times(t)?; dst.sync_all()?;
+    Ok(sum.finalize().to_vec())
 }
 fn advance(n: i64, finishing: bool) { if let Some(p) = NOW.lock().as_mut() { p.started.get_or_insert_with(Instant::now); p.done += n; p.finishing = finishing; } }
 /// Debug builds can copy slowly, to see what happens half way.
-fn slow() { if cfg!(debug_assertions) { if let Some(ms) = std::env::var("VITRINE_SLOW").ok().and_then(|s| s.parse().ok()) { std::thread::sleep(std::time::Duration::from_millis(ms)); } } }
+fn slow() { if cfg!(debug_assertions) { if let Some(ms) = std::env::var(SLOW).ok().and_then(|s| s.parse().ok()) { std::thread::sleep(std::time::Duration::from_millis(ms)); } } }
 
 /// Reads a file back from the drive itself, past Windows' memory of what was just written.
 fn digest(p: &Path, size: i64) -> Result<Vec<u8>> {
@@ -279,7 +296,7 @@ fn digest(p: &Path, size: i64) -> Result<Vec<u8>> {
 fn hash(mut f: File, size: i64) -> Result<Vec<u8>> {
     const SECTOR: usize = 4096; // such reads have to start and end on a sector, in memory too
     let mut raw = vec![0u8; CHUNK + SECTOR]; let at = raw.as_ptr().align_offset(SECTOR); let buf = &mut raw[at..at + CHUNK];
-    let (mut sum, mut got) = (Sha256::new(), 0);
+    let (mut sum, mut got) = (Sha256::default(), 0);
     while got < size {
         if CANCEL.load(SeqCst) { bail!("Cancelled"); }
         let t = Instant::now(); let n = f.read(buf)?; if n == 0 { break; }
@@ -341,16 +358,21 @@ fn finish(db: &Db, id: i64, p: &Plan) -> Result<Left> {
     }
     let dirs: BTreeSet<PathBuf> = p.items.iter().filter_map(|i| i.from.parent().map(Path::to_path_buf)).collect();
     for d in dirs.into_iter().rev() { if let Some(r) = p.roots.iter().find(|r| d.starts_with(r)) { empty(&d, r); } }
-    let c = db.lock(); let n = left.len();
-    if n == 0 && p.tell.is_some() { c.execute("UPDATE moves SET state='telling' WHERE id=?1", [id])?; } else if n == 0 { c.execute("DELETE FROM moves WHERE id=?1", [id])?; } else { c.execute("UPDATE moves SET plan=?2 WHERE id=?1", params![id, serde_json::to_string(&Plan { items: left, why: why.clone(), ..p.clone() })?])?; }
-    drop(c);
+    let n = left.len(); struck(db, id, p, &why, left)?;
     log(db, p)?; Ok(Left { count: n, why, ..Default::default() })
 }
+/// Notes what is still to be done for a move whose originals were removed, as far as they could be.
+fn struck(db: &Db, id: i64, p: &Plan, why: &str, left: Vec<Item>) -> Result<()> {
+    let c = db.lock(); let n = left.len();
+    if n == 0 && p.tell.is_some() { c.execute("UPDATE moves SET state='telling' WHERE id=?1", [id])?; } else if n == 0 { c.execute("DELETE FROM moves WHERE id=?1", [id])?; } else { c.execute("UPDATE moves SET plan=?2 WHERE id=?1", params![id, serde_json::to_string(&Plan { items: left, why: why.into(), ..p.clone() })?])?; }
+    Ok(())
+}
 fn empty(d: &Path, root: &Path) { ops::clear_empty(d.to_path_buf(), root); }
-#[allow(clippy::permissions_set_readonly_false)] // Windows only, where this is one flag on one file
+/// Removes a file, also one marked read-only.
 fn remove(p: &Path) -> std::io::Result<()> {
-    let mut m = std::fs::metadata(p)?.permissions();
-    if m.readonly() { m.set_readonly(false); std::fs::set_permissions(p, m)?; }
+    use std::os::windows::fs::MetadataExt; use windows::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_READONLY, FILE_FLAGS_AND_ATTRIBUTES};
+    let has = std::fs::metadata(p)?.file_attributes();
+    if has & FILE_ATTRIBUTE_READONLY.0 != 0 { unsafe { SetFileAttributesW(&wide(p), FILE_FLAGS_AND_ATTRIBUTES(has & !FILE_ATTRIBUTE_READONLY.0)) }?; }
     std::fs::remove_file(p)
 }
 fn log(db: &Db, p: &Plan) -> Result<()> {
@@ -416,27 +438,34 @@ fn drop_row(db: &Db, id: i64) -> Result<()> { db.lock().execute("DELETE FROM mov
 
 fn settle(db: &Db, id: i64) -> Result<()> {
     let Some((_, state, p)) = rows(db)?.into_iter().find(|r| r.0 == id) else { return Ok(()) };
-    if state == State::Telling { return Ok(()); }
     let (p, from, to) = located(p);
-    if state == State::Removing {
-        if from && to { finish(db, id, &p)?; }
-        // The shelf gave that folder up, so the originals are what's left of the title.
-        else if !to && !known(db, &p)? { drop_row(db, id)?; }
-        return Ok(());
-    }
+    match state { State::Telling => Ok(()), State::Removing => go_on(db, id, &p, from, to), _ => undo(db, id, state, &p, from, to) }
+}
+/// The library already points at the copies: the originals still have to go.
+fn go_on(db: &Db, id: i64, p: &Plan, from: bool, to: bool) -> Result<()> {
+    if from && to { finish(db, id, p)?; }
+    // The shelf gave that folder up, so the originals are what's left of the title.
+    else if !to && !known(db, p)? { drop_row(db, id)?; }
+    Ok(())
+}
+/// The library still points at the originals: the copies go, unless they are all there is.
+fn undo(db: &Db, id: i64, state: State, p: &Plan, from: bool, to: bool) -> Result<()> {
     if to { for i in &p.items { let _ = std::fs::remove_file(part(&i.to)); } }
     if !(from && to) {
         // With the originals away the finished copies may be all there is, so they are left for the shelf to find. With the target away there is only something to tidy up some day.
         if to && state == State::Clearing { return drop_row(db, id); }
         db.lock().execute("UPDATE moves SET state='clearing' WHERE id=?1", [id])?; return Ok(());
     }
-    if state == State::Copying && p.items.iter().any(|i| !whole(&i.from, i)) && p.items.iter().all(|i| whole(&i.to, i)) { commit(db, id, &p)?; finish(db, id, &p)?; return Ok(()); }
+    if state == State::Copying && p.items.iter().any(|i| !whole(&i.from, i)) && p.items.iter().all(|i| whole(&i.to, i)) { commit(db, id, p)?; finish(db, id, p)?; return Ok(()); }
+    clear_copies(db, p);
+    drop_row(db, id)
+}
+fn clear_copies(db: &Db, p: &Plan) {
     for i in &p.items {
         let own = placed(db, i, &i.from); // never the copy itself, should the library have found it there
         if low(&own) != low(&i.to) && whole(&own, i) && same(&i.to, i) { let _ = std::fs::remove_file(&i.to); }
     }
     for d in p.made.iter().rev() { let _ = std::fs::remove_dir(d); }
-    drop_row(db, id)
 }
 fn known(db: &Db, p: &Plan) -> Result<bool> {
     let c = db.lock();

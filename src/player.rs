@@ -64,28 +64,11 @@ impl Player {
         let (tx, rx) = crossbeam_channel::unbounded::<f64>();
         let signal = Arc::new(signal);
 
-        let mut extra = set.extra.clone();
-        extra.push(format!("--volume={}", db.num("volume").clamp(0.0, 400.0)));
-        if !entry.alang.is_empty() { extra.push(format!("--alang={}", entry.alang)); }
-        if entry.slang == "no" { extra.push("--sid=no".into()); } else if !entry.slang.is_empty() { extra.push(format!("--slang={}", entry.slang)); }
-        if set.full { extra.push("--fullscreen=yes".into()); }
-        if !db.on("autoplay") { extra.push("--keep-open=always".into()); }
-
         let (st, d, sg, cl) = (state.clone(), db.clone(), signal.clone(), closing.clone());
-        let mpv = Mpv::start(set.exe, set.config, Some(set.wid), &extra, move |e| on_event(e, &st, &d, &*sg, &cl, &tx))?;
+        let mpv = Mpv::start(set.exe, set.config, Some(set.wid), &options(db, &set, entry), move |e| on_event(e, &st, &d, &*sg, &cl, &tx))?;
 
-        let c = entry.color; let bgr = format!("{:02X}{:02X}{:02X}", c & 255, (c >> 8) & 255, (c >> 16) & 255);
-        let gaps = crate::next::gaps(&files, &db.listing(entry.id)?, !db.on("skip_specials"), &q);
-        let left = |g: &Option<crate::next::Gap>| match g { Some(crate::next::Gap::Missing(c, _)) => format!("{c} missing"), Some(crate::next::Gap::Away(c, _)) => format!("{c} unplugged"), None => String::default() };
-        let items: Vec<Value> = q.iter().zip(&gaps).map(|(f, g)| json!({"gap": left(g), "label": label(f), "title": if f.title.is_empty() && f.kind != "episode" { stem(f) } else { f.title.clone() }, "show": entry.title, "season": f.season.unwrap_or(-1), "dur": f.duration, "watched": f.watched})).collect();
-        mpv.set("user-data/vitrine", json!({"queue": items, "accent": if c == 0 { "BFD68F".into() } else { bgr }, "upnext": db.num("upnext"), "autoplay": db.on("autoplay"), "full": set.full}))?;
-        for (i, f) in q.iter().enumerate() {
-            let mut o = serde_json::Map::new();
-            o.insert("force-media-title".into(), json!(format!("{} \u{2013} {}", entry.title, label(f))));
-            if f.position > 5.0 && !(from_start && i == at) { o.insert("start".into(), json!(format!("{:.2}", f.position))); }
-            mpv.cmd(json!({"name": "loadfile", "url": f.path().to_string_lossy(), "flags": "append", "options": o}))?;
-        }
-        mpv.set("playlist-pos", json!(at))?;
+        mpv.set("user-data/vitrine", overlay(db, entry, &files, &q, set.full)?)?;
+        load(&mpv, entry, &q, at, from_start)?;
 
         // Thumbnails are fetched on their own thread; only the newest request matters.
         let (th, m2, st2, exe, cache) = (thumbs.clone(), mpv.clone(), state.clone(), set.exe.to_path_buf(), set.cache.to_path_buf());
@@ -109,6 +92,34 @@ impl Player {
         self.mpv.quit();
         self.thumbs.lock().take();
     }
+}
+/// What mpv is started with besides its config files.
+fn options(db: &Db, set: &Setup, entry: &Entry) -> Vec<String> {
+    let mut extra = set.extra.clone();
+    extra.push(format!("--volume={}", db.num("volume").clamp(0.0, 400.0)));
+    if !entry.alang.is_empty() { extra.push(format!("--alang={}", entry.alang)); }
+    if entry.slang == "no" { extra.push("--sid=no".into()); } else if !entry.slang.is_empty() { extra.push(format!("--slang={}", entry.slang)); }
+    if set.full { extra.push("--fullscreen=yes".into()); }
+    if !db.on("autoplay") { extra.push("--keep-open=always".into()); }
+    extra
+}
+/// What the controls on the video show: the queue, and how it should look.
+fn overlay(db: &Db, entry: &Entry, files: &[MediaFile], q: &[MediaFile], full: bool) -> Result<Value> {
+    let c = entry.color; let bgr = format!("{:02X}{:02X}{:02X}", c & 255, (c >> 8) & 255, (c >> 16) & 255);
+    let gaps = crate::next::gaps(files, &db.listing(entry.id)?, !db.on("skip_specials"), q);
+    let left = |g: &Option<crate::next::Gap>| match g { Some(crate::next::Gap::Missing(c, _)) => format!("{c} missing"), Some(crate::next::Gap::Away(c, _)) => format!("{c} unplugged"), None => String::default() };
+    let items: Vec<Value> = q.iter().zip(&gaps).map(|(f, g)| json!({"gap": left(g), "label": label(f), "title": if f.title.is_empty() && f.kind != "episode" { stem(f) } else { f.title.clone() }, "show": entry.title, "season": f.season.unwrap_or(-1), "dur": f.duration, "watched": f.watched})).collect();
+    Ok(json!({"queue": items, "accent": if c == 0 { "BFD68F".into() } else { bgr }, "upnext": db.num("upnext"), "autoplay": db.on("autoplay"), "full": full}))
+}
+/// Lines the files up in mpv and starts at one of them.
+fn load(mpv: &Mpv, entry: &Entry, q: &[MediaFile], at: usize, from_start: bool) -> Result<()> {
+    for (i, f) in q.iter().enumerate() {
+        let mut o = serde_json::Map::new();
+        o.insert("force-media-title".into(), json!(format!("{} \u{2013} {}", entry.title, label(f))));
+        if f.position > 5.0 && !(from_start && i == at) { o.insert("start".into(), json!(format!("{:.2}", f.position))); }
+        mpv.cmd(json!({"name": "loadfile", "url": f.path().to_string_lossy(), "flags": "append", "options": o}))?;
+    }
+    mpv.set("playlist-pos", json!(at))
 }
 fn stem(f: &MediaFile) -> String { Path::new(&f.rel).file_stem().map(|s| s.to_string_lossy().into()).unwrap_or_default() }
 

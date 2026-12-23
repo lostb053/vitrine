@@ -141,7 +141,7 @@ pub mod tests {
             let mut c = c.unwrap(); let mut b = [0u8; 4096]; let mut r = String::default();
             loop {
                 let n = c.read(&mut b).unwrap(); r += &String::from_utf8_lossy(&b[..n]); if n == 0 { break; }
-                if let Some((h, body)) = r.split_once("\r\n\r\n") { let len = h.to_lowercase().split_once("content-length: ").and_then(|x| x.1.split("\r\n").next()?.parse::<usize>().ok()).unwrap_or(0); if body.len() >= len { break; } }
+                if let Some((h, body)) = r.split_once("\r\n\r\n") { let len = h.to_lowercase().split_once("content-length: ").and_then(|x| x.1.lines().next()?.parse::<usize>().ok()).unwrap_or(0); if body.len() >= len { break; } }
             }
             let line = r.lines().next().unwrap_or("").to_string(); let sent = r.split_once("\r\n\r\n").map(|x| x.1.to_string()).unwrap_or_default(); if !line.starts_with("GET") { g.lock().unwrap().push(format!("{line}|{sent}")); }
             assert!(r.to_lowercase().contains("x-api-key: k"), "{r}"); if !sent.is_empty() { assert!(r.to_lowercase().contains("content-type: application/json")); }
