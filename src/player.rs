@@ -34,12 +34,13 @@ pub fn queue(files: &[MediaFile], start: Option<i64>, specials: bool) -> (Vec<Me
     (q, at)
 }
 
+/// What was watched last, wholly or in part.
+pub fn latest(q: &[MediaFile]) -> Option<usize> { q.iter().enumerate().filter(|(_, f)| f.last_watched > 0 && (f.watched || f.position > 0.0)).max_by_key(|(i, f)| (f.last_watched, *i)).map(|x| x.0) }
 /// Where "Continue" goes: the half-watched file touched last, else the one after the last watched, else the start.
 pub fn resume_point(q: &[MediaFile]) -> usize {
-    let latest = q.iter().enumerate().filter(|(_, f)| f.last_watched > 0 && (f.watched || f.position > 0.0)).max_by_key(|(i, f)| (f.last_watched, *i));
-    match latest {
-        Some((i, f)) if !f.watched => i,
-        Some((i, _)) => (i + 1..q.len()).chain(0..i).find(|n| !q[*n].watched).unwrap_or(0),
+    match latest(q) {
+        Some(i) if !q[i].watched => i,
+        Some(i) => (i + 1..q.len()).chain(0..i).find(|n| !q[*n].watched).unwrap_or(0),
         None => q.iter().position(|f| !f.watched).unwrap_or(0),
     }
 }
@@ -74,7 +75,9 @@ impl Player {
         let mpv = Mpv::start(set.exe, set.config, Some(set.wid), &extra, move |e| on_event(e, &st, &d, &*sg, &cl, &tx))?;
 
         let c = entry.color; let bgr = format!("{:02X}{:02X}{:02X}", c & 255, (c >> 8) & 255, (c >> 16) & 255);
-        let items: Vec<Value> = q.iter().map(|f| json!({"label": label(f), "title": if f.title.is_empty() && f.kind != "episode" { stem(f) } else { f.title.clone() }, "show": entry.title, "season": f.season.unwrap_or(-1), "dur": f.duration, "watched": f.watched})).collect();
+        let gaps = crate::next::gaps(&files, &db.listing(entry.id)?, !db.on("skip_specials"), &q);
+        let left = |g: &Option<crate::next::Gap>| match g { Some(crate::next::Gap::Missing(c, _)) => format!("{c} missing"), Some(crate::next::Gap::Away(c, _)) => format!("{c} unplugged"), None => String::default() };
+        let items: Vec<Value> = q.iter().zip(&gaps).map(|(f, g)| json!({"gap": left(g), "label": label(f), "title": if f.title.is_empty() && f.kind != "episode" { stem(f) } else { f.title.clone() }, "show": entry.title, "season": f.season.unwrap_or(-1), "dur": f.duration, "watched": f.watched})).collect();
         mpv.set("user-data/vitrine", json!({"queue": items, "accent": if c == 0 { "BFD68F".into() } else { bgr }, "upnext": db.num("upnext"), "autoplay": db.on("autoplay"), "full": set.full}))?;
         for (i, f) in q.iter().enumerate() {
             let mut o = serde_json::Map::new();

@@ -1,6 +1,6 @@
 //! Things that change files: delete, rename, and undoing them. Every one is written to the activity log.
 use crate::db::{Db, Entry, MediaFile};
-use crate::meta::Arr;
+use crate::arr;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::json;
 use std::collections::HashSet;
@@ -51,7 +51,7 @@ pub fn clear_empty(mut d: PathBuf, root: &Path) {
 }
 
 /// Recycles (or, only when the person agreed to it, permanently deletes) the given library files.
-pub fn delete(db: &Db, e: &Entry, files: &[MediaFile], what: &str, permanent: bool, arr: bool) -> Result<Outcome> {
+pub fn delete(db: &Db, e: &Entry, files: &[MediaFile], what: &str, permanent: bool, tidy: bool) -> Result<Outcome> {
     if files.is_empty() { bail!("There are no files to delete."); } still(db, e.id)?;
     let mut out = Outcome { done: 0, size: 0, failed: vec![] };
     let (mut gone, mut bin, mut ids, mut dirs) = (vec![], Vec::<PathBuf>::new(), vec![], HashSet::new());
@@ -79,28 +79,19 @@ pub fn delete(db: &Db, e: &Entry, files: &[MediaFile], what: &str, permanent: bo
         let list = gone.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n");
         db.log("Deleted", &format!("{what}{}", if permanent { " (permanently)" } else { " (to Recycle Bin)" }), &list, out.size, &undo)?;
     }
-    if arr && out.failed.is_empty() {
-        match forget_in_arr(db, &gone[0]) {
-            Ok(Some(n)) => { db.log("Removed", &format!("{} from {n}", e.title), "The files themselves were handled by Vitrine.", 0, "")?; }
-            Ok(None) => out.failed.push("Sonarr/Radarr doesn't list this title, so nothing was removed there".into()),
+    if tidy && out.failed.is_empty() {
+        match arr::each(db, e, &gone[0], |a, i| a.forget(i)) {
+            Ok(n) if !n.is_empty() => { db.log("Removed", &format!("{} from {}", e.title, n.join(" and ")), "The files themselves were handled by Vitrine.", 0, "")?; }
+            Ok(_) => out.failed.push("Sonarr/Radarr doesn't list this title, so nothing was removed there".into()),
             Err(x) => out.failed.push(format!("Sonarr/Radarr: {x:#}")),
         }
     }
     Ok(out)
 }
 
-fn with_arr<R>(db: &Db, file: &Path, f: impl Fn(&Arr, i64) -> Result<R>) -> Result<Option<(&'static str, R)>> {
-    for son in [true, false] {
-        let Some(a) = Arr::new(db, son) else { continue };
-        let l = a.list()?;
-        if let Some(id) = Arr::owner(&l, file).and_then(|v| v["id"].as_i64()) { return Ok(Some((a.name(), f(&a, id)?))); }
-    }
-    Ok(None)
-}
-/// Which of Sonarr and Radarr has this file, if any.
-pub fn managed(db: &Db, file: &Path) -> Result<Option<String>> { Ok(with_arr(db, file, |_, _| Ok(()))?.map(|x| x.0.into())) }
+/// Which Sonarrs and Radarrs manage this title.
+pub fn managed(db: &Db, entry: i64, file: &Path) -> Result<Vec<String>> { match db.entry(entry)? { Some(e) => arr::each(db, &e, file, |_, _| Ok(())), None => Ok(vec![]) } }
 fn still(db: &Db, entry: i64) -> Result<()> { if crate::moving::busy(db, entry)? { bail!("That title is being moved to another drive. Wait for it or cancel the move first."); } Ok(()) }
-fn forget_in_arr(db: &Db, file: &Path) -> Result<Option<&'static str>> { Ok(with_arr(db, file, |a, i| a.forget(i))?.map(|x| x.0)) }
 
 /// The folder as the Recycle Bin records it, which differs when the path goes through a link or a short name (`RUNNER~1`).
 fn real_folder(file: &Path) -> PathBuf {
@@ -134,9 +125,10 @@ pub fn rename(db: &Db, f: &MediaFile, name: &str) -> Result<()> {
     let rel = to.strip_prefix(&f.root)?.to_string_lossy().to_string();
     db.lock().execute("UPDATE files SET rel=?2 WHERE id=?1", rusqlite::params![f.id, rel])?;
     db.log("Renamed", &format!("{old} to {name}"), &from.parent().map(|p| p.display().to_string()).unwrap_or_default(), 0, &json!({"op": "rename", "id": f.id, "moves": moves}).to_string())?;
-    if let Err(e) = with_arr(db, &to, |a, i| a.rescan(i)) { crate::note(&format!("rescan after rename: {e:#}")); }
+    if let Err(e) = managed_rescan(db, f.entry_id, &to) { crate::note(&format!("rescan after rename: {e:#}")); }
     Ok(())
 }
+fn managed_rescan(db: &Db, entry: i64, file: &Path) -> Result<()> { if let Some(e) = db.entry(entry)? { arr::each(db, &e, file, |a, i| a.rescan(i))?; } Ok(()) }
 fn do_moves(m: &[(PathBuf, PathBuf)]) -> Result<()> {
     for (a, b) in m {
         // Changing only letter case is the same file on Windows.

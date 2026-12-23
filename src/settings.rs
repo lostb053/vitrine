@@ -1,5 +1,5 @@
 //! What the settings page shows. Each row is data; the page draws them all the same way.
-use crate::{db::Db, meta, update};
+use crate::{arr, db::Db, meta, update};
 use slint::{ModelRc, SharedString, VecModel};
 
 pub const SECTIONS: &[&str] = &["Shelves", "Library", "Look", "Playback", "Video", "Audio", "Subtitles", "Sonarr and Radarr", "Player files", "Updates and backup", "About"];
@@ -12,6 +12,16 @@ fn choice(k: &str, label: &str, help: &str, value: String, opts: &[(&str, &str)]
     crate::Setting { options: m(|o| o.0.into()), values: m(|o| o.1.into()), current: opts.iter().position(|o| o.1 == value).map_or(-1, |i| i as i32), ..row(k, label, help, "choice", value.clone(), "") }
 }
 
+/// Address and key of every Sonarr and Radarr. Those after the first also have a name, and can be removed.
+fn arr_rows(db: &Db) -> Vec<crate::Setting> {
+    arr::ids(db).iter().flat_map(|id| {
+        let (n, k) = (arr::name(db, id), |x: &str| format!("{id}_{x}")); let app = arr::usual_name(&id[..6]); let port = if app == "Sonarr" { "8989" } else { "7878" }; let more = id.len() > 6; let mut v = vec![];
+        if more { v.push(row(&k("name"), &format!("{}, name", arr::usual_name(id)), "Shown wherever Vitrine mentions it.", "text", db.get(&k("name")), &arr::usual_name(id))); }
+        v.push(row(&k("url"), &format!("{n} address"), "", "text", db.get(&k("url")), &format!("http://localhost:{port}"))); v.push(row(&k("key"), &format!("{n} key"), &format!("In {app}: Settings, General, API Key."), "secret", db.get(&k("key")), "Paste it here"));
+        if more { v.push(row(&format!("arr-remove {id}"), &format!("Remove {n}"), "", "button", String::default(), "Remove")); }
+        v
+    }).collect()
+}
 fn order(db: &Db) -> crate::Setting {
     let o = meta::order(db);
     let m = |v: Vec<SharedString>| ModelRc::new(VecModel::from(v));
@@ -68,13 +78,12 @@ pub fn rows(db: &Db, section: i32, mpv: &str) -> Vec<crate::Setting> {
             num("mpv.subpos", "Height on screen", "100 is the bottom, lower numbers move it up.", ""),
             choice("mpv.subback", "Style", "Applies to plain subtitles.", g("mpv.subback"), &[("Outline", "outline"), ("Shadow", "shadow"), ("Box", "box")]),
         ],
-        "Sonarr and Radarr" => vec![
-            txt("sonarr_url", "Sonarr address", "", "http://localhost:8989"), sec("sonarr_key", "Sonarr key", "In Sonarr: Settings, General, API Key."),
-            txt("radarr_url", "Radarr address", "", "http://localhost:7878"), sec("radarr_key", "Radarr key", "In Radarr: Settings, General, API Key."),
+        "Sonarr and Radarr" => { let mut v = arr_rows(db); v.extend([
+            btn("arr-add sonarr", "One more Sonarr", "If you run several, such as one for anime. Each title remembers which one manages it.", "Add Sonarr"), btn("arr-add radarr", "One more Radarr", "", "Add Radarr"),
             btn("arr-detect", "Keys on this PC", "Reads both keys from Sonarr's and Radarr's own settings files.", "Find keys"),
             btn("arr-test", "Connection", "Titles they manage are matched exactly.", "Test"),
             tog("arr_delete", "Also remove titles there when I delete them", "This only sets the starting position of the switch in the delete window."),
-        ],
+        ]); v }
         "Updates and backup" => vec![
             btn("mpv-update", "mpv", &format!("Vitrine's own copy: {mpv}"), "Update mpv"), btn("mpv-rollback", "Previous mpv", "Goes back to the build used before the last update.", "Go back"),
             btn("app-update", "Vitrine", &format!("Version {}", env!("CARGO_PKG_VERSION")), "Check for updates"),

@@ -60,6 +60,9 @@ pub fn refresh(db: &Db) -> Result<()> {
     Ok(())
 }
 
+/// What people call the drive that a shelf folder is on.
+pub fn called(db: &Db, folder: i64) -> String { db.folders(None).ok().and_then(|v| { let id = id(v.iter().find(|f| f.id == folder)?); all(db).ok()?.into_iter().find(|s| s.disk.id == id).map(|s| s.name()) }).unwrap_or_else(|| "a drive".into()) }
+
 /// A title on one drive.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Held { pub entry: i64, pub size: i64, pub count: i64 }

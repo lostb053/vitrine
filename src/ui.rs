@@ -23,7 +23,7 @@ const KEEP: usize = 150;
 
 /// One title's files, agreed to be deleted.
 struct Doomed { entry: i64, files: Vec<i64>, what: String, permanent: bool }
-enum Pending { None, Delete(Vec<Doomed>, String), Rename(i64), Place(i64), Tab(i64), Folder(i64), Move(Box<moving::Plan>), Quit, Reset, Restore(std::path::PathBuf), Update(update::Update) }
+enum Pending { None, Delete(Vec<Doomed>, String), Rename(i64), Place(i64), Tab(i64), Folder(i64), Move(Box<moving::Plan>), Arr(String), Play(i64), Quit, Reset, Restore(std::path::PathBuf), Update(update::Update) }
 
 struct Ui {
     app: App, cx: Cx, tabs: Vec<Tab>, tab: i64, query: String, entries: Vec<Entry>, order: Vec<i64>, rows: Vec<Rc<VecModel<Card>>>, at: HashMap<i64, (usize, usize)>, cols: usize, sig: u64,
@@ -114,7 +114,7 @@ impl Ui {
         self.app.set_tab(self.tab as i32);
         let plain: HashSet<i64> = self.tabs.iter().filter(|t| t.kind == "plain").map(|t| t.id).collect();
         self.app.set_review_count(self.entries.iter().filter(|e| e.matched == "review" && !plain.contains(&e.tab_id)).count() as i32);
-        self.app.set_need_key(self.cur_tab().is_some_and(|t| t.kind == "movies") && d.get("tmdb_key").is_empty() && d.get("radarr_key").is_empty());
+        self.app.set_need_key(self.cur_tab().is_some_and(|t| t.kind == "movies") && d.get("tmdb_key").is_empty() && !arr::all(&d).iter().any(|a| !a.sonarr));
         self.arrange();
     }
     /// New data arrived in the background: refresh in place without losing the scroll position.
@@ -233,10 +233,9 @@ impl Ui {
         let d = self.db();
         let Ok(Some(e)) = d.entry(self.entry) else { self.entry = 0; if self.app.get_page() == "info" { self.app.set_page("shelf".into()); self.app.invoke_focus_shelf(); } return };
         let files = d.files(e.id).unwrap_or_default();
-        let (q, at) = player::queue(&files, None, !d.on("skip_specials"));
-        let next = q.get(at).cloned();
+        let ahead = self.ahead(&d, &files); let next = ahead.0.play.clone();
         let begun = files.iter().any(|f| f.watched || f.position > 0.0);
-        let play = play_label(next.as_ref(), begun);
+        let play = play_label(&ahead.0, begun);
         let info: serde_json::Value = files.iter().find(|f| !f.info.is_empty()).and_then(|f| serde_json::from_str(&f.info).ok()).unwrap_or_default();
         let seasons = season_numbers(&files);
         if !seasons.contains(&self.season) { self.season = next.as_ref().and_then(|n| n.season).filter(|s| seasons.contains(s)).or(seasons.first().copied()).unwrap_or(-1); }
@@ -246,7 +245,7 @@ impl Ui {
         let back = if same && old.has_backdrop { Some(old.backdrop.clone()) } else if e.backdrop.is_empty() { None } else { faded(&art.join(&e.backdrop)) };
         self.app.set_info(Info { id: e.id as i32, title: e.title.as_str().into(), meta: facts(&e).into(), plot: e.plot.as_str().into(), genres: e.genres.as_str().into(), people: e.people.as_str().into(), source: e.provider.as_str().into(), size: size(e.size).into(), runtime: time(e.duration).into(), count: contents.into(),
             video: video_label(&info["video"]).into(), audio: tracks(&info["audio"], true).into(), subs: tracks(&info["subs"], false).into(), drive: e.drives.as_str().into(), poster: self.images.get(&e.id).map(|i| i.1.clone()).unwrap_or_default(), has_backdrop: back.is_some(), backdrop: back.unwrap_or_default(),
-            glow: if e.poster.is_empty() { Image::default() } else { load(&meta::glow_name(&e.poster)).unwrap_or_default() }, color: rgb(e.color), play: play.into(), offline: !e.online, watched_all: e.count > 0 && e.watched == e.count, matched: e.matched.as_str().into() });
+            glow: if e.poster.is_empty() { Image::default() } else { load(&meta::glow_name(&e.poster)).unwrap_or_default() }, color: rgb(e.color), play: play.into(), offline: !e.online, watched_all: e.count > 0 && e.watched == e.count, matched: e.matched.as_str().into(), gap: ahead.1.as_str().into(), stuck: next.is_none() && !ahead.1.is_empty() });
         self.deepen(&files); self.show_order(&files);
         let hide = d.on("hide_spoilers"); let now = next.map_or(0, |n| n.id);
         let show = seasons.iter().any(|s| *s > 0);
@@ -256,6 +255,20 @@ impl Ui {
         self.app.set_ribbon(model(files.iter().filter(|f| f.kind == "episode" && f.season == Some(self.season)).map(conv).collect()));
         self.app.set_films(model(files.iter().filter(|f| f.kind != "episode").map(conv).collect()));
         self.app.set_season(self.season);
+    }
+    /// What "Continue" plays, and a sentence if something should have come before it.
+    fn ahead(&self, d: &Db, files: &[MediaFile]) -> (next::Next, String) {
+        let n = next::next(files, &d.listing(self.entry).unwrap_or_default(), !d.on("skip_specials"), &chrono::Local::now().format("%Y-%m-%d").to_string());
+        let said = n.gap.as_ref().map(|g| next::words(g, &if let next::Gap::Away(_, f) = g { crate::disks::called(d, *f) } else { String::default() })).unwrap_or_default(); (n, said)
+    }
+    /// "Continue" from anywhere. The title's page already says when an episode is left out; elsewhere it's asked first.
+    fn go_on(&mut self) {
+        let d = self.db(); let (n, said) = self.ahead(&d, &d.files(self.entry).unwrap_or_default());
+        match n.play {
+            None if !said.is_empty() => self.say(&said),
+            Some(f) if !said.is_empty() && !n.done && self.app.get_page() != "info" => { let l = player::label(&f); self.ask("confirm", &format!("Skip to {l}?"), &said, "", &format!("Play {l}"), Pending::Play(f.id)); }
+            f => self.play(f.map(|f| f.id), false),
+        }
     }
     fn play(&mut self, file: Option<i64>, from_start: bool) {
         if self.player.is_some() || self.app.get_playing() { return; }
@@ -321,7 +334,7 @@ impl Ui {
         let mut msg = format!("This removes {} and frees {}{}.", plural(count, "video"), size(bytes), if all_forever { "" } else { " once the Recycle Bin is emptied" });
         if jobs.len() > 1 { msg = format!("{}.\n\n{msg} Each title can be undone separately in Activity.", some_names(&jobs.iter().map(|j| j.what.as_str()).collect::<Vec<_>>())); }
         if asked > jobs.len() { msg += &format!(" {} skipped because the drive isn't connected.", plural((asked - jobs.len()) as i64, "title")); }
-        let arr = whole && (meta::Arr::new(&d, true).is_some() || meta::Arr::new(&d, false).is_some());
+        let arr = whole && !arr::all(&d).is_empty();
         if arr { msg += " If Sonarr or Radarr still monitors a title, it could be downloaded again."; }
         let warn = if forever.is_empty() { String::default() } else if all_forever { "Windows can't keep files this large in the Recycle Bin, so they would be deleted permanently. This can't be undone.".into() }
             else { format!("Too large for the Recycle Bin, so deleted permanently, with no undo: {}.", some_names(&forever)) };
@@ -387,7 +400,7 @@ impl Ui {
             if e.online { v.push(item("play", if begun { "Continue" } else { "Play" })); if begun { v.push(item("restart", "Play from start")); } }
             v.push(item("open", "Details")); v.push(item("select", "Select"));
             v.push(if done { item("unwatched", "Mark unwatched") } else { item("watched", "Mark watched") });
-            v.push(item("fix", "Fix match")); if e.online { v.push(item("moves", "Move to another drive")); v.push(item("reveal", "Open folder")); v.push(item("delete", "Delete")); }
+            v.push(item("fix", "Fix match")); if e.kind != "movie" && !e.provider_id.is_empty() { v.push(item("list", "Refresh episode list")); } if e.online { v.push(item("moves", "Move to another drive")); v.push(item("reveal", "Open folder")); v.push(item("delete", "Delete")); }
             v
         };
         self.app.set_menu_for(id as i32); self.app.set_menu(model(v));
@@ -403,6 +416,8 @@ impl Ui {
             Pending::Tab(id) => { let n = self.tabs.iter().find(|t| t.id == id).map(|t| t.name.clone()).unwrap_or_default(); let r = d.remove_tab(id); if self.ok(r).is_some() { let _ = d.log("Removed", &format!("Shelf {n}"), "Files on disk were not touched.", 0, ""); } }
             Pending::Folder(id) => { let n = d.folders(None).unwrap_or_default().into_iter().find(|f| f.id == id).map(|f| f.path).unwrap_or_default(); let r = d.remove_folder(id); if self.ok(r).is_some() { let _ = d.log("Removed", &format!("Folder {n} from its shelf"), "Files on disk were not touched.", 0, ""); } }
             Pending::Move(p) => self.run_move(*p),
+            Pending::Play(id) => self.play(Some(id), false),
+            Pending::Arr(id) => { let r = arr::remove(&d, &id); self.ok(r); self.section(7); }
             Pending::Quit => { let _ = slint::quit_event_loop(); return; }
             Pending::Reset => { let r = update::reset_config(&d, &self.cx.paths); if self.ok(r).is_some() { self.say("Player reset. Your previous files are in the backups folder."); let f = self.app.get_file(); self.load_file(f); } }
             Pending::Restore(p) => { let r = restore(&self.cx, &p); if self.ok(r).is_some() { self.say("Backup restored."); self.look(); } }
@@ -473,9 +488,10 @@ impl Ui {
         if numeric && v.parse::<f64>().is_err() { self.say("That needs to be a number."); }
         else { let r = d.put(k, v); self.ok(r); }
         if k.starts_with("mpv.") { let r = update::write_managed(&d, &self.cx.paths); self.ok(r); }
+        if k.ends_with("_name") { self.section(self.app.get_section()); return; }
         if k == "fullscreen" { self.set_full(v == "1"); }
         if matches!(k, "covers" | "glow" | "motion") { self.look(); self.arrange(); }
-        if matches!(k, "tmdb_key" | "sonarr_key" | "radarr_key") && !v.is_empty() { let _ = self.cx.jobs.send(Job::Rematch); }
+        if (k == "tmdb_key" || arr::is_key(k)) && !v.is_empty() { let _ = self.cx.jobs.send(Job::Rematch); }
         let s = self.app.get_section(); let rows = settings::rows(&d, s, ""); let m = self.app.get_settings();
         for (i, r) in rows.into_iter().enumerate() { if r.key == k { m.set_row_data(i, r); } }
     }
@@ -495,6 +511,8 @@ impl Ui {
         match k {
             "rematch" => { let _ = self.cx.jobs.send(Job::Rematch); self.say("Looking titles up again."); }
             "arr-detect" => self.find_keys(),
+            "arr-add sonarr" | "arr-add radarr" => { let r = arr::add(&d, &k[8..]); self.ok(r); self.section(7); }
+            k if k.starts_with("arr-remove ") => { let id = k[11..].to_string(); let n = arr::name(&d, &id); self.ask("confirm", &format!("Remove {n}?"), "Vitrine forgets its address and key. Nothing changes in Sonarr or Radarr, and your titles keep their details.", "", "Remove", Pending::Arr(id)); }
             "arr-test" => self.background("Testing…", move || Ok(test_arr(&d))),
             "mpv-update" => { if self.player.is_some() { return; } self.background("Checking mpv…", move || match update::mpv_check(&d)? { None => Ok("mpv is already up to date.".into()), Some(_) => update::mpv_update(&d, &p) }) }
             "mpv-rollback" => self.background("Switching…", move || update::mpv_rollback(&d, &p)),
@@ -515,8 +533,11 @@ impl Ui {
     fn load_file(&mut self, i: i32) { let f = self.conf_files(); self.app.set_files(strs(&f)); let i = i.clamp(0, f.len() as i32 - 1); self.app.set_file(i); self.app.set_body(std::fs::read_to_string(self.cx.paths.config().join(&f[i as usize])).unwrap_or_default().into()); self.app.set_body_dirty(false); }
 }
 
-fn play_label(next: Option<&MediaFile>, begun: bool) -> String {
-    match next {
+fn play_label(next: &next::Next, begun: bool) -> String {
+    match &next.play {
+        Some(_) if next.done => "Watch again".into(),
+        Some(n) if next.gap.is_some() => format!("Skip to {}", player::label(n)),
+        None => match &next.gap { Some(next::Gap::Away(c, _)) => format!("Continue {c}"), _ => "Play".into() },
         Some(_) if !begun => "Play".into(),
         Some(n) if n.kind == "episode" => format!("{} {}", if n.position > 5.0 { "Resume" } else { "Continue" }, player::label(n)),
         Some(n) if n.position > 5.0 => format!("Resume at {}", clock(n.position)),
@@ -557,7 +578,8 @@ fn file_info(f: &MediaFile, hide: bool, now: bool) -> FileInfo {
 }
 
 fn test_arr(d: &Db) -> String {
-    let mut o = vec![]; for b in [true, false] { match meta::Arr::new(d, b) { None => o.push(format!("{} has no key", if b { "Sonarr" } else { "Radarr" })), Some(a) => o.push(match a.test() { Ok(v) => format!("{} {v} connected", a.name()), Err(e) => { note(&format!("{e:#}")); format!("{} did not answer", a.name()) } }) } } format!("{}.", o.join(", "))
+    let v = arr::all(d); if v.is_empty() { return "There's no key yet.".into(); }
+    let said: Vec<String> = v.iter().map(|a| match a.test() { Ok(v) => format!("{} {v} connected", a.name), Err(e) => { note(&format!("{e:#}")); format!("{} did not answer", a.name) } }).collect(); format!("{}.", said.join(", "))
 }
 
 /// Backdrop with its left and lower edges dissolved, so it melts into the room instead of ending in a line.
@@ -649,10 +671,10 @@ fn menu_act(a: &App, k: &str) {
     if let Some((f, t)) = k.strip_prefix("move ").and_then(|m| m.split_once('|')) { ui(|u| u.ask_move(id, f, t)); return; }
     if let Some(b) = k.strip_prefix("loose ") { ui(|u| u.order_act(id, b)); return; }
     match k { "open" => { ui(|u| u.open(id)); return; } "select" => { ui(|u| u.pick(id, false)); return; } "moves" => { ui(|u| u.move_menu(id)); return; } _ => { ui(|u| u.target(id)); } }
-    match k { "play" => a.invoke_play(0), "restart" => a.invoke_play_start(), "watched" => a.invoke_toggle_all(true), "unwatched" => a.invoke_toggle_all(false), "fix" => a.invoke_fix_match(), "reveal" => a.invoke_reveal(), "delete" => a.invoke_remove_entry(), _ => {} }
+    match k { "play" => a.invoke_play(0), "restart" => a.invoke_play_start(), "watched" => a.invoke_toggle_all(true), "unwatched" => a.invoke_toggle_all(false), "list" => { ui(|u| { let _ = u.cx.jobs.send(Job::List(id)); u.say("Refreshing the episode list…"); }); } "fix" => a.invoke_fix_match(), "reveal" => a.invoke_reveal(), "delete" => a.invoke_remove_entry(), _ => {} }
 }
 fn wire_info(app: &App) {
-    app.on_play(|i| { ui(|u| u.play((i != 0).then_some(i as i64), false)); });
+    app.on_play(|i| { ui(|u| if i == 0 { u.go_on(); } else { u.play(Some(i64::from(i)), false); }); });
     app.on_play_start(|| { ui(|u| u.play(None, true)); });
     app.on_pick_season(|s| { ui(|u| { u.season = s; u.show_info(); }); });
     app.on_toggle_file(|i, w| { ui(|u| if let Ok(Some(f)) = u.db().file(i as i64) { let n = format!("{} {}", u.app.get_info().title, player::label(&f)); u.mark(vec![f], n, w); }); });
@@ -751,7 +773,7 @@ fn drive_input(x: &App, g: &dyn Fn(usize) -> String, l: &str) -> bool {
 fn drive_act(x: &App, g: &dyn Fn(usize) -> String, n: i32) -> bool {
     match g(0).as_str() {
         "carry" => { let way = g(2); let (f, t) = way.split_once(' ').unwrap_or_default(); ui(|u| { let all = crate::disks::all(&u.cx.db).unwrap_or_default(); let of = |l: &str| all.iter().find(|d| d.disk.letter.starts_with(l)).map(|d| d.disk.id.clone()).unwrap_or_default(); u.ask_move(i64::from(n), &of(f), &of(t)); }); }
-        "sort" => x.invoke_set_sort(n), "search" => { x.set_query(g(1).into()); x.invoke_searched(g(1).into()); } "key" => { x.invoke_key(g(1).into()); } "set" => x.invoke_change(g(1).into(), g(2).into()), "act" => x.invoke_act(g(1).into()), "fix" => x.invoke_fix_match(), "delete" => x.invoke_remove_entry(), "accept" => x.invoke_dlg_accept(), "choose" => x.invoke_dlg_choose(n), "cancel" => { x.invoke_dlg_cancel(); x.set_dialog("".into()); x.invoke_focus_shelf(); } "undo" => x.invoke_undo(n),
+        "sort" => x.invoke_set_sort(n), "search" => { x.set_query(g(1).into()); x.invoke_searched(g(1).into()); } "key" => { x.invoke_key(g(1).into()); } "set" => x.invoke_change(g(1).into(), g(2).into()), "act" => x.invoke_act(format!("{} {}", g(1), g(2)).trim_end().into()), "fix" => x.invoke_fix_match(), "delete" => x.invoke_remove_entry(), "accept" => x.invoke_dlg_accept(), "choose" => x.invoke_dlg_choose(n), "cancel" => { x.invoke_dlg_cancel(); x.set_dialog("".into()); x.invoke_focus_shelf(); } "undo" => x.invoke_undo(n),
         "say" => println!("{} | page {} | toast {} | status {} | plate {} {} | total {}", g(1), x.get_page(), x.get_toast(), x.get_status(), x.get_plate_title(), x.get_plate_line(), x.get_total()), "files" => { ui(|u| for f in u.files_of(None) { println!("{} {} pos {:.0} played {:.0} watched {}", f.id, player::label(&f), f.position, f.played, f.watched); }); }
         "quit" => { ui(|u| if let Some(p) = u.player.take() { p.close(); }); let _ = slint::quit_event_loop(); } _ => return false,
     }

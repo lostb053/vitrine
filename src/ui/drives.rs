@@ -145,7 +145,7 @@ impl Ui {
     pub(super) fn ask_move(&mut self, entry: i64, from: &str, to: &str) {
         let (d, from, to) = (self.db(), from.to_string(), to.to_string()); self.say("Looking at the files…");
         std::thread::spawn(move || {
-            let r = moving::plan(&d, entry, &from, &to).map(|p| { let who = ops::managed(&d, &p.items[0].from); let left = disks::of(&p.targets[0].path.to_string_lossy()).map_or(0, |x| x.free - p.bytes()); (p, who, left) });
+            let r = moving::plan(&d, entry, &from, &to).map(|p| { let who = ops::managed(&d, entry, &p.items[0].from); let left = disks::of(&p.targets[0].path.to_string_lossy()).map_or(0, |x| x.free - p.bytes()); (p, who, left) });
             later(move |u| { let Some((p, who, left)) = u.ok(r) else { return }; if u.app.get_dialog() != "" { return; } u.app.set_toast("".into());
                 let (msg, warn) = move_words(&p, &who, left); u.ask("confirm", &format!("Move {} to {}?", p.title, p.to_name), &msg, &warn, "Move", Pending::Move(Box::new(p))); });
         });
@@ -174,14 +174,14 @@ impl Ui {
     }
 }
 /// What the dialog says: the message, and the warning if there is one.
-fn move_words(p: &moving::Plan, who: &Result<Option<String>>, left: i64) -> (String, String) {
+fn move_words(p: &moving::Plan, who: &Result<Vec<String>>, left: i64) -> (String, String) {
     let others = p.items.len() - p.videos(); let to = p.targets.iter().map(|t| disks::show(&t.path)).collect::<Vec<_>>().join(" and ");
     let mut m = format!("{}{}, {}, go from {} to {to}. That leaves {} free there.", plural(p.videos() as i64, "video"), if others > 0 { format!(" and {}", plural(others as i64, "file") .replace("file", "other file")) } else { String::default() }, size(p.bytes()), p.from_name, size(left.max(1)));
     if p.targets.iter().any(|t| t.new) { m += " It's a new folder for this shelf."; }
     if p.targets.iter().any(|t| t.used) { m += " What is in it already will show up on the shelf too."; }
     if p.left > 0 { m += &format!(" {} there already and won't be replaced.", if p.left == 1 { "1 small file is".into() } else { format!("{} small files are", p.left) }); }
     m += "\n\nVitrine copies everything, reads the copies back to check them, and only then removes the originals. You can go on using Vitrine and stop at any time. History and watching order stay.";
-    let warn = match who { Ok(Some(n)) => format!("{n} manages this title. Its path there has to change to the new folder too, or {n} will think the files are gone. Vitrine doesn't change it for you."), Ok(None) => String::default(),
+    let warn = match who { Ok(v) if v.is_empty() => String::default(), Ok(v) => { let n = v.join(" and "); format!("{n} {} this title. Its path there has to change to the new folder too, or the files will seem to be gone. Vitrine doesn't change it for you.", if v.len() == 1 { "manages" } else { "manage" }) }
         Err(_) => "Sonarr or Radarr didn't answer. If one of them manages this title, its path there has to change to the new folder too.".into() };
     (m, warn)
 }

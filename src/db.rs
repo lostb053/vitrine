@@ -37,7 +37,7 @@ CREATE TABLE IF NOT EXISTS drives(id TEXT PRIMARY KEY, letter TEXT NOT NULL, lab
 CREATE TABLE IF NOT EXISTS moves(id INTEGER PRIMARY KEY, state TEXT NOT NULL, plan TEXT NOT NULL);
 "#;
 /// Columns that later versions added, as (table, column, definition). Older libraries and backups get them when they are opened.
-const ADDED: &[(&str, &str, &str)] = &[("files", "released", "TEXT NOT NULL DEFAULT ''")];
+const ADDED: &[(&str, &str, &str)] = &[("files", "released", "TEXT NOT NULL DEFAULT ''"), ("entries", "arr", "TEXT NOT NULL DEFAULT ''"), ("entries", "arr_item", "INTEGER NOT NULL DEFAULT 0"), ("entries", "listed", "INTEGER NOT NULL DEFAULT 0")];
 fn migrate(c: &Connection) -> Result<()> {
     c.execute_batch(SCHEMA)?;
     for (table, column, def) in ADDED {
@@ -63,6 +63,7 @@ pub struct Entry {
     // totals over the entry's present files
     pub size: i64, pub duration: f64, pub count: i64, pub watched: i64, pub started: bool, pub added: i64, pub modified: i64, pub last_watched: i64,
     pub online: bool, pub drives: String, pub shortest_left: f64, /** Unfinished files, added up as fractions of one. */ pub partly: f64, pub seasons: i64,
+    /** Which Sonarr or Radarr manages it, and its number there. */ pub arr: String, pub arr_item: i64, /** When its episode list was last fetched. */ pub listed: i64,
 }
 #[allow(dead_code)] // the whole row, used or not
 #[derive(Debug, Clone, Default)]
@@ -84,7 +85,7 @@ const ENTRY_SQL: &str = "SELECT e.id,e.tab_id,e.title,e.sort_title,e.year,e.kind
  SUM(f.size),SUM(f.duration),SUM(f.kind!='extra'),SUM(f.watched AND f.kind!='extra'),MAX(f.position>0 OR f.watched),MAX(f.added),MAX(f.mtime),MAX(f.last_watched),
  MAX(d.online),GROUP_CONCAT(DISTINCT substr(d.path,1,2)||CASE WHEN d.label!='' THEN ' '||d.label ELSE '' END),
  COALESCE(MIN(CASE WHEN f.watched=0 AND f.kind!='extra' AND f.duration>0 THEN f.duration-f.position END),MIN(f.duration)),COUNT(DISTINCT CASE WHEN f.season>0 THEN f.season END),
- COALESCE(SUM(CASE WHEN f.watched=0 AND f.kind!='extra' AND f.duration>0 THEN MIN(1.0,f.position/f.duration) END),0.0)
+ COALESCE(SUM(CASE WHEN f.watched=0 AND f.kind!='extra' AND f.duration>0 THEN MIN(1.0,f.position/f.duration) END),0.0),e.arr,e.arr_item,e.listed
  FROM entries e JOIN files f ON f.entry_id=e.id AND f.missing=0 JOIN folders d ON d.id=f.folder_id ";
 
 fn entry(r: &Row) -> rusqlite::Result<Entry> {
@@ -98,7 +99,7 @@ fn entry(r: &Row) -> rusqlite::Result<Entry> {
 fn totals(e: &mut Entry, r: &Row) -> rusqlite::Result<()> {
     e.size = r.get(21)?; e.duration = r.get(22)?; e.count = r.get(23)?; e.watched = r.get(24)?; e.started = r.get(25)?; e.added = r.get(26)?;
     e.modified = r.get(27)?; e.last_watched = r.get(28)?; e.online = r.get(29)?; e.drives = r.get(30)?;
-    e.shortest_left = r.get::<_, Option<f64>>(31)?.unwrap_or(0.0); e.seasons = r.get(32)?; e.partly = r.get(33)?;
+    e.shortest_left = r.get::<_, Option<f64>>(31)?.unwrap_or(0.0); e.seasons = r.get(32)?; e.partly = r.get(33)?; e.arr = r.get(34)?; e.arr_item = r.get(35)?; e.listed = r.get(36)?;
     Ok(())
 }
 const FILE_SQL: &str = "SELECT f.id,f.entry_id,f.folder_id,d.path,f.rel,f.size,f.mtime,f.added,f.kind,f.season,f.episode,f.episode_end,
@@ -205,6 +206,8 @@ impl Db {
         t.commit()?; Ok(())
     }
     pub fn file(&self, id: i64) -> Result<Option<MediaFile>> { Ok(self.lock().query_row(&format!("{FILE_SQL} WHERE f.id=?1"), [id], file).optional()?) }
+    /// Every episode the lists know of.
+    pub fn listing(&self, entry: i64) -> Result<Vec<crate::next::Row>> { let c = self.lock(); let mut s = c.prepare_cached("SELECT season,episode,aired FROM episodes WHERE entry_id=?1 ORDER BY season,episode")?; let v = s.query_map([entry], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?; Ok(v) }
     pub fn progress(&self, p: &crate::track::Progress) -> Result<()> {
         // `watched` is only ever added here; un-marking is an explicit user action.
         self.lock().execute("UPDATE files SET position=?2,played=?3,watched=MAX(watched,?4),last_watched=?5 WHERE id=?1", params![p.file, p.position, p.played, p.watched, now()])?; Ok(())
