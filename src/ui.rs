@@ -433,7 +433,7 @@ fn file_info(f: &MediaFile, hide: bool, now: bool) -> FileInfo {
     let i: serde_json::Value = serde_json::from_str(&f.info).unwrap_or_default(); let stem = std::path::Path::new(&f.rel).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
             let mut det = vec![res(&i["video"]), i["video"]["codec"].as_str().unwrap_or("").to_uppercase(), i["audio"].as_array().and_then(|a| a.first()).map(codec).unwrap_or_default(), f.source.clone(), f.aired.clone()]; det.retain(|s| !s.is_empty());
             FileInfo { id: f.id as i32, code: if f.kind == "episode" { player::label(f) } else if f.kind == "extra" { "Extra".into() } else { f.year.map_or_else(|| "File".into(), |y| y.to_string()) }.into(), title: if !f.title.is_empty() { f.title.clone() } else if f.kind == "episode" { format!("Episode {}", f.episode.unwrap_or(0)) } else { stem }.into(),
-                plot: if hide { String::default() } else { f.plot.replace('\n', " ") }.into(), detail: det.join("  ·  ").into(), runtime: time(f.duration).into(), size: size(f.size).into(), weight: (f.duration as f32).max(60.0), progress: if f.duration > 0.0 { (f.position / f.duration) as f32 } else { 0.0 }, watched: f.watched, offline: !f.online, now: now, season: f.season.unwrap_or(-1) }
+                plot: if hide { String::default() } else { f.plot.replace('\n', " ") }.into(), detail: det.join("  ·  ").into(), runtime: time(f.duration).into(), size: size(f.size).into(), weight: (f.duration as f32).max(60.0), progress: if f.duration > 0.0 { (f.position / f.duration) as f32 } else { 0.0 }, watched: f.watched, offline: !f.online, now, season: f.season.unwrap_or(-1) }
 }
 
 fn test_arr(d: &Db) -> String {
