@@ -79,6 +79,7 @@ pub fn scan(db: &Db, only_tab: Option<i64>, mut progress: impl FnMut(&str)) -> R
     let mut fresh: Vec<(&Folder, &Seen)> = vec![];
     for (f, seen, complete) in &walked { fresh.extend(compare(&tx, f, seen, *complete, &mut rep)?.into_iter().map(|x| (f, x))); }
     for (f, x) in fresh { store(&tx, f, x, kinds.get(&f.tab_id).copied().unwrap_or(Kind::Mixed), &mut rep)?; }
+    crate::order::settle(&tx)?;
     tx.commit()?;
     drop(c);
     db.prune()?;
@@ -191,5 +192,5 @@ pub fn reparse(db: &Db, tab: i64) -> Result<()> {
         tx.execute("UPDATE entries SET kind=?2,tried=0 WHERE id=?1 AND match!='manual'", params![e, p.entry_kind])?;
         tx.execute("UPDATE files SET entry_id=?2,kind=?3,season=?4,episode=?5,episode_end=?6,title=?7,year=?8,source=?9 WHERE id=?1", params![id, e, p.file_kind, p.season, p.episode, p.episode_end, p.title, p.file_year, p.source])?;
     }
-    tx.commit()?; drop(c); db.prune()
+    crate::order::settle(&tx)?; tx.commit()?; drop(c); db.prune()
 }

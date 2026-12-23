@@ -1,9 +1,9 @@
 import { T, Btn, Quiet, Label, Data, Title, Segments, Field, Toggle, WinBtns, Grip } from "kit.slint";
-import { Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine, MenuItem } from "types.slint";
+import { Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine, MenuItem, OrderPiece, OrderTick } from "types.slint";
 import { ShelfView } from "shelf.slint";
 import { InfoView } from "info.slint";
 import { SettingsView, LogView, LicencesView, Dialog } from "pages.slint";
-export { T, Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine, MenuItem }
+export { T, Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine, MenuItem, OrderPiece, OrderTick }
 
 component Menu inherits Rectangle {
     in property <[string]> options; in property <int> current;
@@ -57,6 +57,9 @@ export component App inherits Window {
     in property <string> empty-title; in property <string> empty-text; in property <string> empty-action;
 
     in property <Info> info; in property <[SeasonInfo]> seasons; in property <[FileInfo]> films; in property <[FileInfo]> ribbon; in property <int> season;
+    in property <[OrderPiece]> order; in property <OrderPiece> order-held; in property <length> order-width; in property <int> order-cursor: -1; in property <bool> order-moves; in property <string> order-where;
+    pure callback order-hint(length) -> string;
+    callback order-grab(length) -> bool; callback order-drag(length); callback order-drop(bool); callback order-tap(length); callback order-key(string) -> bool; callback order-menu(int);
     in property <[string]> sections; in-out property <int> section; in property <[Setting]> settings; in property <[TabEdit]> tab-edits;
     in property <[string]> files; in-out property <int> file; in-out property <string> body; in-out property <bool> body-dirty;
     in property <[LogLine]> lines; in property <[string]> licences;
@@ -83,7 +86,7 @@ export component App inherits Window {
         key-pressed(e) => {
             if (e.text == Key.F11) { root.win-act("full"); return accept; }
             if (e.modifiers.control && e.text == "f") { search.grab(); return accept; }
-            if (e.text == Key.Escape && root.page != "shelf") { root.page = root.page == "info" ? "shelf" : root.page == "licences" ? "settings" : root.before; return accept; }
+            if (e.text == Key.Escape && root.page != "shelf" && root.menu.length == 0) { root.page = root.page == "info" ? "shelf" : root.page == "licences" ? "settings" : root.before; return accept; }
             if (e.text == Key.Escape && root.menu.length > 0) { root.menu = []; return accept; }
             if (root.page == "shelf" && root.dialog == "") {
                 if (e.text == Key.Escape && root.picks > 0) { root.bulk("none"); return accept; }
@@ -169,6 +172,9 @@ export component App inherits Window {
             sort-menu := Menu { visible: false; x: 100px; y: 106px; options: root.sorts; current: root.sort; picked(i) => { self.visible = false; root.set-sort(i); } }
         }
         if root.page == "info": InfoView { info: root.info; seasons: root.seasons; films: root.films; ribbon: root.ribbon; season: root.season; deep: root.deep; specs: root.specs; paths: root.paths; deepen => { root.deep = !root.deep; root.deepen(); } show-file(i) => { root.show-file(i); }
+            order: root.order; order-held: root.order-held; order-width: root.order-width; order-cursor: root.order-cursor; order-moves: root.order-moves; order-where: root.order-where;
+            order-hint(x) => { root.order-hint(x) } order-grab(x) => { root.order-grab(x) } order-drag(x) => { root.order-drag(x); } order-drop(k) => { root.order-drop(k); } order-key(k) => { root.order-key(k) }
+            order-tap(x, ax, ay) => { root.menu-x = ax; root.menu-y = ay; root.order-tap(x); } order-menu(i, ax, ay) => { root.menu-x = ax; root.menu-y = ay; root.order-menu(i); }
             back => { root.page = "shelf"; root.focus-shelf(); } play(i) => { root.play(i); } play-start => { root.play-start(); } pick-season(i) => { root.pick-season(i); }
             toggle(i, w) => { root.toggle-file(i, w); } toggle-season(i, w) => { root.toggle-season(i, w); } toggle-all(w) => { root.toggle-all(w); }
             fix => { root.fix-match(); } poster => { root.pick-poster(); } reveal => { root.reveal(); } rename(i) => { root.rename-file(i); } remove-file(i) => { root.remove-file(i); } remove-season(i) => { root.remove-season(i); } remove-entry => { root.remove-entry(); } }

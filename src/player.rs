@@ -1,6 +1,7 @@
 //! One viewing session: builds the queue, runs embedded mpv, records progress, serves seek thumbnails.
 use crate::db::{Db, Entry, MediaFile};
 use crate::mpv::{Event, Mpv};
+use crate::order;
 use crate::track::Tracker;
 use anyhow::{bail, Result};
 use parking_lot::Mutex;
@@ -19,30 +20,15 @@ pub fn label(f: &MediaFile) -> String {
     }
 }
 
-/// Everything "Play" lines up: seasons in order, films slotted in by release year, one version of each episode.
+/// Everything "Play" lines up, in watching order, with one copy of each. Specials nobody placed can be left out.
 pub fn queue(files: &[MediaFile], start: Option<i64>, specials: bool) -> (Vec<MediaFile>, usize) {
     let chosen = files.iter().find(|f| Some(f.id) == start);
     if let Some(f) = chosen { if f.kind == "extra" { return (vec![f.clone()], 0); } }
+    let specials = specials || chosen.is_some_and(order::special); let show = files.iter().any(|f| f.kind == "episode");
     let mut q: Vec<MediaFile> = vec![];
-    for f in files.iter().filter(|f| f.online && f.kind != "extra") {
-        let special = f.season == Some(0);
-        if special && !specials && !chosen.is_some_and(|c| c.season == Some(0)) { continue; }
-        if f.kind == "episode" {
-            if let Some(i) = q.iter().position(|x| x.kind == "episode" && x.season == f.season && x.episode == f.episode) {
-                if Some(f.id) == start { q[i].clone_from(f); }
-                continue;
-            }
-        }
-        if f.kind == "movie" {
-            // After the last season that had aired by the film's year.
-            let yr = |x: &MediaFile| x.aired.get(..4).and_then(|y| y.parse::<i32>().ok());
-            if let (Some(y), Some(last)) = (f.year, q.iter().rposition(|x| x.kind == "episode")) {
-                if let Some(s) = q[..=last].iter().filter(|x| yr(x).is_some_and(|a| a <= y)).filter_map(|x| x.season).max() {
-                    if let Some(i) = q.iter().rposition(|x| x.season == Some(s) || (x.kind == "movie" && x.year <= f.year)) { q.insert(i + 1, f.clone()); continue; }
-                }
-            }
-        }
-        q.push(f.clone());
+    for f in order::line(files).into_iter().map(|s| s.f).filter(|f| f.online) {
+        if order::special(f) && !specials && f.place.is_none() { continue; }
+        match q.iter_mut().find(|x| show && order::same(x, f)) { Some(x) => if Some(f.id) == start { x.clone_from(f); }, None => q.push(f.clone()) }
     }
     let at = start.and_then(|s| q.iter().position(|f| f.id == s)).unwrap_or_else(|| resume_point(&q));
     (q, at)
@@ -224,6 +210,9 @@ mod tests {
         let v = vec![f(1, 1, 1, true, ""), f(2, 1, 2, true, ""), f(3, 2, 1, false, ""), f(4, 0, 1, false, "")];
         let (q, at) = queue(&v, None, false); assert_eq!((q.len(), at), (3, 2));
         let (q, at) = queue(&v, Some(4), false); assert_eq!((q.len(), q[at].id), (4, 4));
+        // A special that was given a place plays there, whatever the setting says.
+        let mut v = v; v[3].place = Some(crate::db::Place { season: 1, episode: 2, rank: 0.0 });
+        let (q, at) = queue(&v, None, false); assert_eq!((q.iter().map(|f| f.id).collect::<Vec<_>>(), at), (vec![1, 2, 4, 3], 2));
     }
     #[test] fn half_watched_wins() { let mut v = vec![f(1, 1, 1, true, ""), f(2, 1, 2, false, ""), f(3, 1, 3, false, "")]; v[2].position = 60.0; v[2].last_watched = 99; assert_eq!(queue(&v, None, false).1, 2); }
     #[test] fn film_goes_after_last_aired_season() {

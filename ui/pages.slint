@@ -145,7 +145,7 @@ export component LogView inherits Rectangle {
 }
 
 export component Dialog inherits Rectangle {
-    in property <string> kind; // delete | rename | match | confirm
+    in property <string> kind; // delete | rename | match | confirm | place
     in property <string> heading;
     in property <string> message;
     in property <string> warning;
@@ -168,6 +168,8 @@ export component Dialog inherits Rectangle {
             if root.message != "": Text { text: root.message; wrap: word-wrap; font-family: T.text; font-size: 14px; color: T.dim; }
             if root.warning != "": Text { text: root.warning; wrap: word-wrap; font-family: T.text; font-size: 14px; font-weight: 600; color: T.danger; }
             if root.kind == "rename": Field { text <=> root.input; init => { self.grab(); } }
+            if root.kind == "place": HorizontalLayout { spacing: 10px; alignment: start; Label { text: "Season"; vertical-alignment: center; } Field { width: 80px; text <=> root.input; init => { self.grab(); } }
+                Label { text: "Episode"; vertical-alignment: center; } Field { width: 80px; text <=> root.input2; } }
             if root.offer-arr: HorizontalLayout { spacing: 12px; Toggle { checked: root.arr; label: "Also remove from Sonarr/Radarr"; toggled(v) => { root.arr = v; } } Label { text: "Also remove from Sonarr/Radarr"; vertical-alignment: center; } Rectangle { horizontal-stretch: 1; } }
             if root.kind == "match": HorizontalLayout { spacing: 8px; Field { text <=> root.input; placeholder: "Title"; horizontal-stretch: 1; init => { self.grab(); } } Field { width: 96px; text <=> root.input2; placeholder: "Year"; } Btn { text: "Search"; clicked => { root.search(); } } }
             if root.kind == "match": ListView { vertical-stretch: 1;
