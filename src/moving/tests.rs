@@ -2,8 +2,8 @@
 use super::*;
 use crate::disks::{tests::PRETEND, Disk};
 
-/// The state of the running move is shared, so these take turns.
-static TURN: Mutex<()> = Mutex::new(());
+/// The state of the running move is shared, so these take turns, and so does any other test that asks whether a title is being moved.
+pub(crate) static TURN: Mutex<()> = Mutex::new(());
 struct Lab { d: PathBuf, db: Db, a: String, b: String, entry: i64 }
 const ONE: &str = r"Harbour (2020)\Season 01\Harbour - S01E01 - Mist.mkv";
 const TWO: &str = r"Harbour (2020)\Season 01\Harbour - S01E02 - Tide.mkv";

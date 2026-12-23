@@ -564,4 +564,4 @@ fn known(db: &Db, p: &Plan) -> Result<bool> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

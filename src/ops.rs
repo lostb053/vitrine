@@ -213,6 +213,7 @@ mod tests {
     #[test] fn names() { assert!(valid_name("Episode 1").is_ok()); for b in ["", "a:b", "what?", "dot.", "nul"] { assert!(valid_name(b).is_err(), "{b}"); } }
     /// Uses throwaway files in the temp folder, including a real trip through the Recycle Bin.
     #[test] fn rename_delete_undo() {
+        let _turn = crate::moving::tests::TURN.lock();
         let d = std::env::temp_dir().join(format!("vitrine-ops-{}", std::process::id())); let s = d.join(r"lib\Show (2020)\Season 01"); std::fs::create_dir_all(&s).unwrap();
         for n in ["Show - S01E01 - One.mkv", "Show - S01E01 - One.en.srt", "Show - S01E01 - One 2.srt"] { std::fs::write(s.join(n), n).unwrap(); }
         let db = Db::open(&d.join("v.db")).unwrap(); let t = db.add_tab("TV", "shows").unwrap(); db.add_folder(t, d.join("lib").to_str().unwrap(), 0, "").unwrap(); crate::scan::scan(&db, None, |_| {}).unwrap();
