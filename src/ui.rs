@@ -99,7 +99,8 @@ fn daily_backup(cx: &Cx) {
 }
 /// The window is about to close. A move on its way is asked about first.
 fn closing() -> slint::CloseRequestResponse {
-    if ui(|u| { let ask = moving::now().is_some() && !matches!(u.pending, Pending::Quit); if ask { u.ask("confirm", "Stop the move and close?", "A title is on its way to another drive. Closing stops that. Nothing is lost: it stays complete where it was.", "", "Stop and close", Pending::Quit); } ask }) == Some(true) { return slint::CloseRequestResponse::KeepWindowShown; }
+    if ui(|u| { let ask = moving::now().is_some() && !matches!(u.pending, Pending::Quit); if ask { let more = if moving::copied() > 0 { " What is copied already is finished the next time Vitrine opens." } else { "" };
+        u.ask("confirm", "Stop the move and close?", &format!("A title is on its way to another drive. Closing stops that. Nothing is lost: it stays complete where it was.{more}"), "", "Stop and close", Pending::Quit); } ask }) == Some(true) { return slint::CloseRequestResponse::KeepWindowShown; }
     ui(|u| if let Some(p) = u.player.take() { p.close(); }); let _ = slint::quit_event_loop(); slint::CloseRequestResponse::HideWindow
 }
 
@@ -422,7 +423,7 @@ impl Ui {
             if e.online { v.push(item("play", if begun { "Continue" } else { "Play" })); if begun { v.push(item("restart", "Play from start")); } }
             v.push(item("open", "Details")); if self.app.get_page() == "shelf" { v.push(item("select", "Select")); }
             v.push(if done { item("unwatched", "Mark unwatched") } else { item("watched", "Mark watched") });
-            v.push(item("fix", "Fix match")); if e.kind != "movie" && !e.provider_id.is_empty() { v.push(item("list", "Refresh episode list")); } if e.online { v.push(item("moves", "Move to another drive")); v.push(item("reveal", "Open folder")); v.push(item("delete", "Delete")); }
+            v.push(item("fix", "Fix match")); if e.kind != "movie" && !e.provider_id.is_empty() { v.push(item("list", "Refresh episode list")); } if e.online { v.push(self.back_item(e.id).unwrap_or_else(|| item("moves", "Move to another drive"))); v.push(item("reveal", "Open folder")); v.push(item("delete", "Delete")); }
             v
         };
         self.app.set_menu_for(id as i32); self.app.set_menu(model(v));
@@ -709,7 +710,7 @@ fn menu_act(a: &App, k: &str) {
     if let Some(b) = k.strip_prefix("bulk ") { a.invoke_bulk(b.into()); return; }
     if let Some((f, t)) = k.strip_prefix("move ").and_then(|m| m.split_once('|')) { ui(|u| u.ask_move(id, f, t)); return; }
     if let Some(b) = k.strip_prefix("loose ") { ui(|u| u.order_act(id, b)); return; }
-    match k { "open" => { ui(|u| u.open(id)); return; } "select" => { ui(|u| u.pick(id, false)); return; } "moves" => { ui(|u| u.move_menu(id)); return; } _ => { ui(|u| u.target(id)); } }
+    match k { "open" => { ui(|u| u.open(id)); return; } "select" => { ui(|u| u.pick(id, false)); return; } "unmove" => { ui(|u| u.take_back(id)); return; } "moves" => { ui(|u| u.move_menu(id)); return; } _ => { ui(|u| u.target(id)); } }
     match k { "play" => a.invoke_play(0), "restart" => a.invoke_play_start(), "watched" => a.invoke_toggle_all(true), "unwatched" => a.invoke_toggle_all(false), "list" => { ui(|u| { let _ = u.cx.jobs.send(Job::List(id)); u.say("Refreshing the episode list…"); }); } "fix" => a.invoke_fix_match(), "reveal" => a.invoke_reveal(), "delete" => a.invoke_remove_entry(), _ => {} }
 }
 fn wire_info(app: &App) {

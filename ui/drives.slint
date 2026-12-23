@@ -1,7 +1,7 @@
 import { T, Curve, Btn, Quiet, Label, Data, Title } from "kit.slint";
 
-/// One volume on a shelf. `ghost` is a copy that is still arriving: it fills up between `from` and `to` of the whole move.
-export struct DriveSpine { key: string, entry: int, x: length, y: length, w: length, h: length, color: color, title: string, label: string, box: bool, ghost: bool, leaving: bool, from: float, to: float }
+/// One volume on a shelf. `ghost` is a copy that is still arriving: it fills up between `from` and `to` of the whole move, is full once it's `copied`, and empty while it's `behind` others.
+export struct DriveSpine { key: string, entry: int, x: length, y: length, w: length, h: length, color: color, title: string, label: string, box: bool, ghost: bool, copied: bool, behind: bool, leaving: bool, from: float, to: float }
 export struct DriveCase { id: string, letter: string, name: string, free: string, state: string, x: length, online: bool, full: bool, spines: [DriveSpine], boards: [length] }
 
 export global Drives {
@@ -29,7 +29,7 @@ component Spine inherits Rectangle {
         animate opacity { duration: T.glide; delay: Drives.arrived && T.motion && !root.settled ? s.x / 1px * 1.4ms : 0ms; easing: Curve.soft; }
         width: max(2px, parent.width - 1.5px); height: 100%; border-radius: 2px; clip: true;
         background: s.box ? #26322f : s.ghost ? s.color.with-alpha(0.10) : @linear-gradient(90deg, s.color.darker(230%) 0%, s.color.darker(root.hot ? 30% : 90%) 24%, s.color.darker(root.hot ? 60% : 130%) 78%, s.color.darker(280%) 100%);
-        if s.ghost: Rectangle { y: parent.height - self.height; height: parent.height * max(0, min(1, (Drives.part - s.from) / max(0.0001, s.to - s.from)));
+        if s.ghost: Rectangle { y: parent.height - self.height; height: parent.height * (s.copied ? 1 : s.behind ? 0 : max(0, min(1, (Drives.part - s.from) / max(0.0001, s.to - s.from))));
             background: @linear-gradient(90deg, s.color.darker(200%) 0%, s.color.darker(60%) 30%, s.color.darker(110%) 80%, s.color.darker(260%) 100%);
             Rectangle { y: 0; height: 2px; background: s.color.brighter(60%); } }
         if s.ghost: Rectangle { border-radius: 2px; border-width: 1px; border-color: s.color.brighter(40%).with-alpha(0.7); }
@@ -146,8 +146,8 @@ export component DrivesView inherits Rectangle {
         HorizontalLayout { padding-left: 40px; padding-right: 32px; spacing: 18px;
             if root.dragging || Drives.name != "": Text { text: root.dragging ? Drives.verdict : Drives.name; vertical-alignment: center; font-family: T.display; font-size: 20px; color: root.dragging && Drives.target != "" && !Drives.fits ? T.danger : T.ink; overflow: elide; max-width: 620px; }
             Data { text: root.dragging ? "" : Drives.name == "" && Drives.cases.length > 1 ? "Drag a title to another drive to move it there." : Drives.facts; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-            if Drives.moving != "": VerticalLayout { alignment: center; spacing: 6px; width: 300px;
-                HorizontalLayout { Data { text: Drives.moving; color: T.ink; overflow: elide; horizontal-stretch: 1; } Data { text: Drives.moving-more; } }
+            if Drives.moving != "": VerticalLayout { alignment: center; spacing: 6px; width: 400px;
+                HorizontalLayout { spacing: 10px; Data { text: Drives.moving; color: T.ink; overflow: elide; horizontal-stretch: 1; } Data { text: Drives.moving-more; } }
                 Rectangle { height: 3px; border-radius: 1.5px; background: T.line; Rectangle { x: 0; width: parent.width * Drives.part; border-radius: 1.5px; background: T.glass; } } }
             if Drives.moving != "": VerticalLayout { alignment: center; Btn { text: "Cancel move"; clicked => { Drives.cancel(); } } }
         } }

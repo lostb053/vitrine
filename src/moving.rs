@@ -1,6 +1,7 @@
-//! Moves a title to another drive. Everything is copied and read back first, and only then are the originals removed.
+//! Moves titles to another drive. Everything is copied and read back first, and only then are the originals removed: those of the first title in line stay until the last one is copied, so any of them can still be taken back.
 //!
 //! A row in `moves` says how far each move is. `copying`: the originals are all there and the copies are ours to throw away.
+//! `copied`: the copies are complete, but the library still points at the originals. Versions that don't know this one throw the copies away.
 //! `removing`: the copies are complete and in the library, so what is left of the originals can go.
 //! `clearing`: given up while a drive was away. The title is free again, and this is only a note of copies to clear when the drive comes back.
 use crate::db::{Db, Folder, MediaFile};
@@ -48,7 +49,7 @@ impl Plan {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct Progress { pub entry: i64, pub title: String, pub to: String, pub from_id: String, pub to_id: String, pub done: i64, pub total: i64, /** Copies are being read back. */ pub finishing: bool, /** All is copied, but the title is being watched. */ pub waiting: bool, started: Option<Instant> }
+pub struct Progress { pub entry: i64, pub title: String, pub to: String, pub from_id: String, pub to_id: String, pub done: i64, pub total: i64, /** Copies are being read back. */ pub finishing: bool, /** All is copied, but the title is being watched. */ pub waiting: bool, /** All is copied, and the originals go once the whole line is. */ pub copied: bool, /** Still behind others in line. */ pub behind: bool, started: Option<Instant> }
 impl Progress {
     /// Seconds left, once there is something to go by.
     pub fn left(&self) -> Option<f64> { let t = self.started?.elapsed().as_secs_f64(); (t > 4.0 && self.done * 50 > self.total && self.total > self.done).then(|| t * (self.total - self.done) as f64 / self.done as f64) }
@@ -57,12 +58,18 @@ impl Progress {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Left { pub count: usize, pub why: String, /** What came of telling Sonarr or Radarr. */ pub told: String }
 #[derive(Debug, PartialEq)]
-pub enum End { Done(Left), Cancelled }
+pub enum End { Done(Left), /** The copies are there, and the originals stay until the rest of the line is copied, too. */ Copied, Cancelled }
+/// Where a title was in line when it was taken out.
+#[derive(Debug, Clone, Copy, PartialEq)] pub enum Out { Behind, Running, Copied }
 
 static QUEUE: Mutex<VecDeque<Plan>> = Mutex::new(VecDeque::new());
+/// What is copied and waits for the rest of the line, with its number in the library.
+static COPIED: Mutex<Vec<(i64, Plan)>> = Mutex::new(vec![]);
 static NOW: Mutex<Option<Progress>> = Mutex::new(None);
 static ACTIVE: AtomicI64 = AtomicI64::new(0);
 static CANCEL: AtomicBool = AtomicBool::new(false);
+/// Vitrine is closing. What is copied is finished the next time it opens.
+static CLOSING: AtomicBool = AtomicBool::new(false);
 /// The titles being played. The player was given the paths of the whole show, so they have to stay good until it closes.
 static WATCHED: Mutex<Vec<i64>> = Mutex::new(vec![]);
 /// Keeps a title where it is for as long as this lives.
@@ -100,7 +107,7 @@ pub fn plan(db: &Db, entry: i64, from: &str, to: &str) -> Result<Plan> {
     }
     if p.items.is_empty() { bail!("{} has nothing on {}.", p.title, p.from_name); }
     p.made = missing_dirs(&p);
-    check(&p)?;
+    check(&p, room)?;
     Ok(p)
 }
 
@@ -163,16 +170,26 @@ fn missing_dirs(p: &Plan) -> Vec<PathBuf> {
     out.into_iter().collect()
 }
 
-/// Everything that has to be true before the first byte is copied.
-fn check(p: &Plan) -> Result<()> {
+/// What will be free on a drive once everything that is in line now is done.
+pub fn room(d: &disks::Disk) -> i64 {
+    line().iter().fold(d.free, |free, m| {
+        let (size, here) = (m.total / 2, if m.copied { m.total / 2 } else { m.done / 2 });
+        free + if m.from_id == d.id { size } else { 0 } - if m.to_id == d.id { size - here } else { 0 }
+    })
+}
+fn target_drive(p: &Plan) -> Option<disks::Disk> { p.targets.first().and_then(|t| disks::of(&t.path.to_string_lossy())).filter(|d| d.id == p.to) }
+/// The drive it goes to is there, but has no room at the moment.
+fn tight(p: &Plan) -> bool { target_drive(p).is_some_and(|d| d.free < p.bytes() + spare(&d.letter)) }
+/// Everything that has to be true before the first byte is copied. `free` says how much room a drive has.
+fn check(p: &Plan, free: impl Fn(&disks::Disk) -> i64) -> Result<()> {
     let mut to = HashSet::new();
     for i in &p.items {
         if !same(&i.from, i) { bail!("{} changed or isn't there any more. Rescan and try again.", disks::show(&i.from)); }
         if i.to.exists() || !to.insert(low(&i.to)) { bail!("{} has a file named {} in the same place already.", p.to_name, i.to.file_name().unwrap_or_default().to_string_lossy()); }
     }
-    let d = p.targets.first().and_then(|t| disks::of(&t.path.to_string_lossy())).filter(|d| d.id == p.to).ok_or_else(|| anyhow!("{} isn't plugged in.", p.to_name))?;
+    let d = target_drive(p).ok_or_else(|| anyhow!("{} isn't plugged in.", p.to_name))?;
     let need = p.bytes() + spare(&d.letter);
-    if d.free < need { bail!("{} doesn't have enough room. It has {} free and this needs {}.", p.to_name, crate::ui::size(d.free), crate::ui::size(need)); }
+    let free = free(&d); if free < need { bail!("{} doesn't have enough room. It has {} free and this needs {}.", p.to_name, crate::ui::size(free.max(1)), crate::ui::size(need)); }
     Ok(())
 }
 
@@ -181,7 +198,7 @@ fn check(p: &Plan) -> Result<()> {
 /// Whether a title is being moved or waits to be. Once the copies are in the library it is free again, even if an original is still there.
 pub fn busy(db: &Db, entry: i64) -> Result<bool> {
     let waits = QUEUE.lock().iter().any(|p| p.entry == entry); let runs = NOW.lock().as_ref().is_some_and(|n| n.entry == entry);
-    Ok(waits || runs || rows(db)?.iter().any(|r| r.1 == State::Copying && r.2.entry == entry))
+    Ok(waits || runs || rows(db)?.iter().any(|r| matches!(r.1, State::Copying | State::Copied) && r.2.entry == entry))
 }
 /// What a finished move could not remove yet.
 pub fn left(db: &Db, entry: i64) -> Option<String> {
@@ -190,13 +207,29 @@ pub fn left(db: &Db, entry: i64) -> Option<String> {
 }
 pub fn now() -> Option<Progress> { NOW.lock().clone() }
 fn start_of(p: &Plan) -> Progress { Progress { entry: p.entry, title: p.title.clone(), to: p.to_name.clone(), from_id: p.from.clone(), to_id: p.to.clone(), total: p.bytes() * 2, ..Default::default() } }
-/// The move that is running and those behind it.
-pub fn line() -> Vec<Progress> { let mut v: Vec<Progress> = NOW.lock().iter().filter(|n| n.entry != 0).cloned().collect(); v.extend(QUEUE.lock().iter().map(start_of)); v }
+fn all_copied(p: &Plan) -> Progress { Progress { done: p.bytes() * 2, copied: true, ..start_of(p) } }
+/// The move that is running, those that are copied, and those behind it.
+pub fn line() -> Vec<Progress> {
+    let mut v: Vec<Progress> = NOW.lock().iter().filter(|n| n.entry != 0).cloned().collect(); v.extend(COPIED.lock().iter().map(|c| all_copied(&c.1)));
+    v.extend(QUEUE.lock().iter().map(|p| Progress { behind: true, ..start_of(p) })); v
+}
+/// How many are copied and wait for the rest.
+pub fn copied() -> usize { COPIED.lock().len() }
 pub fn waiting() -> usize { QUEUE.lock().len() }
 /// Stops the move that is running. Nothing is lost: the originals are still there.
 pub fn cancel() { CANCEL.store(true, SeqCst); }
 /// Stops everything when the app closes, and gives the copy in progress a moment to be cleared away.
-pub fn stop() { for _ in 0..60 { QUEUE.lock().clear(); cancel(); if NOW.lock().is_none() { break; } std::thread::sleep(std::time::Duration::from_millis(50)); } }
+pub fn stop() { CLOSING.store(true, SeqCst); for _ in 0..60 { QUEUE.lock().clear(); cancel(); if NOW.lock().is_none() { break; } std::thread::sleep(std::time::Duration::from_millis(50)); } }
+
+/// Takes a title out of the line, wherever it stands, and throws its copies away. None if it's too late or was never in it. The others go on.
+pub fn take_out(db: &Db, entry: i64) -> Result<Option<Out>> {
+    { let mut q = QUEUE.lock(); if let Some(i) = q.iter().position(|p| p.entry == entry) { q.remove(i); return Ok(Some(Out::Behind)); } }
+    if stop_now(entry) { return Ok(Some(Out::Running)); }
+    let _one = scan::COMPARING.lock(); let taken = { let mut c = COPIED.lock(); c.iter().position(|c| c.1.entry == entry).map(|i| c.remove(i)) };
+    let Some((id, _)) = taken else { return Ok(stop_now(entry).then_some(Out::Running)) }; give_up(db, id)?; Ok(Some(Out::Copied))
+}
+/// Stops the move that is running if it's this title's.
+fn stop_now(entry: i64) -> bool { let now = NOW.lock(); let it = now.as_ref().is_some_and(|n| n.entry == entry); if it { cancel(); } it }
 
 /// Adds a move to the line and works through it, one at a time. `tell` hears how each one ended.
 pub fn enqueue(db: Db, p: Plan, tell: impl Fn(&Plan, Result<End>) + Send + 'static) {
@@ -205,35 +238,69 @@ pub fn enqueue(db: Db, p: Plan, tell: impl Fn(&Plan, Result<End>) + Send + 'stat
         if now.is_some() { return; }
         *now = Some(Progress::default());
     }
-    std::thread::spawn(move || loop {
-        let p = { let mut now = NOW.lock(); let Some(p) = QUEUE.lock().pop_front() else { *now = None; return }; *now = Some(start_of(&p)); CANCEL.store(false, SeqCst); p };
-        awake(true); let r = run(&db, &p); awake(false); tell(&p, r);
+    std::thread::spawn(move || while let Some(s) = next() {
+        awake(true);
+        match s {
+            Step::Copy(p) => match copy_in(&db, &p) {
+                // The last in line is finished at once, so there's nothing to say yet.
+                Ok((id, full)) => if !keep(id, full) { clear_up(&db, id); tell(&p, Ok(End::Cancelled)); } else if waiting() > 0 { tell(&p, Ok(End::Copied)); },
+                Err(e) => tell(&p, ended(e)),
+            },
+            Step::Finish(id, p) => { let r = conclude(&db, id, &p); tell(&p, r); }
+        }
+        awake(false);
     });
+}
+enum Step { Copy(Plan), Finish(i64, Plan) }
+/// What to do now: copy the next one in line. Once all are copied, or if a drive has no room before that, the originals of one that is copied go.
+fn next() -> Option<Step> {
+    let front = QUEUE.lock().front().cloned().filter(tight); let mut now = NOW.lock(); CANCEL.store(false, SeqCst);
+    if CLOSING.load(SeqCst) { *now = None; return None; }
+    let first = front.and_then(|p| ready(|q| q.from == p.to)).map(|(id, p)| Step::Finish(id, p));
+    let s = first.or_else(|| QUEUE.lock().pop_front().map(Step::Copy)).or_else(|| ready(|_| true).map(|(id, p)| Step::Finish(id, p)));
+    *now = match &s { Some(Step::Copy(p)) => Some(start_of(p)), Some(Step::Finish(_, p)) => Some(all_copied(p)), None => None }; s
+}
+/// Puts a copied one aside until the rest of the line is copied. False if it was stopped at the last moment.
+fn keep(id: i64, p: Plan) -> bool { let mut now = NOW.lock(); if CANCEL.load(SeqCst) { return false; } COPIED.lock().push((id, p)); ACTIVE.store(0, SeqCst); *now = Some(Progress::default()); true }
+/// Takes the next copied one of a kind, if possible one that nobody is watching.
+fn ready(kind: impl Fn(&Plan) -> bool) -> Option<(i64, Plan)> {
+    let mut c = COPIED.lock(); let w = WATCHED.lock(); let i = c.iter().position(|c| kind(&c.1) && !w.contains(&c.1.entry)).or_else(|| c.iter().position(|c| kind(&c.1)))?;
+    ACTIVE.store(c[i].0, SeqCst); Some(c.remove(i))
 }
 fn awake(on: bool) {
     use windows::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED};
     unsafe { let _ = SetThreadExecutionState(if on { ES_CONTINUOUS | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS }); }
 }
 
-fn run(db: &Db, p: &Plan) -> Result<End> {
-    let mut p = p.clone(); check(&p)?; crate::lines::let_go(); p.made = missing_dirs(&p);
-    let id = begin(db, &p)?;
-    let r = copy_all(&p).and_then(|()| hand_over(db, id, &p));
-    let end = match r {
+/// Copies a title and leaves it at that. Gives its number in the library, and the plan as it was carried out.
+fn copy_in(db: &Db, p: &Plan) -> Result<(i64, Plan)> {
+    let mut p = p.clone(); check(&p, |d| d.free)?; crate::lines::let_go(); p.made = missing_dirs(&p);
+    let id = begin(db, &p)?; let r = copy_all(&p).and_then(|()| { let c = db.lock(); c.execute("UPDATE moves SET state='copied' WHERE id=?1", [id])?; flush(&c) });
+    if let Err(e) = r { clear_up(db, id); return Err(e); } Ok((id, p))
+}
+/// Points the library at the copies and removes the originals.
+fn conclude(db: &Db, id: i64, p: &Plan) -> Result<End> {
+    let (p, from, _) = located(p.clone());
+    let end = match hand_over(db, id, &p, from) {
         Ok(()) => finish(db, id, &p).and_then(|l| if l.count == 0 && p.tell.is_some() { Ok(Left { told: tell(db, id, &p)?, ..l }) } else { Ok(l) }).map(End::Done),
-        // The same way out as after a crash: the copies go, the originals were never touched.
-        Err(e) => { let _one = scan::COMPARING.lock(); if let Err(x) = settle(db, id) { crate::note(&format!("clearing up a move: {x:#}")); } if CANCEL.load(SeqCst) { Ok(End::Cancelled) } else { Err(e) } }
+        Err(_) if CLOSING.load(SeqCst) => Ok(End::Copied),
+        Err(e) => { clear_up(db, id); ended(e) }
     };
     ACTIVE.store(0, SeqCst);
     end
 }
+/// The same way out as after a crash: the copies go, the originals were never touched.
+fn clear_up(db: &Db, id: i64) { let _one = scan::COMPARING.lock(); if let Err(x) = give_up(db, id) { crate::note(&format!("clearing up a move: {x:#}")); } ACTIVE.store(0, SeqCst); }
+fn ended(e: anyhow::Error) -> Result<End> { if CANCEL.load(SeqCst) { Ok(End::Cancelled) } else { Err(e) } }
 
-/// Switches the library over, but not under somebody who is watching the title.
-fn hand_over(db: &Db, id: i64, p: &Plan) -> Result<()> {
+/// The copies are only good for as long as the originals are what was copied.
+fn current(p: &Plan) -> Result<()> { if let Some(i) = p.items.iter().find(|i| !same(&i.from, i)) { bail!("{} changed after it was copied, so the copies weren't used", disks::show(&i.from)); } Ok(()) }
+/// Switches the library over, but not under somebody who is watching the title. `from`: the drive with the originals is there.
+fn hand_over(db: &Db, id: i64, p: &Plan, from: bool) -> Result<()> {
     loop {
         {
             let _one = scan::COMPARING.lock(); let w = WATCHED.lock(); if CANCEL.load(SeqCst) { bail!("Cancelled"); }
-            if !w.contains(&p.entry) { return commit(db, id, p); }
+            if !w.contains(&p.entry) { if from { current(p)?; } return commit(db, id, p); }
         }
         if let Some(n) = NOW.lock().as_mut() { n.waiting = true; }
         std::thread::sleep(Duration::from_millis(200));
@@ -387,12 +454,12 @@ fn log(db: &Db, p: &Plan) -> Result<()> {
 // ---- after a crash or an unplugged drive
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum State { Copying, Removing, Clearing, /** All done here, but Sonarr or Radarr has to hear of it. */ Telling }
+enum State { Copying, Copied, Removing, Clearing, /** All done here, but Sonarr or Radarr has to hear of it. */ Telling }
 type Row = (i64, State, Plan);
 fn rows(db: &Db) -> Result<Vec<Row>> {
     let c = db.lock(); let mut s = c.prepare("SELECT id,state,plan FROM moves")?;
     let v: Vec<(i64, String, String)> = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
-    Ok(v.into_iter().filter_map(|(i, r, p)| Some((i, match r.as_str() { "copying" => State::Copying, "removing" => State::Removing, "telling" => State::Telling, _ => State::Clearing }, serde_json::from_str(&p).ok()?))).collect())
+    Ok(v.into_iter().filter_map(|(i, r, p)| Some((i, match r.as_str() { "copying" => State::Copying, "copied" => State::Copied, "removing" => State::Removing, "telling" => State::Telling, _ => State::Clearing }, serde_json::from_str(&p).ok()?))).collect())
 }
 /// The same move with its paths as they are now, in case a drive came back under another letter. Tells which of the two drives are there.
 fn located(mut p: Plan) -> (Plan, bool, bool) {
@@ -406,14 +473,14 @@ fn located(mut p: Plan) -> (Plan, bool, bool) {
 
 /// Files a scan has to leave alone: copies that aren't complete yet, and originals that are about to go.
 pub fn in_between(db: &Db) -> Result<HashSet<String>> {
-    Ok(rows(db)?.into_iter().filter(|r| matches!(r.1, State::Copying | State::Removing)).flat_map(|(_, state, p)| { let p = located(p).0; p.items.into_iter().map(move |i| low(if state == State::Removing { &i.from } else { &i.to })) }).collect())
+    Ok(rows(db)?.into_iter().filter(|r| matches!(r.1, State::Copying | State::Copied | State::Removing)).flat_map(|(_, state, p)| { let p = located(p).0; p.items.into_iter().map(move |i| low(if state == State::Removing { &i.from } else { &i.to })) }).collect())
 }
 
-/// Ends the moves that were cut short, as far as the drives that are there allow. Does nothing to the one that is running.
+/// Ends the moves that were cut short, as far as the drives that are there allow. Does nothing to those in line.
 pub fn recover(db: &Db) -> Result<()> {
     {
         let _one = scan::COMPARING.lock();
-        for (id, ..) in rows(db)? { if id != ACTIVE.load(SeqCst) { settle(db, id)?; } }
+        for (id, ..) in rows(db)? { if id != ACTIVE.load(SeqCst) && !COPIED.lock().iter().any(|c| c.0 == id) { settle(db, id)?; } }
     }
     for (id, state, p) in rows(db)? { if state == State::Telling && id != ACTIVE.load(SeqCst) { tell(db, id, &p)?; } }
     Ok(())
@@ -438,6 +505,14 @@ fn tell(db: &Db, id: i64, p: &Plan) -> Result<String> {
 fn drop_row(db: &Db, id: i64) -> Result<()> { db.lock().execute("DELETE FROM moves WHERE id=?1", [id])?; Ok(()) }
 
 fn settle(db: &Db, id: i64) -> Result<()> {
+    let Some((_, State::Copied, p)) = rows(db)?.into_iter().find(|r| r.0 == id) else { return give_up(db, id) };
+    let (p, from, to) = located(p); if !to { return give_up(db, id); } if WATCHED.lock().contains(&p.entry) { return Ok(()); }
+    let r = if from { current(&p) } else { Ok(()) };
+    if let Err(e) = r.and_then(|()| commit(db, id, &p)) { crate::note(&format!("moving {}: {e:#}", p.title)); db.log("Not moved", &format!("{} from {} to {}", p.title, p.from_name, p.to_name), &format!("{e:#}."), 0, "")?; return give_up(db, id); }
+    if from { finish(db, id, &p)?; } Ok(())
+}
+/// Ends a move: forward if the library points at the copies already, otherwise back.
+fn give_up(db: &Db, id: i64) -> Result<()> {
     let Some((_, state, p)) = rows(db)?.into_iter().find(|r| r.0 == id) else { return Ok(()) };
     let (p, from, to) = located(p);
     match state { State::Telling => Ok(()), State::Removing => go_on(db, id, &p, from, to), _ => undo(db, id, state, &p, from, to) }
@@ -458,13 +533,15 @@ fn undo(db: &Db, id: i64, state: State, p: &Plan, from: bool, to: bool) -> Resul
         db.lock().execute("UPDATE moves SET state='clearing' WHERE id=?1", [id])?; return Ok(());
     }
     if state == State::Copying && p.items.iter().any(|i| !whole(&i.from, i)) && p.items.iter().all(|i| whole(&i.to, i)) { commit(db, id, p)?; finish(db, id, p)?; return Ok(()); }
-    clear_copies(db, p);
+    clear_copies(db, p, state == State::Copied);
     drop_row(db, id)
 }
-fn clear_copies(db: &Db, p: &Plan) {
+/// Removes the copies, but never the only one there is. `newer`: an original that has changed since is as good as one that hasn't.
+fn clear_copies(db: &Db, p: &Plan, newer: bool) {
     for i in &p.items {
         let own = placed(db, i, &i.from); // never the copy itself, should the library have found it there
-        if low(&own) != low(&i.to) && whole(&own, i) && same(&i.to, i) { let _ = std::fs::remove_file(&i.to); }
+        let there = if newer { stat(&own).is_some() } else { whole(&own, i) };
+        if low(&own) != low(&i.to) && there && same(&i.to, i) { let _ = std::fs::remove_file(&i.to); }
     }
     for d in p.made.iter().rev() { let _ = std::fs::remove_dir(d); }
 }
