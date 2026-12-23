@@ -1,7 +1,9 @@
 # Installs Vitrine, opens it, updates it, removes it, and checks that the library survives.
+# Then it updates the last release the way Vitrine updates itself.
 # For a throwaway machine such as a CI runner: it uses the real install and data folders.
 param(
   [Parameter(Mandatory)] [string] $Setup,
+  [Parameter(Mandatory)] [string] $Last,
   [Parameter(Mandatory)] [string] $Exe,
   [Parameter(Mandatory)] [string] $Picture
 )
@@ -11,14 +13,13 @@ $app = "$env:LOCALAPPDATA\Programs\Vitrine"
 $data = "$env:LOCALAPPDATA\Vitrine"
 if ((Test-Path $app) -or (Test-Path $data)) { throw 'Vitrine is already on this machine, so the test was not run.' }
 
-function Invoke-Quietly([string] $File) {
-  $p = Start-Process $File -ArgumentList $quiet -PassThru
+function Invoke-Quietly([string] $File, [string[]] $With = $quiet) {
+  $p = Start-Process $File -ArgumentList $With -PassThru
   if (-not $p.WaitForExit(120000)) { throw "$File did not finish." }
   if ($p.ExitCode) { throw "$File failed with code $($p.ExitCode)." }
 }
 
-function Open-Vitrine {
-  $p = Start-Process "$app\vitrine.exe" -PassThru
+function Wait-Window($p) {
   foreach ($i in 1..30) {
     Start-Sleep 1
     $p.Refresh()
@@ -27,6 +28,20 @@ function Open-Vitrine {
   }
   Show-Errors
   throw 'Vitrine did not open a window.'
+}
+
+function Open-Vitrine { Wait-Window (Start-Process "$app\vitrine.exe" -PassThru) }
+
+function Close-Vitrine($p) {
+  [void] $p.CloseMainWindow()
+  if (-not $p.WaitForExit(20000)) { throw 'Vitrine did not close when asked.' }
+  if ((Test-Path "$data\errors.log") -and (Select-String -Quiet 'crash:|fatal:' "$data\errors.log")) { Show-Errors; throw 'Vitrine recorded a crash.' }
+}
+
+function Assert-Updated($old) {
+  if (-not $old.HasExited) { throw 'The update left the old copy running.' }
+  if ((Get-FileHash "$app\vitrine.exe").Hash -ne (Get-FileHash $Exe).Hash) { throw 'The installed program is not the one that was built.' }
+  if (-not (Select-String -Quiet 'kept by the installer test' "$data\mpv-config\mpv.conf")) { throw 'The update changed the player config.' }
 }
 
 function Show-Errors { if (Test-Path "$data\errors.log") { Get-Content "$data\errors.log" | Out-Host } }
@@ -60,16 +75,29 @@ Add-Content "$data\mpv-config\mpv.conf" '# kept by the installer test'
 
 Write-Host 'Update while it is open'
 Invoke-Quietly $Setup
-if (-not $p.HasExited) { throw 'The update left the old copy running.' }
-if (-not (Select-String -Quiet 'kept by the installer test' "$data\mpv-config\mpv.conf")) { throw 'The update changed the player config.' }
-$p = Open-Vitrine
-[void] $p.CloseMainWindow()
-if (-not $p.WaitForExit(20000)) { throw 'Vitrine did not close when asked.' }
-if ((Test-Path "$data\errors.log") -and (Select-String -Quiet 'crash:|fatal:' "$data\errors.log")) { Show-Errors; throw 'Vitrine recorded a crash.' }
+Assert-Updated $p
+Close-Vitrine (Open-Vitrine)
 
 Write-Host 'Remove'
 Invoke-Quietly "$app\unins000.exe"
 foreach ($i in 1..10) { if (-not (Test-Path "$app\vitrine.exe")) { break }; Start-Sleep 1 }
 if (Test-Path "$app\vitrine.exe") { throw 'The program is still there.' }
 if (-not (Test-Path "$data\vitrine.db")) { throw 'Removing the program removed the library too.' }
+Show-Errors
+
+Write-Host 'Update the last release the way Vitrine does it'
+Remove-Item $data -Recurse
+Invoke-Quietly $Last
+$old = Open-Vitrine
+Start-Sleep 5
+Add-Content "$data\mpv-config\mpv.conf" '# kept by the installer test'
+# The arguments are those of app_update in src/update.rs. The installer closes the old Vitrine and opens the new one.
+Invoke-Quietly $Setup '/SILENT', '/CLOSEAPPLICATIONS', '/UPDATE=1'
+Assert-Updated $old
+$new = $null
+foreach ($i in 1..15) { $new = Get-Process vitrine -ErrorAction Ignore | Select-Object -First 1; if ($new) { break }; Start-Sleep 1 }
+if (-not $new) { throw 'Vitrine did not open again after the update.' }
+$new = Wait-Window $new
+Start-Sleep 5
+Close-Vitrine $new
 Show-Errors

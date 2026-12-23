@@ -81,7 +81,12 @@ jobs:
           if ($LASTEXITCODE) { throw "Inno Setup failed with code $LASTEXITCODE." }
 
       - name: Install, open, update, remove
-        run: ./.github/test-installer.ps1 -Setup (Get-Item dist\Vitrine-Setup-*.exe) -Exe target\release\vitrine.exe -Picture "$env:RUNNER_TEMP\window.png"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo lostb053/vitrine --pattern "Vitrine-Setup-*.exe" --dir last
+          if ($LASTEXITCODE) { throw "The last release could not be downloaded." }
+          ./.github/test-installer.ps1 -Setup (Get-Item dist\Vitrine-Setup-*.exe) -Last (Get-Item last\Vitrine-Setup-*.exe) -Exe target\release\vitrine.exe -Picture "$env:RUNNER_TEMP\window.png"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
