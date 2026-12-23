@@ -235,7 +235,7 @@ impl Ui {
         let files = d.files(e.id).unwrap_or_default();
         let ahead = self.ahead(&d, &files); let next = ahead.0.play.clone();
         let begun = files.iter().any(|f| f.watched || f.position > 0.0);
-        let play = play_label(&ahead.0, begun);
+        let play = play_label(&ahead.0, begun, e.kind == "show");
         let info: serde_json::Value = files.iter().find(|f| !f.info.is_empty()).and_then(|f| serde_json::from_str(&f.info).ok()).unwrap_or_default();
         let seasons = season_numbers(&files);
         if !seasons.contains(&self.season) { self.season = next.as_ref().and_then(|n| n.season).filter(|s| seasons.contains(s)).or(seasons.first().copied()).unwrap_or(-1); }
@@ -535,10 +535,11 @@ impl Ui {
     fn load_file(&mut self, i: i32) { let f = self.conf_files(); self.app.set_files(strs(&f)); let i = i.clamp(0, f.len() as i32 - 1); self.app.set_file(i); self.app.set_body(std::fs::read_to_string(self.cx.paths.config().join(&f[i as usize])).unwrap_or_default().into()); self.app.set_body_dirty(false); }
 }
 
-fn play_label(next: &next::Next, begun: bool) -> String {
+fn play_label(next: &next::Next, begun: bool, show: bool) -> String {
     match &next.play {
         Some(_) if next.done => "Watch again".into(),
-        Some(n) if next.gap.is_some() => format!("Skip to {}", player::label(n)),
+        Some(n) if next.gap.is_some() => format!("Skip to {}", if n.kind == "movie" { "the film".into() } else { player::label(n) }),
+        Some(n) if n.kind == "movie" && show => if n.position > 5.0 { "Resume the film".into() } else { "Continue with the film".into() },
         None => match &next.gap { Some(next::Gap::Away(c, _)) => format!("Continue {c}"), _ => "Play".into() },
         Some(_) if !begun => "Play".into(),
         Some(n) if n.kind == "episode" => format!("{} {}", if n.position > 5.0 { "Resume" } else { "Continue" }, player::label(n)),
@@ -569,7 +570,7 @@ fn contents(files: &[MediaFile], seasons: &[i32], count: i64) -> String {
     s
 }
 fn facts(e: &Entry) -> String {
-    let mut m: Vec<String> = vec![]; if let Some(y) = e.year { m.push(y.to_string()); } if let Some(r) = e.rating { m.push(format!("Rated {r:.1}")); } for x in [&e.genres, &e.status] { if !x.is_empty() { m.push(x.clone()); } }
+    let mut m: Vec<String> = vec![]; if let Some(y) = e.year { m.push(y.to_string()); } if let Some(r) = e.rating { m.push(format!("Rated {r:.1}")); } if !e.genres.is_empty() { m.push(e.genres.clone()); } if let Some(c) = e.status.chars().next() { m.push(format!("{}{}", c.to_uppercase(), &e.status[c.len_utf8()..])); }
     m.join("  ·  ")
 }
 fn file_info(f: &MediaFile, hide: bool, now: bool) -> FileInfo {
