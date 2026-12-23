@@ -1,8 +1,8 @@
 //! What the settings page shows. Each row is data; the page draws them all the same way.
-use crate::{db::Db, update};
+use crate::{db::Db, meta, update};
 use slint::{ModelRc, SharedString, VecModel};
 
-pub const SECTIONS: &[&str] = &["Shelves", "Library", "Look", "Playback", "Video", "Audio", "Subtitles", "Sonarr and Radarr", "Player files", "Updates and backup"];
+pub const SECTIONS: &[&str] = &["Shelves", "Library", "Look", "Playback", "Video", "Audio", "Subtitles", "Sonarr and Radarr", "Player files", "Updates and backup", "About"];
 
 fn row(k: &str, label: &str, help: &str, kind: &str, value: String, unit: &str) -> crate::Setting {
     crate::Setting { key: k.into(), label: label.into(), help: help.into(), kind: kind.into(), value: value.into(), unit: unit.into(), current: 0, options: slint::ModelRc::default(), values: slint::ModelRc::default() }
@@ -10,6 +10,13 @@ fn row(k: &str, label: &str, help: &str, kind: &str, value: String, unit: &str) 
 fn choice(k: &str, label: &str, help: &str, value: String, opts: &[(&str, &str)]) -> crate::Setting {
     let m = |f: fn(&(&str, &str)) -> SharedString| ModelRc::new(VecModel::from(opts.iter().map(f).collect::<Vec<_>>()));
     crate::Setting { options: m(|o| o.0.into()), values: m(|o| o.1.into()), current: opts.iter().position(|o| o.1 == value).map_or(-1, |i| i as i32), ..row(k, label, help, "choice", value.clone(), "") }
+}
+
+fn order(db: &Db) -> crate::Setting {
+    let o = meta::order(db);
+    let m = |v: Vec<SharedString>| ModelRc::new(VecModel::from(v));
+    crate::Setting { options: m(o.iter().map(|s| s.2.into()).collect()), values: m(o.iter().map(|s| s.0.into()).collect()),
+        ..row("sources", "Where details come from", "The first source that's sure about a title wins. Use \"Look up again\" below to apply a new order to titles you already have. Matches you made yourself always stay.", "order", String::default(), "") }
 }
 
 pub fn rows(db: &Db, section: i32, mpv: &str) -> Vec<crate::Setting> {
@@ -22,6 +29,7 @@ pub fn rows(db: &Db, section: i32, mpv: &str) -> Vec<crate::Setting> {
     match SECTIONS.get(section as usize).copied().unwrap_or("") {
         "Library" => vec![
             sec("tmdb_key", "TMDB key", "Free from themoviedb.org, under Settings, API. Used for movies and TV shows."),
+            order(db),
             tog("scan_on_start", "Scan when Vitrine opens", "Folders are also watched while it's open."),
             btn("rematch", "Look up titles again", "Tries everything that isn't matched by hand.", "Look up again"),
             txt("ffprobe", "ffprobe location", "Reads runtimes and formats. Leave empty to find it automatically.", "Automatic"),
@@ -71,6 +79,14 @@ pub fn rows(db: &Db, section: i32, mpv: &str) -> Vec<crate::Setting> {
             btn("app-update", "Vitrine", &format!("Version {}", env!("CARGO_PKG_VERSION")), "Check for updates"),
             btn("backup", "Library backup", "Made automatically once a day. The newest 10 are kept.", "Back up now"), btn("restore", "Restore a backup", "Replaces the library, history and settings with an earlier copy.", "Choose backup"),
             btn("open-data", "Data folder", "Library, posters, player files and backups.", "Open"),
+        ],
+        "About" => vec![
+            btn("web https://github.com/lostb053/vitrine", &format!("Vitrine {}", env!("CARGO_PKG_VERSION")), "Free and open source under the MIT licence. Copyright © 2026 lostb053.", "Source code"),
+            btn("licences", "Third-party licences", "The libraries built into Vitrine, with their licences in full.", "Read them"),
+            btn("web https://github.com/mpv-player/mpv", "mpv and FFmpeg", "Separate programs that Vitrine runs. They aren't part of it and keep their own licences, the GPL and LGPL.", "mpv source"),
+            btn("web https://github.com/zhongfly/mpv-winbuild", "mpv for Windows", "Updates to mpv come from zhongfly's builds, which include FFmpeg.", "Builds"),
+            btn("web https://www.tvmaze.com", "TVmaze", "Show details, shared under CC BY-SA.", "Open TVmaze"),
+            btn("web https://anilist.co", "AniList", "Anime details.", "Open AniList"),
         ],
         _ => vec![],
     }

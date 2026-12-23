@@ -1,6 +1,27 @@
-import { ScrollView, ListView, TextEdit } from "std-widgets.slint";
+import { ScrollView, ListView, TextEdit, AboutSlint } from "std-widgets.slint";
 import { T, Btn, Quiet, Label, Data, Title, Toggle, Segments, Field } from "kit.slint";
 import { TabEdit, Setting, LogLine, Found } from "types.slint";
+
+component Arrow inherits TouchArea {
+    in property <bool> down; in property <string> name;
+    width: 30px; mouse-cursor: pointer;
+    accessible-role: button; accessible-label: (down ? "Move down " : "Move up ") + name; accessible-action-default => { self.clicked(); }
+    Rectangle { x: 2px; y: 4px; width: 26px; height: 26px; border-radius: 6px; background: parent.has-hover ? #ffffff1c : transparent;
+        Path { width: 10px; height: 6px; viewbox-width: 10; viewbox-height: 6; stroke: root.has-hover ? T.ink : T.dim; stroke-width: 1.6px; commands: root.down ? "M 1 1 L 5 5 L 9 1" : "M 1 5 L 5 1 L 9 5"; } }
+}
+
+component Ranks inherits Rectangle {
+    in property <[string]> names;
+    callback move(int, int);
+    width: 310px; height: names.length * 34px + 8px; border-radius: 9px; background: T.raised;
+    VerticalLayout { padding: 4px;
+        for n[i] in root.names: HorizontalLayout { height: 34px; padding-left: 12px; padding-right: 4px;
+            Data { text: i + 1; width: 22px; vertical-alignment: center; color: i == 0 ? T.light : T.dim; }
+            Label { text: n; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+            if i > 0: Arrow { name: n; clicked => { root.move(i, -1); } }
+            if i < root.names.length - 1: Arrow { name: n; down: true; clicked => { root.move(i, 1); } }
+            if i == root.names.length - 1: Rectangle { width: 30px; } } }
+}
 
 component Row inherits Rectangle {
     in property <Setting> s;
@@ -16,6 +37,7 @@ component Row inherits Rectangle {
             if s.kind == "choice": Segments { options: s.options; current: s.current; picked(i) => { root.change(s.key, s.values[i]); } }
             if s.kind == "text" || s.kind == "secret": Field { width: 310px; text: s.value; placeholder: s.unit; secret: s.kind == "secret"; accepted(t) => { if (t != s.value) { root.change(s.key, t); } } }
             if s.kind == "number": HorizontalLayout { spacing: 8px; Field { width: 120px; text: s.value; accepted(t) => { if (t != s.value) { root.change(s.key, t); } } } Data { text: s.unit; vertical-alignment: center; min-width: 56px; } }
+            if s.kind == "order": Ranks { names: s.options; move(i, by) => { root.change(s.key, s.values[i] + ":" + by); } }
             if s.kind == "button": Btn { text: s.unit; clicked => { root.act(s.key); } }
         }
     }
@@ -47,9 +69,19 @@ export component SettingsView inherits Rectangle {
         Rectangle { width: 1px; background: T.line.with-alpha(0.5); }
         if root.sections[root.section] != "Player files": sv := ScrollView { horizontal-stretch: 1; content-width: self.visible-width; content-height: vl.preferred-height;
             vl := VerticalLayout { x: 0; width: min(860px, sv.visible-width); padding: 38px; padding-top: 24px; spacing: 0px; alignment: start;
-                Title { text: root.sections[root.section]; font-size: 32px; }
+                if root.sections[root.section] != "About": Title { text: root.sections[root.section]; font-size: 32px; }
+                if root.sections[root.section] == "About": HorizontalLayout { alignment: start; spacing: 18px;
+                    Image { width: 84px; height: 84px; source: @image-url("../assets/icon.png"); accessible-role: image; accessible-label: "Vitrine icon"; }
+                    VerticalLayout { alignment: center; spacing: 4px; Title { text: "Vitrine"; font-size: 32px; } Label { text: "A lit cabinet for the films and shows on your own drives."; color: T.dim; } } }
                 Rectangle { height: 16px; }
                 for s in root.settings: Row { s: s; change(k, v) => { root.change(k, v); } act(k) => { root.act(k); } }
+                if root.sections[root.section] == "About": VerticalLayout { padding-top: 22px; spacing: 22px;
+                    HorizontalLayout { spacing: 18px;
+                        VerticalLayout { alignment: center; width: 76px; Image { width: 76px; height: 32.6px; source: @image-url("../assets/tmdb.svg"); accessible-role: image; accessible-label: "TMDB"; } }
+                        Label { text: "This product uses the TMDB API but is not endorsed or certified by TMDB."; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+                        VerticalLayout { alignment: center; Btn { text: "Open TMDB"; clicked => { root.act("web https://www.themoviedb.org"); } } } }
+                    HorizontalLayout { alignment: start; AboutSlint { width: 210px; height: 110px; } }
+                }
                 if root.section == 0: VerticalLayout { spacing: 16px; padding-top: 4px;
                     for t[i] in root.tabs: Rectangle { border-radius: 10px; background: T.panel;
                         VerticalLayout { padding: 18px; spacing: 12px;
@@ -76,6 +108,18 @@ export component SettingsView inherits Rectangle {
             TextEdit { text <=> root.body; font-size: 14px; wrap: no-wrap; vertical-stretch: 1; edited => { root.edited(); } }
             HorizontalLayout { alignment: start; spacing: 8px; Btn { text: "Open config folder"; clicked => { root.act("open-config"); } } Btn { text: "Reset player to defaults"; danger: true; clicked => { root.act("reset-config"); } } }
         }
+    }
+}
+
+export component LicencesView inherits Rectangle {
+    in property <[string]> lines;
+    callback back();
+    background: T.wall;
+    VerticalLayout { padding: 22px; padding-left: 34px; padding-right: 34px; padding-top: 16px; spacing: 10px;
+        HorizontalLayout { alignment: start; padding-left: -10px; Quiet { text: "‹  Back"; clicked => { root.back(); } } }
+        Title { text: "Licences"; font-size: 32px; }
+        ListView { vertical-stretch: 1;
+            for l in root.lines: Rectangle { height: 19px; Text { width: parent.width - 16px; height: 100%; text: l; overflow: elide; vertical-alignment: center; font-family: "Consolas"; font-size: 13px; color: T.ink.with-alpha(0.85); } } }
     }
 }
 

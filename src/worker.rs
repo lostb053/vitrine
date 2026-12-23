@@ -36,16 +36,32 @@ fn pass(cx: &Cx, rematch: bool, tell: &(dyn Fn(News) + Send + Sync)) -> Result<(
     probe_all(cx, tell)
 }
 
+/// Fetches old TMDB details again, apart from titles about to be looked up anyway.
+fn refresh(cx: &Cx, tried: &HashMap<i64, i64>, todo: &[crate::db::Entry], tell: &(dyn Fn(News) + Send + Sync)) -> Result<()> {
+    if cx.db.get("tmdb_key").is_empty() { return Ok(()); }
+    let (art, now) = (cx.paths.art(), crate::db::now());
+    for e in cx.db.entries(None)? {
+        let t = tried.get(&e.id).copied().unwrap_or(now);
+        if !meta::stale(&e, t, now) || todo.iter().any(|x| x.id == e.id) { continue; }
+        tell(News::Status(format!("Refreshing details, {}", e.title)));
+        if let Err(x) = meta::refresh(&cx.db, &art, &e, t) { crate::note(&format!("refreshing {}: {x:#}", e.title)); }
+    }
+    Ok(())
+}
+
 fn identify(cx: &Cx, rematch: bool, tell: &(dyn Fn(News) + Send + Sync)) -> Result<()> {
     let kinds: HashMap<i64, String> = cx.db.tabs()?.into_iter().map(|t| (t.id, t.kind)).collect();
     let tried: HashMap<i64, i64> = { let c = cx.db.lock(); let mut s = c.prepare("SELECT id,tried FROM entries")?; let v = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?; v };
+    // Sonarr and Radarr are exact, so their titles are only redone when something else is preferred.
+    let arr_first = meta::order(&cx.db)[0].0 == "arr";
     // Unmatched titles get another chance after a week; new releases often appear online later.
     let week = crate::db::now() - 7 * 86400;
     let todo: Vec<_> = cx.db.entries(None)?.into_iter().filter(|e| kinds.get(&e.tab_id).is_some_and(|k| k != "plain") && e.online && match e.matched.as_str() {
-        "manual" => false, "auto" => rematch && e.provider != "Sonarr" && e.provider != "Radarr", _ => rematch || tried.get(&e.id).is_none_or(|t| *t < week) }).collect();
+        "manual" => false, "auto" => rematch && !(arr_first && matches!(e.provider.as_str(), "Sonarr" | "Radarr")), _ => rematch || tried.get(&e.id).is_none_or(|t| *t < week) }).collect();
+    refresh(cx, &tried, &todo, tell)?; let art = cx.paths.art();
     if todo.is_empty() { return Ok(()); }
     tell(News::Status("Finding titles…".into()));
-    let ses = meta::Session::new(&cx.db); let (n, total) = (AtomicUsize::new(0), todo.len()); let last = Mutex::new(Instant::now()); let art = cx.paths.art();
+    let ses = meta::Session::new(&cx.db); let (n, total) = (AtomicUsize::new(0), todo.len()); let last = Mutex::new(Instant::now());
     std::thread::scope(|s| for _ in 0..4 { s.spawn(|| loop {
         let i = n.fetch_add(1, Ordering::Relaxed); let Some(e) = todo.get(i) else { break };
         if let Err(x) = meta::identify(&cx.db, &ses, &art, e, &kinds[&e.tab_id]) { crate::note(&format!("matching {}: {x:#}", e.title)); }
@@ -88,7 +104,7 @@ fn probe_all(cx: &Cx, tell: &(dyn Fn(News) + Send + Sync)) -> Result<()> {
 fn watch(cx: Cx) {
     use notify::{RecursiveMode, Watcher};
     let (tx, rx) = crossbeam_channel::unbounded();
-    let mut w: Option<notify::RecommendedWatcher> = None; let mut state: Vec<(i64, String, bool)> = vec![];
+    let mut w: Option<notify::RecommendedWatcher>; let mut state: Vec<(i64, String, bool)> = vec![];
     let mut dirty: Option<Instant> = None;
     loop {
         let mut now = vec![];

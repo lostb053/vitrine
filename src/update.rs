@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const MPV_REPO: &str = "zhongfly/mpv-winbuild";
-/// "owner/name" of the repository that publishes Vitrine itself; empty until it exists.
+/// "owner/name" of the repository that publishes Vitrine itself.
 pub const APP_REPO: &str = "lostb053/vitrine";
 
 const FILES: &[(&str, &str)] = &[("mpv.conf", include_str!("../assets/mpv/mpv.conf")), ("input.conf", include_str!("../assets/mpv/input.conf")), ("scripts/vitrine.lua", include_str!("../assets/mpv/scripts/vitrine.lua"))];
@@ -102,7 +102,8 @@ pub fn mpv_exe(db: &Db, p: &Paths) -> Result<PathBuf> {
 }
 
 fn release(repo: &str) -> Result<Value> {
-    let mut b = ureq::get(format!("https://api.github.com/repos/{repo}/releases/latest")).header("User-Agent", "Vitrine").header("Accept", "application/vnd.github+json").call().context("GitHub did not answer")?;
+    let api = crate::address("https://api.github.com", "VITRINE_API");
+    let mut b = ureq::get(format!("{api}/repos/{repo}/releases/latest")).header("User-Agent", "Vitrine").header("Accept", "application/vnd.github+json").call().context("GitHub did not answer")?;
     Ok(b.body_mut().read_json()?)
 }
 fn asset<'a>(r: &'a Value, want: &regex::Regex) -> Option<(&'a str, &'a str, &'a str)> {
@@ -150,18 +151,22 @@ pub fn mpv_rollback(db: &Db, p: &Paths) -> Result<String> {
     Ok(format!("mpv is back to {v}."))
 }
 
-pub fn app_check() -> Result<Option<String>> {
-    if APP_REPO.is_empty() { bail!("Vitrine's GitHub page isn't set up yet."); }
-    let r = release(APP_REPO)?; let t = r["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_string();
-    Ok(newer(&t, env!("CARGO_PKG_VERSION")).then_some(t))
+/// A newer Vitrine, as GitHub listed it when the person was asked.
+pub struct Update { pub version: String, name: String, url: String, digest: String }
+pub fn app_check() -> Result<Option<Update>> {
+    let r = match release(APP_REPO) { Err(e) if matches!(e.downcast_ref(), Some(ureq::Error::StatusCode(404))) => bail!("No version of Vitrine has been published yet."), r => r? };
+    let version = r["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_string();
+    if !newer(&version, env!("CARGO_PKG_VERSION")) { return Ok(None); }
+    let (n, url, digest) = asset(&r, &regex::Regex::new(r"(?i)^vitrine-setup[\w.-]*\.exe$")?).ok_or_else(|| anyhow!("Vitrine {version} is out, but its installer isn't there yet. Try again later."))?;
+    Ok(Some(Update { name: n.into(), url: url.into(), digest: digest.into(), version }))
 }
 fn newer(a: &str, b: &str) -> bool { let p = |s: &str| s.split('.').map(|x| x.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>(); p(a) > p(b) }
-/// Downloads the verified installer and starts it; the caller then closes the app.
-pub fn app_update(p: &Paths) -> Result<()> {
-    let r = release(APP_REPO)?; let re = regex::Regex::new(r"(?i)^vitrine-setup.*\.exe$")?;
-    let (n, url, dig) = asset(&r, &re).ok_or_else(|| anyhow!("The latest release has no installer."))?;
-    let to = p.cache().join(n); fetch(url, dig, &to)?;
-    Command::new(&to).args(["/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"]).spawn()?; Ok(())
+/// Downloads the verified installer and starts it; the caller then closes the app, and the installer opens the new one.
+pub fn app_update(p: &Paths, u: &Update) -> Result<()> {
+    // Without an uninstaller beside it this copy was unpacked or built by hand, and the installer would put a second one elsewhere.
+    if !std::env::current_exe()?.with_file_name("unins000.exe").is_file() { bail!("This copy wasn't put here by the installer. Download the new one from github.com/{APP_REPO}/releases."); }
+    let to = p.cache().join(&u.name); fetch(&u.url, &u.digest, &to)?;
+    Command::new(&to).args(["/SILENT", "/CLOSEAPPLICATIONS", "/UPDATE=1"]).spawn().context("The installer did not start")?; Ok(())
 }
 
 #[cfg(test)]

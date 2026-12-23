@@ -1,0 +1,4 @@
+SQLite | Public domain | https://www.sqlite.org | libsqlite3-sys 0.41.0
+
+SQLite is in the public domain. Its authors have dedicated the code to it and claim no copyright.
+https://www.sqlite.org/copyright.html

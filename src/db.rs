@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[derive(Clone)]
-pub struct Db { c: Arc<Mutex<Connection>>, pub path: PathBuf }
+pub struct Db { c: Arc<Mutex<Connection>> }
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS tabs(id INTEGER PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, pos INTEGER NOT NULL DEFAULT 0,
@@ -40,6 +40,7 @@ pub struct Tab { pub id: i64, pub name: String, pub kind: String, pub view: Stri
 #[derive(Debug, Clone, Default)]
 pub struct Folder { pub id: i64, pub tab_id: i64, pub path: String, pub volume: i64, pub label: String, pub online: bool }
 
+#[allow(dead_code)] // the whole row, used or not
 #[derive(Debug, Clone, Default)]
 pub struct Entry {
     pub id: i64, pub tab_id: i64, pub title: String, pub sort_title: String, pub year: Option<i32>, pub kind: String, pub matched: String,
@@ -49,6 +50,7 @@ pub struct Entry {
     pub size: i64, pub duration: f64, pub count: i64, pub watched: i64, pub started: bool, pub added: i64, pub modified: i64, pub last_watched: i64,
     pub online: bool, pub drives: String, pub shortest_left: f64, /** Unfinished files, added up as fractions of one. */ pub partly: f64, pub seasons: i64,
 }
+#[allow(dead_code)] // the whole row, used or not
 #[derive(Debug, Clone, Default)]
 pub struct MediaFile {
     pub id: i64, pub entry_id: i64, pub folder_id: i64, pub root: String, pub rel: String, pub size: i64, pub mtime: i64, pub added: i64, pub kind: String,
@@ -97,7 +99,7 @@ impl Db {
         let c = Connection::open(path)?;
         c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")?;
         c.execute_batch(SCHEMA)?;
-        Ok(Self { c: Arc::new(Mutex::new(c)), path: path.into() })
+        Ok(Self { c: Arc::new(Mutex::new(c)) })
     }
     pub fn lock(&self) -> MutexGuard<'_, Connection> { self.c.lock() }
 
@@ -211,7 +213,7 @@ impl Db {
 /// Every setting's default lives here.
 pub fn default(k: &str) -> &'static str {
     match k {
-        "threshold" => "90", "autoplay" => "1", "skip_specials" => "1", "hide_spoilers" => "1", "scan_on_start" => "1", "glow" => "1", "fullscreen" => "1", "upnext" => "10",
-        "arr_delete" => "0", "sonarr_url" => "http://localhost:8989", "radarr_url" => "http://localhost:7878", "check_updates" => "1", "covers" => "176", "volume" => "100", _ => "",
+        "threshold" => "90", "autoplay" => "1", "skip_specials" => "1", "hide_spoilers" => "1", "scan_on_start" => "1", "sources" => "arr,tmdb,anilist,tvmaze", "glow" => "1", "fullscreen" => "1", "upnext" => "10",
+        "arr_delete" => "0", "sonarr_url" => "http://localhost:8989", "radarr_url" => "http://localhost:7878", "covers" => "176", "volume" => "100", _ => "",
     }
 }

@@ -1,5 +1,5 @@
 //! Finds plots, posters and episode titles. Sonarr/Radarr already know what a folder is, so they are asked first.
-use crate::db::{now, Db, Entry};
+use crate::db::{now, Db, Entry, MediaFile};
 use crate::parse::key;
 use anyhow::{anyhow, bail, Context, Result};
 use rusqlite::params;
@@ -43,14 +43,14 @@ fn lev(a: &str, b: &str) -> f64 {
 }
 pub fn score(title: &str, yr: Option<i32>, c: &Candidate) -> f64 {
     let k = key(title);
-    // "The Office (US)" is listed simply as "The Office".
+    // "The Lighthouse (UK)" may be listed simply as "The Lighthouse".
     static REGION: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)\s*\((?:us|uk|au|nz|ca|in|jp|kr)\)$").unwrap());
     let bare = key(&REGION.replace(title, ""));
     let same_year = yr.is_some() && yr == c.year;
     let inside = |a: &str, b: &str| a.len() >= 4 && (b.starts_with(&format!("{a} ")) || b.ends_with(&format!(" {a}")));
     let t = std::iter::once(&c.title).chain(&c.alt).filter(|x| !x.is_empty()).map(|x| { let x = key(x);
         if x == k { 1.0 } else if x == bare { if same_year { 0.97 } else { 0.8 } }
-        // "Andor" for "Star Wars - Andor": safe with the right year, otherwise only a suggestion.
+        // "Harbour" for "Far Coast - Harbour": safe with the right year, otherwise only a suggestion.
         else if inside(&x, &k) || inside(&k, &x) { f64::max(lev(&k, &x) * 0.95, if same_year { 0.88 } else { 0.72 }) }
         else { lev(&k, &x) * 0.95 } }).fold(0.0, f64::max);
     match (yr, c.year) {
@@ -67,9 +67,10 @@ pub const MAYBE: f64 = 0.55;
 // ---- TMDB
 const TMDB: &str = "https://api.themoviedb.org/3";
 fn tmdb(db: &Db, path: &str, q: &[(&str, &str)]) -> Result<Value> {
+    let base = crate::address(TMDB, "VITRINE_TMDB");
     let k = db.get("tmdb_key");
     if k.is_empty() { bail!("no TMDB key"); }
-    let url = format!("{TMDB}{path}");
+    let url = format!("{base}{path}");
     if k.starts_with("eyJ") { get(&url, q, &[("Authorization", &format!("Bearer {k}"))]) } else { let mut q = q.to_vec(); q.push(("api_key", &k)); get(&url, &q, &[]) }
 }
 fn tmdb_img(v: &Value, size: &str) -> String { v.as_str().map(|p| format!("https://image.tmdb.org/t/p/{size}{p}")).unwrap_or_default() }
@@ -194,42 +195,101 @@ pub fn search(db: &Db, title: &str, yr: Option<i32>, kind: &str, anime: bool) ->
 fn search_once(db: &Db, title: &str, yr: Option<i32>, kind: &str, anime: bool) -> Vec<Candidate> {
     let mut out = vec![];
     let mut add = |n: &str, r: Result<Vec<Candidate>>| match r { Ok(v) => out.extend(v), Err(e) => crate::note(&format!("{n} search failed: {e:#}")) };
-    if !db.get("tmdb_key").is_empty() { add("TMDB", tmdb_search(db, title, yr, kind)); }
-    if anime { add("AniList", ani_search(title)); }
-    if kind != "movie" { add("TVmaze", maze_search(title)); }
+    // Equal scores keep this order, so the preferred source is also suggested first.
+    for (key, name, _) in order(db) {
+        match *key {
+            "tmdb" if !db.get("tmdb_key").is_empty() => add(name, tmdb_search(db, title, yr, kind)),
+            "anilist" if anime => add(name, ani_search(title)),
+            "tvmaze" if kind != "movie" => add(name, maze_search(title)),
+            _ => {}
+        }
+    }
     out
 }
 pub fn details(db: &Db, provider: &str, id: &str, kind: &str, seasons: &[i32]) -> Result<Meta> {
     match provider { "TMDB" => tmdb_meta(db, id, kind, seasons), "TVmaze" => maze_meta(id), "AniList" => ani_meta(id), p => Err(anyhow!("cannot look up {p} titles directly")) }
 }
 
+/// Places details can come from, as (setting, name on a match, label), in the usual order.
+pub const SOURCES: &[(&str, &str, &str)] = &[("arr", "", "Sonarr and Radarr"), ("tmdb", "TMDB", "TMDB"), ("anilist", "AniList", "AniList, for anime"), ("tvmaze", "TVmaze", "TVmaze, for TV shows")];
+
+/// The chosen order. Anything unknown is dropped and anything missing goes last, so no source is ever lost.
+pub fn order(db: &Db) -> Vec<&'static (&'static str, &'static str, &'static str)> {
+    let set = db.get("sources");
+    let mut v: Vec<_> = set.split(',').filter_map(|k| SOURCES.iter().find(|s| s.0 == k.trim())).collect();
+    v.extend(SOURCES);
+    let mut seen = std::collections::HashSet::new();
+    v.retain(|s| seen.insert(s.0));
+    v
+}
+/// Moves one source up (-1) or down (1) and returns the new setting.
+pub fn reorder(db: &Db, key: &str, by: isize) -> String {
+    let mut v: Vec<&str> = order(db).iter().map(|s| s.0).collect();
+    if let Some(i) = v.iter().position(|k| *k == key) { if let Some(j) = i.checked_add_signed(by).filter(|j| *j < v.len()) { v.swap(i, j); } }
+    v.join(",")
+}
+
+/// Asks the sources in order; the first that is sure wins. Otherwise the closest guess is offered for checking.
+fn best(db: &Db, ses: &Session, e: &Entry, file: Option<&Path>, tab_kind: &str, seasons: &[i32]) -> Result<Option<(Meta, &'static str)>> {
+    let anime = tab_kind == "anime" || tab_kind == "mixed";
+    let own = file.and_then(|f| [&ses.sonarr, &ses.radarr].into_iter().flatten().find_map(|(a, l)| Some((a, Arr::owner(l, f)?))));
+    let has_tmdb = !db.get("tmdb_key").is_empty();
+    let mut found: Option<Vec<Candidate>> = None;
+    let take = |b: &Candidate| -> Result<Meta> {
+        let mut m = details(db, &b.provider, &b.id, &b.kind, seasons)?;
+        // AniList lists every season as its own title; the shelf keeps one entry per show.
+        if b.provider == "AniList" { m.title.clone_from(&e.title); }
+        Ok(m)
+    };
+    for (key, name, _) in order(db) {
+        match *key {
+            "arr" => { if let Some((a, v)) = own { return Ok(Some((a.meta(v)?, "auto"))); } continue; }
+            "tmdb" if !has_tmdb => continue,
+            "anilist" if !anime => continue,
+            "tvmaze" if e.kind == "movie" => continue,
+            // Sonarr and Radarr know the exact TMDB title, which beats searching by name.
+            "tmdb" => if let Some((a, id)) = own.and_then(|(a, v)| Some((a, v["tmdbId"].as_i64().filter(|i| *i > 0)?))) {
+                if let Ok(m) = tmdb_meta(db, &id.to_string(), if a.sonarr { "show" } else { "movie" }, seasons) { return Ok(Some((m, "auto"))); }
+            },
+            _ => {}
+        }
+        let c = found.get_or_insert_with(|| search(db, &e.title, e.year, &e.kind, anime));
+        if let Some(b) = c.iter().find(|c| c.provider == *name && c.score >= SURE) { return Ok(Some((take(b)?, "auto"))); }
+    }
+    match found.iter().flatten().next().filter(|b| b.score >= MAYBE) { Some(b) => Ok(Some((take(b)?, "review"))), None => Ok(None) }
+}
+
 /// Identifies one entry. Returns the new match state.
 pub fn identify(db: &Db, ses: &Session, art: &Path, e: &Entry, tab_kind: &str) -> Result<&'static str> {
     let files = db.files(e.id)?;
     let seasons: Vec<i32> = { let mut v: Vec<i32> = files.iter().filter_map(|f| f.season).collect(); v.sort(); v.dedup(); v };
-    if let Some(f) = files.first() {
-        for (a, l) in [&ses.sonarr, &ses.radarr].into_iter().flatten() {
-            if let Some(v) = Arr::owner(l, &f.path()) { let m = a.meta(v)?; apply(db, art, e, &m, "auto", &files.first().map(|f| f.path()))?; return Ok("auto"); }
-        }
-    }
-    let anime = tab_kind == "anime" || tab_kind == "mixed";
-    let c = search(db, &e.title, e.year, &e.kind, anime);
-    let state = match c.first() {
-        Some(b) if b.score >= SURE => "auto",
-        Some(b) if b.score >= MAYBE => "review",
-        _ => "none",
-    };
-    if state != "none" {
-        let b = &c[0];
-        let mut m = details(db, &b.provider, &b.id, &b.kind, &seasons)?;
-        // AniList lists every season as its own title; the shelf keeps one entry per show.
-        if b.provider == "AniList" { m.title.clone_from(&e.title); }
-        apply(db, art, e, &m, state, &files.first().map(|f| f.path()))?;
+    let first = files.first().map(MediaFile::path);
+    let state = if let Some((m, state)) = best(db, ses, e, first.as_deref(), tab_kind, &seasons)? {
+        apply(db, art, e, &m, state, &first)?;
+        state
     } else {
         db.lock().execute("UPDATE entries SET tried=?2 WHERE id=?1 AND match!='manual'", params![e.id, now()])?;
-        if let Some(p) = files.first().and_then(|f| local_poster(&f.path())) { let _ = save_poster(db, art, e.id, &std::fs::read(p)?); }
-    }
+        if let Some(p) = first.as_deref().and_then(local_poster) { let _ = save_poster(db, art, e.id, &std::fs::read(p)?); }
+        "none"
+    };
     Ok(state)
+}
+
+/// TMDB lets apps keep its details for six months at most, so they are fetched again after five.
+pub fn stale(e: &Entry, tried: i64, now: i64) -> bool { e.provider == "TMDB" && !e.provider_id.is_empty() && now - tried > 150 * 86400 }
+/// A poster the person chose was saved well away from the time the details were.
+fn own_poster(name: &str, tried: i64) -> bool { name.trim_end_matches(".jpg").rsplit('-').next().and_then(|s| s.parse::<i64>().ok()).is_some_and(|t| (t - tried).abs() > 600) }
+/// Fetches the details of a matched title again, keeping the match and any poster the person chose.
+pub fn refresh(db: &Db, art: &Path, e: &Entry, tried: i64) -> Result<()> {
+    let seasons: Vec<i32> = { let mut v: Vec<i32> = db.files(e.id)?.iter().filter_map(|f| f.season).collect(); v.sort(); v.dedup(); v };
+    // Films and shows are numbered separately, and a match made by hand can be of the other sort.
+    let other = if e.kind == "movie" { "show" } else { "movie" };
+    for kind in [e.kind.as_str(), other] {
+        let mut m = match tmdb_meta(db, &e.provider_id, kind, &seasons) { Ok(m) if key(&m.title) == key(&e.title) => m, Ok(_) => continue, Err(x) if kind == other => return Err(x), Err(_) => continue };
+        if own_poster(&e.poster, tried) { m.poster.clear(); }
+        return apply(db, art, e, &m, &e.matched, &None);
+    }
+    Err(anyhow!("TMDB no longer lists it under the same name"))
 }
 
 fn local_poster(file: &Path) -> Option<PathBuf> {
@@ -317,20 +377,34 @@ mod tests {
         assert!(got.starts_with("POST /api/v3/command") && got.contains("RescanSeries") && low.contains("content-type: application/json") && low.contains("x-api-key: k"), "{got}");
         drop(db); let _ = std::fs::remove_dir_all(d);
     }
+    #[test] fn source_order() {
+        let d = std::env::temp_dir().join(format!("vitrine-order-{}", std::process::id())); let db = Db::open(&d.join("v.db")).unwrap();
+        let keys = || order(&db).iter().map(|s| s.0).collect::<Vec<_>>().join(",");
+        assert_eq!(keys(), "arr,tmdb,anilist,tvmaze");
+        db.put("sources", &reorder(&db, "anilist", -1)).unwrap(); assert_eq!(keys(), "arr,anilist,tmdb,tvmaze");
+        assert_eq!(reorder(&db, "arr", -1), "arr,anilist,tmdb,tvmaze"); assert_eq!(reorder(&db, "tvmaze", 1), "arr,anilist,tmdb,tvmaze");
+        db.put("sources", "tvmaze,junk,tvmaze").unwrap(); assert_eq!(keys(), "tvmaze,arr,tmdb,anilist");
+        drop(db); let _ = std::fs::remove_dir_all(d);
+    }
     fn c(t: &str, y: i32) -> Candidate { Candidate { title: t.into(), year: Some(y), ..Default::default() } }
+    #[test] fn old_tmdb_details_are_fetched_again() {
+        let e = |p: &str| Entry { provider: p.into(), provider_id: "5".into(), ..Default::default() }; let day = 86400;
+        assert!(stale(&e("TMDB"), 0, 151 * day) && !stale(&e("TMDB"), 0, 149 * day) && !stale(&e("TVmaze"), 0, 900 * day));
+        assert!(own_poster("7-5000.jpg", 1000) && own_poster("7-1000.jpg", 9000) && !own_poster("7-1003.jpg", 1000) && !own_poster("", 1000));
+    }
     #[test] fn scoring() {
-        assert!(score("Dark Matter", Some(2024), &c("Dark Matter", 2024)) >= SURE);
-        assert!(score("Dark Matter", Some(2024), &c("Dark Matter", 2015)) < SURE);
-        assert!(score("The Mandalorian and Grogu", Some(2026), &c("The Mandalorian & Grogu", 2026)) >= SURE);
-        assert!(score("Shrouding", None, &c("Shrouding the Heavens", 2023)) < SURE);
-        assert!(score("The Office (US)", Some(2005), &c("The Office", 2005)) >= SURE);
-        assert!(score("The Office (US)", Some(2005), &c("The Office", 2001)) < MAYBE);
-        assert!(score("Star Wars - Andor", Some(2022), &c("Andor", 2022)) >= SURE);
-        let s = score("Shrouding", None, &c("Shrouding the Heavens", 2023)); assert!((MAYBE..SURE).contains(&s));
-        assert!(score("Friends", None, &c("Friends", 1994)) >= SURE);
+        assert!(score("Glass Orchard", Some(2024), &c("Glass Orchard", 2024)) >= SURE);
+        assert!(score("Glass Orchard", Some(2024), &c("Glass Orchard", 2015)) < SURE);
+        assert!(score("The Tinker and Moss", Some(2026), &c("The Tinker & Moss", 2026)) >= SURE);
+        assert!(score("Lantern", None, &c("Lantern of the Valley", 2023)) < SURE);
+        assert!(score("The Lighthouse (UK)", Some(2005), &c("The Lighthouse", 2005)) >= SURE);
+        assert!(score("The Lighthouse (UK)", Some(2005), &c("The Lighthouse", 2001)) < MAYBE);
+        assert!(score("Far Coast - Harbour", Some(2022), &c("Harbour", 2022)) >= SURE);
+        let s = score("Lantern", None, &c("Lantern of the Valley", 2023)); assert!((MAYBE..SURE).contains(&s));
+        assert!(score("Neighbours Below", None, &c("Neighbours Below", 1994)) >= SURE);
     }
     #[test] fn arr_owner_is_exact_folder() {
-        let l = vec![json!({"id":1,"path":"H:\\Media\\TV Shows\\Star"}), json!({"id":2,"path":"H:\\Media\\TV Shows\\Star Wars"})];
-        assert_eq!(Arr::owner(&l, Path::new(r"h:\media\TV Shows\Star Wars\Season 01\a.mkv")).unwrap()["id"], 2);
+        let l = vec![json!({"id":1,"path":"D:\\Shows\\Far"}), json!({"id":2,"path":"D:\\Shows\\Far Coast"})];
+        assert_eq!(Arr::owner(&l, Path::new(r"d:\shows\Far Coast\Season 01\a.mkv")).unwrap()["id"], 2);
     }
 }

@@ -10,7 +10,7 @@ pub fn find(name: &str) -> Option<PathBuf> {
     let exe = format!("{name}.exe");
     let near = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join(&exe)));
     near.into_iter().chain(std::env::var_os("PATH").iter().flat_map(std::env::split_paths).map(|d| d.join(&exe)))
-        .chain([PathBuf::from(format!(r"C:\Program Files\ffmpeg\bin\{exe}")), PathBuf::from(format!(r"C:\Program Files\{name}\{exe}"))]).find(|p| p.is_file())
+        .chain(std::env::var_os("ProgramFiles").map(PathBuf::from).iter().flat_map(|p| [p.join("ffmpeg").join("bin").join(&exe), p.join(name).join(&exe)])).find(|p| p.is_file())
 }
 pub fn ffprobe(db: &Db) -> Option<PathBuf> { let p = PathBuf::from(db.get("ffprobe")); if p.is_file() { Some(p) } else { find("ffprobe") } }
 

@@ -55,7 +55,11 @@ jobs:
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup --version 6.7.1 --yes --no-progress }
-          & $iscc "/DExe=$PWD\target\release\vitrine.exe" "/DOut=$PWD\dist" installer.iss
+          # The C++ runtime comes from the build tools: that copy may be passed on, the one in System32 may not.
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dll = & $vswhere -latest -products * -find "VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\msvcp140.dll" | Select-Object -Last 1
+          if (-not $dll) { throw "The x64 C++ runtime was not found in Visual Studio." }
+          & $iscc "/DExe=$PWD\target\release\vitrine.exe" "/DOut=$PWD\dist" "/DCrt=$(Split-Path $dll)" installer.iss
           if ($LASTEXITCODE) { throw "Inno Setup failed with code $LASTEXITCODE." }
 
       - name: Install, open, update, remove

@@ -1,8 +1,9 @@
-export struct Card { id: int, title: string, year: string, sub: string, poster: image, ready: bool, color: color, spine: length, offline: bool, drive: string, left: int, watched: float, done: bool, selected: bool, review: bool }
+export struct Card { id: int, title: string, year: string, sub: string, poster: image, ready: bool, color: color, spine: length, offline: bool, drive: string, left: int, watched: float, done: bool, picked: bool, selected: bool, review: bool }
 export struct Shelf { cards: [Card], from: int }
 export struct TabInfo { id: int, name: string, kind: int }
 export struct FolderInfo { id: int, path: string, label: string, online: bool }
 export struct TabEdit { id: int, name: string, kind: int, folders: [FolderInfo] }
+export struct MenuItem { key: string, label: string, danger: bool }
 export struct SpecLine { main: string, note: string }
 export struct Spec { heading: string, tight: bool, lines: [SpecLine] }
 export struct PathLine { id: int, head: bool, code: string, text: string, size: string, full: string, offline: bool }

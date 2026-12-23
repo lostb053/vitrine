@@ -111,8 +111,7 @@ impl Player {
         });
         Ok(Self { mpv, thumbs, closing, state, db: db.clone() })
     }
-    pub fn mpv(&self) -> &Mpv { &self.mpv }
-    pub fn entry(&self) -> i64 { self.state.lock().entry }
+    #[cfg(debug_assertions)] pub fn mpv(&self) -> &Mpv { &self.mpv }
     /// Saves where we are, then stops mpv.
     pub fn close(&self) {
         self.closing.store(true, Ordering::SeqCst);
