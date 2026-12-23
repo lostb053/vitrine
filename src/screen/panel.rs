@@ -45,7 +45,7 @@ pub fn here(win: isize) -> Option<String> {
     unsafe { GetMonitorInfoW(MonitorFromWindow(HWND(win as _), MONITOR_DEFAULTTONEAREST), (&raw mut i).cast()) }.as_bool().then(|| text(&i.szDevice))
 }
 fn text(w: &[u16]) -> String { let all = w.len(); String::from_utf16_lossy(&w[..w.iter().position(|c| *c == 0).unwrap_or(all)]) }
-fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
+fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() }
 
 pub struct Real;
 impl Real {

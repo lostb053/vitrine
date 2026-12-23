@@ -177,7 +177,7 @@ fn said(kind: &str, raw: &[u8]) -> Option<String> {
     s = s.replace("\\N", " ").replace("\\n", " ").replace("\\h", " ");
     let (mut out, mut tag) = (String::default(), None);
     for c in s.chars() { match tag { Some(e) => if c == e { tag = None; }, None => match c { '{' => tag = Some('}'), '<' => tag = Some('>'), c if c.is_control() => out.push(' '), c => out.push(c) } } }
-    let out = out.split_whitespace().collect::<Vec<_>>().join(" "); (out.chars().filter(|c| c.is_alphanumeric()).count() > 1).then_some(out)
+    let out = out.split_whitespace().collect::<Vec<_>>().join(" "); (out.matches(char::is_alphanumeric).count() > 1).then_some(out)
 }
 
 /// What has been watched since the lines are kept, newest first, that hasn't been read yet.
@@ -197,7 +197,7 @@ pub fn everything(db: &Db) -> bool { since(db) <= 1 }
 pub fn forget(db: &Db, ix: &Index) -> Result<()> { db.put(SINCE, &now().to_string())?; ix.clear() }
 
 fn read_one(db: &Db, ix: &Index, exe: &Path, f: &MediaFile, stop: &dyn Fn() -> bool) -> Result<()> {
-    let slang = db.entry(f.entry_id)?.map(|e| e.slang).unwrap_or_default(); let usual = crate::update::mpv_get(db, "mpv.slang"); let want: Vec<String> = std::iter::once(slang.as_str()).chain(usual.split(',')).chain(["eng"]).map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty() && s != "no").collect();
+    let slang = db.entry(f.entry_id)?.map(|e| e.slang).unwrap_or_default(); let usual = crate::update::mpv_get(db, "mpv.slang"); let want: Vec<String> = std::iter::once(slang.as_str()).chain(usual.split(',')).chain(std::iter::once("eng")).map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty() && s != "no").collect();
     let r = match choose(&serde_json::from_str(&f.info).unwrap_or_default(), beside(&f.path()), &want) { Source::Pictures => return ix.store(f, PICTURES, &[]), Source::Nothing => return ix.store(f, NOTHING, &[]), Source::Inside(n, k) => read(exe, &f.path(), n, &k, stop), Source::Beside(p, k) => read(exe, &p, 0, &k, stop) };
     match r { Ok(v) => ix.store(f, if v.is_empty() { NOTHING } else { READ }, &v), Err(e) if stop() || e.to_string() == "Stopped" || !f.path().is_file() => Err(e), Err(e) => { crate::note(&format!("lines of {}: {e:#}", f.path().display())); ix.store(f, FAILED, &[]) } }
 }
