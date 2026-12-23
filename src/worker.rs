@@ -33,6 +33,7 @@ fn pass(cx: &Cx, rematch: bool, tell: &(dyn Fn(News) + Send + Sync)) -> Result<(
     let r = scan::scan(&cx.db, None, |s| tell(News::Status(format!("{s}…"))))?;
     if r != scan::Report::default() { tell(News::Changed); }
     identify(cx, rematch, tell)?;
+    if let Err(e) = meta::release_dates(&cx.db, rematch) { crate::note(&format!("release dates: {e:#}")); }
     probe_all(cx, tell)
 }
 

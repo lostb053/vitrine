@@ -292,6 +292,28 @@ pub fn refresh(db: &Db, art: &Path, e: &Entry, tried: i64) -> Result<()> {
     Err(anyhow!("TMDB no longer lists it under the same name"))
 }
 
+/// Finds the day each film inside a show came out, so it can take its place between the episodes. Asked once; "-" means nobody knew.
+pub fn release_dates(db: &Db, again: bool) -> Result<()> {
+    if again { db.lock().execute("UPDATE files SET released='' WHERE released='-'", [])?; }
+    let films: Vec<(i64, i64, String, Option<i32>)> = { let c = db.lock(); let mut s = c.prepare("SELECT f.id,f.entry_id,f.title,f.year FROM files f JOIN entries e ON e.id=f.entry_id WHERE f.kind='movie' AND e.kind='show' AND f.released='' AND f.missing=0")?;
+        let v = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?; v };
+    let has_key = !db.get("tmdb_key").is_empty();
+    for (id, entry, title, yr) in films {
+        // Many shows list their films among the specials, with the date.
+        let listed: Vec<(String, String)> = { let c = db.lock(); let mut s = c.prepare("SELECT title,aired FROM episodes WHERE entry_id=?1 AND season=0 AND aired!=''")?; let v = s.query_map([entry], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?; v };
+        let k = key(&title); let near = |d: &str| yr.is_none_or(|y| year(&json!(d)).is_some_and(|a| (a - y).abs() <= 1));
+        let day = listed.into_iter().find(|(t, d)| { let t = key(t); !t.is_empty() && (t == k || k.ends_with(&format!(" {t}"))) && near(d) }).map(|x| x.1);
+        let day = match day { Some(d) => d, None if has_key => film_day(db, &title, yr)?.unwrap_or_else(|| "-".into()), None => continue };
+        db.lock().execute("UPDATE files SET released=?2 WHERE id=?1", params![id, day])?;
+    }
+    Ok(())
+}
+fn film_day(db: &Db, title: &str, yr: Option<i32>) -> Result<Option<String>> {
+    let y = yr.map(|y| y.to_string()).unwrap_or_default(); let mut q = vec![("query", title)]; if yr.is_some() { q.push(("year", &y)); }
+    let v = tmdb(db, "/search/movie", &q)?;
+    Ok(v["results"].as_array().into_iter().flatten().find_map(|r| { let c = Candidate { title: s(&r["title"]), alt: vec![s(&r["original_title"])], year: year(&r["release_date"]), ..Default::default() }; (score(title, yr, &c) >= SURE).then(|| s(&r["release_date"])) }).filter(|d| d.len() == 10))
+}
+
 fn local_poster(file: &Path) -> Option<PathBuf> {
     let d = file.parent()?; let up = d.parent();
     std::iter::once(d).chain(up).flat_map(|d| ["poster.jpg", "folder.jpg", "cover.jpg", "poster.png"].map(|n| d.join(n))).find(|p| p.is_file())
@@ -384,6 +406,14 @@ mod tests {
         db.put("sources", &reorder(&db, "anilist", -1)).unwrap(); assert_eq!(keys(), "arr,anilist,tmdb,tvmaze");
         assert_eq!(reorder(&db, "arr", -1), "arr,anilist,tmdb,tvmaze"); assert_eq!(reorder(&db, "tvmaze", 1), "arr,anilist,tmdb,tvmaze");
         db.put("sources", "tvmaze,junk,tvmaze").unwrap(); assert_eq!(keys(), "tvmaze,arr,tmdb,anilist");
+        drop(db); let _ = std::fs::remove_dir_all(d);
+    }
+    #[test] fn film_dates_come_from_the_specials_first() {
+        let d = std::env::temp_dir().join(format!("vitrine-days-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); let db = Db::open(&d.join("v.db")).unwrap();
+        db.lock().execute_batch(include_str!("../tests/library-1.0.5.sql").split_once("INSERT INTO tabs").map(|x| format!("INSERT INTO tabs{}", x.1)).unwrap().as_str()).unwrap();
+        db.lock().execute("INSERT INTO episodes(entry_id,season,episode,title,aired) VALUES(1,0,2,'The Long Thaw','2020-02-14')", []).unwrap();
+        release_dates(&db, false).unwrap(); let f = db.files(1).unwrap(); let film = f.iter().find(|f| f.kind == "movie").unwrap(); assert_eq!(film.released, "2020-02-14");
+        assert_eq!(crate::order::line(&f).iter().map(|s| s.f.id).collect::<Vec<_>>(), [1, 2, 4, 5, 3]);
         drop(db); let _ = std::fs::remove_dir_all(d);
     }
     fn c(t: &str, y: i32) -> Candidate { Candidate { title: t.into(), year: Some(y), ..Default::default() } }

@@ -9,7 +9,6 @@ pub struct Row { files: Vec<MediaFile>, /** One copy of everything, in order, as
 
 /// "The Winter Line The Long Thaw" is just "The Long Thaw" on the page of The Winter Line.
 fn short<'a>(title: &'a str, show: &str) -> &'a str { title.strip_prefix(show).map(|t| t.trim_start_matches([' ', '-', ':', '\u{2013}'])).filter(|t| !t.is_empty()).unwrap_or(title) }
-fn name(f: &MediaFile) -> String { if f.title.is_empty() { player::label(f) } else { f.title.clone() } }
 fn tick(f: &MediaFile) -> OrderTick { OrderTick { watched: f.watched, progress: if f.duration > 0.0 { (f.position / f.duration) as f32 } else { 0.0 }, offline: !f.online } }
 fn seen(v: &[&MediaFile]) -> String { let n = v.iter().filter(|f| f.watched).count(); if n == v.len() { "✓".into() } else if n > 0 { format!("{n}/{}", v.len()) } else { v.len().to_string() } }
 
@@ -52,7 +51,7 @@ impl Ui {
         let cursor = out.iter().position(|p| p.id == self.row.cursor.as_str()).or_else(|| out.iter().position(|p| p.on));
         let moves = show && files.iter().any(order::loose);
         self.row.line = line.iter().map(|s| s.f.clone()).collect(); self.row.files = files;
-        sync(&self.row.model, out);
+        self.app.set_order_cursor_x(cursor.map_or(0.0, |i| out[i].x)); sync(&self.row.model, out);
         self.app.set_order(self.row.model.clone().into()); self.app.set_order_width(end); self.app.set_order_moves(moves); self.app.set_order_cursor(cursor.map_or(-1, |i| i as i32));
     }
     fn order_piece(&self, p: &Piece, line: &[Step], skip: bool) -> OrderPiece {
@@ -79,6 +78,7 @@ impl Ui {
         [player::label(f), f.title.clone(), time(f.duration), how.into()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("   ")
     }
     /// Takes hold of the card under `x`, if it's one that can move.
+    fn order_name(&self, f: &MediaFile) -> String { if f.title.is_empty() { player::label(f) } else { short(&f.title, &self.app.get_info().title).into() } }
     fn order_grab(&mut self, x: f32) -> bool {
         let Some(p) = ribbon::under(&self.row.pieces, x).filter(|p| matches!(p.kind, Kind::Film | Kind::Special) && x >= p.x && x <= p.x + p.w) else { return false };
         let f = &self.row.line[p.from]; let held = loose_card(f, &self.app.get_info().title, false, OrderPiece::default());
@@ -101,7 +101,7 @@ impl Ui {
     fn order_put(&mut self, file: i64, to: Option<Place>) {
         let Some(f) = self.row.files.iter().find(|f| f.id == file).cloned() else { return };
         let r = self.cx.db.place(&f, to);
-        if self.ok(r).is_some() { let n = name(&f); self.say(&match to { Some(p) => format!("{n}: {}.", order::describe(p).to_lowercase()), None => format!("{n} is back in its automatic place.") }); }
+        if self.ok(r).is_some() { let n = self.order_name(&f); self.say(&match to { Some(p) => format!("{n}: {}.", order::describe(p).to_lowercase()), None => format!("{n} is back in its automatic place.") }); }
         self.show_info();
     }
     fn order_tap(&mut self, x: f32) {
@@ -127,7 +127,7 @@ impl Ui {
                 let Some(f) = self.row.files.iter().find(|f| f.id == file).cloned() else { return };
                 let line = order::single(&self.row.files); let at = line.iter().position(|s| order::same(s.f, &f)).unwrap_or(0); let p = order::spot(&line, at);
                 self.app.set_dlg_input(p.season.to_string().into()); self.app.set_dlg_input2(p.episode.to_string().into());
-                self.ask("place", &format!("Where does {} go?", name(&f)), "It plays right after this episode. Leave both empty to put it before the first one.", "", "Place", Pending::Place(file));
+                self.ask("place", &format!("Where does {} go?", self.order_name(&f)), "It plays right after this episode. Leave both empty to put it before the first one.", "", "Place", Pending::Place(file));
             }
             _ => {}
         }
@@ -147,7 +147,7 @@ impl Ui {
         let id = m.row_data(i.min(n - 1)).map(|p| p.id.to_string()).unwrap_or_default(); let file = id.strip_prefix('f').and_then(|i| i.parse().ok());
         match (k, file) {
             ("earlier" | "later", Some(f)) => { self.row.cursor = id; self.order_act(f, k); }
-            ("left" | "right", _) => { let to = if k == "left" { i.saturating_sub(1) } else { (i + 1).min(n - 1) }; self.row.cursor = m.row_data(to).map(|p| p.id.to_string()).unwrap_or_default(); self.app.set_order_cursor(to as i32); }
+            ("left" | "right", _) => { let to = if k == "left" { i.saturating_sub(1) } else { (i + 1).min(n - 1) }; self.row.cursor = m.row_data(to).map(|p| p.id.to_string()).unwrap_or_default(); self.app.set_order_cursor(to as i32); self.app.set_order_cursor_x(m.row_data(to).map_or(0.0, |p| p.x)); }
             _ => return false,
         }
         true

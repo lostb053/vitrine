@@ -87,7 +87,7 @@ export component InfoView inherits Rectangle {
     in property <bool> deep; in property <[Spec]> specs; in property <[PathLine]> paths; callback deepen(); callback show-file(int);
     callback back(); callback play(int); callback play-start(); callback pick-season(int); callback toggle(int, bool); callback toggle-season(int, bool); callback toggle-all(bool);
     callback fix(); callback poster(); callback reveal(); callback rename(int); callback remove-file(int); callback remove-season(int); callback remove-entry();
-    in property <[OrderPiece]> order; in property <OrderPiece> order-held; in property <length> order-width; in property <int> order-cursor; in property <bool> order-moves; in property <string> order-where;
+    in property <[OrderPiece]> order; in property <OrderPiece> order-held; in property <length> order-width; in property <int> order-cursor; in property <length> order-cursor-x; in property <bool> order-moves; in property <string> order-where;
     pure callback order-hint(length) -> string;
     callback order-grab(length) -> bool; callback order-drag(length); callback order-drop(bool); callback order-tap(length, length, length); callback order-key(string) -> bool; callback order-menu(int, length, length);
     in-out property <length> scroll <=> sv.content-y;
@@ -135,7 +135,7 @@ export component InfoView inherits Rectangle {
                     if root.deep: Details { specs: root.specs; paths: root.paths; tint: root.info.color; show-file(i) => { root.show-file(i); } } } }
             // seasons
             if root.seasons.length > 0: VerticalLayout { spacing: 14px;
-                OrderRow { pieces: root.order; held: root.order-held; content: root.order-width; tint: root.info.color; cursor: root.order-cursor; can-move: root.order-moves; where: root.order-where;
+                OrderRow { pieces: root.order; held: root.order-held; content: root.order-width; tint: root.info.color; cursor: root.order-cursor; cursor-x: root.order-cursor-x; can-move: root.order-moves; where: root.order-where;
                     hint(x) => { root.order-hint(x) } grab(x) => { root.order-grab(x) } drag(x) => { root.order-drag(x); } drop(k) => { root.order-drop(k); } tap(x, ax, ay) => { root.order-tap(x, ax, ay); } key(k) => { root.order-key(k) } }
                 // season ribbon: widths follow runtime
                 rib := Rectangle { height: 30px;

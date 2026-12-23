@@ -57,7 +57,7 @@ export component App inherits Window {
     in property <string> empty-title; in property <string> empty-text; in property <string> empty-action;
 
     in property <Info> info; in property <[SeasonInfo]> seasons; in property <[FileInfo]> films; in property <[FileInfo]> ribbon; in property <int> season;
-    in property <[OrderPiece]> order; in property <OrderPiece> order-held; in property <length> order-width; in property <int> order-cursor: -1; in property <bool> order-moves; in property <string> order-where;
+    in property <[OrderPiece]> order; in property <OrderPiece> order-held; in property <length> order-width; in property <int> order-cursor: -1; in property <length> order-cursor-x; in property <bool> order-moves; in property <string> order-where;
     pure callback order-hint(length) -> string;
     callback order-grab(length) -> bool; callback order-drag(length); callback order-drop(bool); callback order-tap(length); callback order-key(string) -> bool; callback order-menu(int);
     in property <[string]> sections; in-out property <int> section; in property <[Setting]> settings; in property <[TabEdit]> tab-edits;
@@ -172,7 +172,7 @@ export component App inherits Window {
             sort-menu := Menu { visible: false; x: 100px; y: 106px; options: root.sorts; current: root.sort; picked(i) => { self.visible = false; root.set-sort(i); } }
         }
         if root.page == "info": InfoView { info: root.info; seasons: root.seasons; films: root.films; ribbon: root.ribbon; season: root.season; deep: root.deep; specs: root.specs; paths: root.paths; deepen => { root.deep = !root.deep; root.deepen(); } show-file(i) => { root.show-file(i); }
-            order: root.order; order-held: root.order-held; order-width: root.order-width; order-cursor: root.order-cursor; order-moves: root.order-moves; order-where: root.order-where;
+            order: root.order; order-held: root.order-held; order-width: root.order-width; order-cursor: root.order-cursor; order-cursor-x: root.order-cursor-x; order-moves: root.order-moves; order-where: root.order-where;
             order-hint(x) => { root.order-hint(x) } order-grab(x) => { root.order-grab(x) } order-drag(x) => { root.order-drag(x); } order-drop(k) => { root.order-drop(k); } order-key(k) => { root.order-key(k) }
             order-tap(x, ax, ay) => { root.menu-x = ax; root.menu-y = ay; root.order-tap(x); } order-menu(i, ax, ay) => { root.menu-x = ax; root.menu-y = ay; root.order-menu(i); }
             back => { root.page = "shelf"; root.focus-shelf(); } play(i) => { root.play(i); } play-start => { root.play-start(); } pick-season(i) => { root.pick-season(i); }
