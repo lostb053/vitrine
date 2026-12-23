@@ -102,7 +102,7 @@ pub fn mpv_exe(db: &Db, p: &Paths) -> Result<PathBuf> {
 }
 
 fn release(repo: &str) -> Result<Value> {
-    let api = "https://api.github.com"; #[cfg(debug_assertions)] let api = &std::env::var("VITRINE_API").unwrap_or_else(|_| api.into());
+    let api = crate::address("https://api.github.com", "VITRINE_API");
     let mut b = ureq::get(format!("{api}/repos/{repo}/releases/latest")).header("User-Agent", "Vitrine").header("Accept", "application/vnd.github+json").call().context("GitHub did not answer")?;
     Ok(b.body_mut().read_json()?)
 }

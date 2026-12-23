@@ -36,6 +36,19 @@ fn pass(cx: &Cx, rematch: bool, tell: &(dyn Fn(News) + Send + Sync)) -> Result<(
     probe_all(cx, tell)
 }
 
+/// Fetches old TMDB details again, apart from titles about to be looked up anyway.
+fn refresh(cx: &Cx, tried: &HashMap<i64, i64>, todo: &[crate::db::Entry], tell: &(dyn Fn(News) + Send + Sync)) -> Result<()> {
+    if cx.db.get("tmdb_key").is_empty() { return Ok(()); }
+    let (art, now) = (cx.paths.art(), crate::db::now());
+    for e in cx.db.entries(None)? {
+        let t = tried.get(&e.id).copied().unwrap_or(now);
+        if !meta::stale(&e, t, now) || todo.iter().any(|x| x.id == e.id) { continue; }
+        tell(News::Status(format!("Refreshing details, {}", e.title)));
+        if let Err(x) = meta::refresh(&cx.db, &art, &e, t) { crate::note(&format!("refreshing {}: {x:#}", e.title)); }
+    }
+    Ok(())
+}
+
 fn identify(cx: &Cx, rematch: bool, tell: &(dyn Fn(News) + Send + Sync)) -> Result<()> {
     let kinds: HashMap<i64, String> = cx.db.tabs()?.into_iter().map(|t| (t.id, t.kind)).collect();
     let tried: HashMap<i64, i64> = { let c = cx.db.lock(); let mut s = c.prepare("SELECT id,tried FROM entries")?; let v = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?; v };
@@ -45,11 +58,7 @@ fn identify(cx: &Cx, rematch: bool, tell: &(dyn Fn(News) + Send + Sync)) -> Resu
     let week = crate::db::now() - 7 * 86400;
     let todo: Vec<_> = cx.db.entries(None)?.into_iter().filter(|e| kinds.get(&e.tab_id).is_some_and(|k| k != "plain") && e.online && match e.matched.as_str() {
         "manual" => false, "auto" => rematch && !(arr_first && matches!(e.provider.as_str(), "Sonarr" | "Radarr")), _ => rematch || tried.get(&e.id).is_none_or(|t| *t < week) }).collect();
-    let art = cx.paths.art(); let now = crate::db::now();
-    if !cx.db.get("tmdb_key").is_empty() { for e in cx.db.entries(None)? {
-        let t = tried.get(&e.id).copied().unwrap_or(now);
-        if meta::stale(&e, t, now) && !todo.iter().any(|x| x.id == e.id) { tell(News::Status(format!("Refreshing details, {}", e.title))); if let Err(x) = meta::refresh(&cx.db, &art, &e, t) { crate::note(&format!("refreshing {}: {x:#}", e.title)); } }
-    } }
+    refresh(cx, &tried, &todo, tell)?; let art = cx.paths.art();
     if todo.is_empty() { return Ok(()); }
     tell(News::Status("Finding titles…".into()));
     let ses = meta::Session::new(&cx.db); let (n, total) = (AtomicUsize::new(0), todo.len()); let last = Mutex::new(Instant::now());

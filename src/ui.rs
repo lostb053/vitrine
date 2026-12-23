@@ -344,10 +344,8 @@ impl Ui {
     // ---- picking several titles, and the right-click menu
     fn pick(&mut self, id: i64, range: bool) {
         let at = |x: i64| self.order.iter().position(|o| *o == x);
-        match (range, at(self.anchor), at(id)) {
-            (true, Some(a), Some(b)) => self.picked.extend(&self.order[a.min(b)..=a.max(b)]),
-            _ => { if !self.picked.remove(&id) { self.picked.insert(id); } self.anchor = id; }
-        }
+        if let (true, Some(a), Some(b)) = (range, at(self.anchor), at(id)) { self.picked.extend(&self.order[a.min(b)..=a.max(b)]); }
+        else { if !self.picked.remove(&id) { self.picked.insert(id); } self.anchor = id; }
         self.show_picks(); self.fill();
     }
     fn show_picks(&mut self) {
@@ -695,7 +693,7 @@ fn drive() {
         if g(0) == "sleep" { std::thread::sleep(Duration::from_millis(n as u64)); continue; }
         if g(0) == "mpv" { let (t, r) = std::sync::mpsc::channel(); later(move |u| { let _ = t.send(u.player.clone()); }); if let Ok(Some(p)) = r.recv() { println!("mpv {} -> {:?}", &l[4..], serde_json::from_str(&l[4..]).map(|c| p.mpv().cmd(c))); } else { println!("mpv: no player"); } continue; }
         let app = std::sync::mpsc::channel(); later(move |u| { let _ = app.0.send(u.app.as_weak()); }); let Ok(w) = app.1.recv() else { continue };
-        let _ = w.upgrade_in_event_loop(move |x| if !drive_view(&x, &g, n, &l) && !drive_act(&x, &g, n) { println!("? {l}"); });
+        let _ = w.upgrade_in_event_loop(move |x| if !drive_input(&x, &g, &l) && !drive_view(&x, &g, n, &l) && !drive_act(&x, &g, n) { println!("? {l}"); });
     });
 }
 #[cfg(debug_assertions)]
@@ -703,14 +701,21 @@ fn drive_view(x: &App, g: &dyn Fn(usize) -> String, n: i32, l: &str) -> bool {
     match g(0).as_str() {
         "shot" => match x.window().take_snapshot() { Ok(b) => { let _ = image::save_buffer(g(1), b.as_bytes(), b.width(), b.height(), image::ColorType::Rgba8); println!("shot {}", g(1)); } Err(e) => println!("shot failed {e}") },
         "size" => x.window().set_size(slint::LogicalSize::new(n as f32, g(2).parse().unwrap_or(800.0))), "pos" => x.window().set_position(slint::PhysicalPosition::new(n, 40)),
+        "win" => x.invoke_win_act(g(1).into()), "deep" => { x.set_deep(n == 1); x.invoke_deepen(); }
+        "tab" => x.invoke_pick_tab(n), "open" => { ui(|u| if let Some(i) = u.entries.iter().find(|e| e.title.starts_with(&l[5..])).map(|e| e.id) { u.open(i); }); }
+        "hover" => x.invoke_hover(n), "act0" => x.invoke_empty_act(), "play" => x.invoke_play(n), "season" => x.invoke_pick_season(n), "page" => x.set_page(g(1).into()), "settings" => { x.set_section(n); x.invoke_open_settings(); } "log" => x.invoke_open_log(), "view" => x.invoke_set_view(n == 1), "have" => x.set_have(n as f32),
+        _ => return false,
+    }
+    true
+}
+#[cfg(debug_assertions)]
+fn drive_input(x: &App, g: &dyn Fn(usize) -> String, l: &str) -> bool {
+    match g(0).as_str() {
         "click" | "rclick" => { let p: Vec<f32> = l.split(' ').skip(1).filter_map(|v| v.parse().ok()).collect(); let position = slint::LogicalPosition::new(p[0], p[1]);
             let button = if g(0) == "click" { slint::platform::PointerEventButton::Left } else { slint::platform::PointerEventButton::Right }; let w = x.window();
             for e in [slint::platform::WindowEvent::PointerMoved { position }, slint::platform::WindowEvent::PointerPressed { position, button }, slint::platform::WindowEvent::PointerReleased { position, button }] { w.dispatch_event(e); } }
         "down" | "up" => { let text: SharedString = match g(1).as_str() { "ctrl" => slint::platform::Key::Control.into(), "shift" => slint::platform::Key::Shift.into(), "del" => slint::platform::Key::Delete.into(), "esc" => slint::platform::Key::Escape.into(), k => k.into() };
             x.window().dispatch_event(if g(0) == "down" { slint::platform::WindowEvent::KeyPressed { text } } else { slint::platform::WindowEvent::KeyReleased { text } }); }
-        "win" => x.invoke_win_act(g(1).into()), "deep" => { x.set_deep(n == 1); x.invoke_deepen(); }
-        "tab" => x.invoke_pick_tab(n), "open" => { ui(|u| if let Some(i) = u.entries.iter().find(|e| e.title.starts_with(&l[5..])).map(|e| e.id) { u.open(i); }); }
-        "hover" => x.invoke_hover(n), "act0" => x.invoke_empty_act(), "play" => x.invoke_play(n), "season" => x.invoke_pick_season(n), "page" => x.set_page(g(1).into()), "settings" => { x.set_section(n); x.invoke_open_settings(); } "log" => x.invoke_open_log(), "view" => x.invoke_set_view(n == 1), "have" => x.set_have(n as f32),
         _ => return false,
     }
     true

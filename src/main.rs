@@ -15,6 +15,9 @@ pub fn note(m: &str) {
     }
 }
 
+/// An online service's address. Debug builds can be pointed at a stand-in for testing.
+pub fn address(usual: &str, stand_in: &str) -> String { std::env::var(stand_in).ok().filter(|_| cfg!(debug_assertions)).unwrap_or_else(|| usual.into()) }
+
 fn main() -> anyhow::Result<()> {
     let paths = update::Paths::new();
     std::fs::create_dir_all(&paths.data)?;
