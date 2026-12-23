@@ -19,6 +19,12 @@ fn pretend(path: &str) -> Option<Disk> {
         on.then(|| Disk { id: format!("v{}", d["serial"]), letter: s("letter"), label: s("label"), total: d["total"].as_i64().unwrap_or(0), free: d["free"].as_i64().unwrap_or(0), root })
     })
 }
+/// "C: Main" as "E: Main" where the drives are pretend ones.
+#[cfg(debug_assertions)]
+pub fn relabel(s: String) -> String {
+    let v: serde_json::Value = std::env::var_os("VITRINE_DISKS").and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    v.as_array().into_iter().flatten().fold(s, |s, d| { let l = d["label"].as_str().unwrap_or("-"); s.replace(&format!("C: {l}"), &format!("{} {l}", d["letter"].as_str().unwrap_or(""))) })
+}
 /// The pretend drive's serial and label, or an error while its folder is away.
 pub fn pretend_volume(path: &str) -> Option<Result<(i64, String), ()>> { pretend(path).map(|d| if Path::new(&d.root).is_dir() { Ok((d.id[1..].parse().unwrap_or(1), d.label)) } else { Err(()) }) }
 

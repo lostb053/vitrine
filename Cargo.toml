@@ -1,6 +1,6 @@
 [package]
 name = "vitrine"
-version = "1.0.5"
+version = "1.1.0"
 edition = "2024"
 license = "MIT"
 description = "A lit cabinet for the films and shows on your own drives"

@@ -98,7 +98,7 @@ fn entry(r: &Row) -> rusqlite::Result<Entry> {
 /// The columns added up over an entry's files.
 fn totals(e: &mut Entry, r: &Row) -> rusqlite::Result<()> {
     e.size = r.get(21)?; e.duration = r.get(22)?; e.count = r.get(23)?; e.watched = r.get(24)?; e.started = r.get(25)?; e.added = r.get(26)?;
-    e.modified = r.get(27)?; e.last_watched = r.get(28)?; e.online = r.get(29)?; e.drives = r.get(30)?;
+    e.modified = r.get(27)?; e.last_watched = r.get(28)?; e.online = r.get(29)?; e.drives = r.get(30)?; #[cfg(debug_assertions)] { e.drives = crate::disks::relabel(std::mem::take(&mut e.drives)); }
     e.shortest_left = r.get::<_, Option<f64>>(31)?.unwrap_or(0.0); e.seasons = r.get(32)?; e.partly = r.get(33)?; e.arr = r.get(34)?; e.arr_item = r.get(35)?; e.listed = r.get(36)?;
     Ok(())
 }

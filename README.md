@@ -9,6 +9,8 @@
 
 Vitrine is a Windows app that turns folders of video files into browsable shelves and plays them with [mpv](https://mpv.io) inside the same window. It has no server, account or streaming, and no browser engine.
 
+![A shelf of films in lit rows](assets/pictures/shelf.webp)
+
 > **Status:** early. It works, but expect rough edges.
 
 ## Download
@@ -24,20 +26,31 @@ To update, open **Settings > Updates and backup** and choose **Check for updates
 - View covers, or spines whose thickness shows runtime or size.
 - "I have 45 minutes" dims everything that doesn't fit.
 - Unplugged drives stay on the shelf behind frosted glass. Drives are recognised by volume, not letter.
+- **Drives** shows every drive as a cabinet: how full it is, what is on it, and when an unplugged one was last seen.
 
 **Matching**
 - Titles come from Sonarr and Radarr if you use them, then TMDB, AniList and TVmaze. You can change that order in **Settings > Library**.
+- Run as many Sonarrs and Radarrs as you like. Each title remembers which one manages it.
+- Episode lists of shows that are still airing refresh once a day, also for matches made by hand.
 - Uncertain matches are marked for you to check. A match made by hand is never replaced.
 
 **Playing**
-- Play queues the whole show from where you left off, with films in their place between seasons.
+- Play queues the whole show from where you left off, with films and specials where they came out. Drag one to watch it somewhere else, or use its menu or Ctrl and the arrow keys.
+- When the next episode is missing or on an unplugged drive, Vitrine says so and offers the next one that is there.
 - Every episode is tracked separately. Skipping to the end doesn't count as watching.
 - `[` and `]` change the speed in steps of 0.1.
 - Seek thumbnails, chapters, skip intro (when the file's chapters mark it), and audio and subtitle languages remembered per show.
 
+![A show with its films and specials in watching order](assets/pictures/show.webp)
+
 **Looking after files**
+- Drag a title to another drive to move it. Vitrine copies everything, reads the copies back to check them, and only then removes the originals. You can cancel at any time, and an unplugged drive or a crash half way loses nothing.
 - Delete and rename from the app, one title or many: Ctrl-click or Shift-click to select, or right-click for a menu. Deletes go to the Recycle Bin, and you are warned when Windows can't keep a file there.
 - An activity log records each change, with undo where possible.
+
+![Four drives as cabinets, with a title being dragged to another](assets/pictures/drives.webp)
+
+The titles and posters in these pictures are made up.
 
 ## Requirements
 
@@ -77,8 +90,10 @@ GitHub Actions runs the same steps on every pull request. To publish a release, 
 | --- | --- |
 | `src/parse.rs` | Reads titles, seasons and episodes from file names |
 | `src/scan.rs`, `src/worker.rs` | Indexing, change detection, background work |
-| `src/meta.rs` | Online lookups and posters |
+| `src/meta.rs`, `src/arr.rs`, `src/lists.rs` | Online lookups, posters and episode lists |
 | `src/player.rs`, `src/mpv.rs`, `src/track.rs` | Playback, mpv control, watch tracking |
+| `src/order.rs`, `src/next.rs` | Watching order, and what comes next |
+| `src/moving.rs`, `src/disks.rs` | Moving titles between drives |
 | `src/ops.rs` | Delete, rename and undo |
 | `ui/` | Interface, written in Slint |
 | `assets/mpv/` | Default player config and overlay |
