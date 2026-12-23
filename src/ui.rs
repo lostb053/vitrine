@@ -11,6 +11,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
+mod drives;
+mod row;
 
 const KINDS: [&str; 5] = ["movies", "shows", "anime", "mixed", "plain"];
 const SORTS: [&str; 8] = ["title", "year", "added", "modified", "watched", "runtime", "size", "rating"];
@@ -21,12 +23,12 @@ const KEEP: usize = 150;
 
 /// One title's files, agreed to be deleted.
 struct Doomed { entry: i64, files: Vec<i64>, what: String, permanent: bool }
-enum Pending { None, Delete(Vec<Doomed>, String), Rename(i64), Tab(i64), Folder(i64), Reset, Restore(std::path::PathBuf), Update(update::Update) }
+enum Pending { None, Delete(Vec<Doomed>, String), Rename(i64), Place(i64), Tab(i64), Folder(i64), Move(Box<moving::Plan>), Arr(String), Play(i64), Quit, Reset, Restore(std::path::PathBuf), Update(update::Update) }
 
 struct Ui {
     app: App, cx: Cx, tabs: Vec<Tab>, tab: i64, query: String, entries: Vec<Entry>, order: Vec<i64>, rows: Vec<Rc<VecModel<Card>>>, at: HashMap<i64, (usize, usize)>, cols: usize, sig: u64,
     images: HashMap<i64, (String, Image)>, lru: VecDeque<i64>, asked: HashSet<i64>, decode: crossbeam_channel::Sender<(i64, String)>, wants: Vec<i64>, selected: i64, glow: String,
-    entry: i64, season: i32, pending: Pending, found: Vec<meta::Candidate>, search_no: u64, have_seen: bool, host: Option<isize>, player: Option<Arc<Player>>, toast_no: u64, seed: u64, picked: HashSet<i64>, anchor: i64, /** Opened full screen and never been a window yet. */ unsized_yet: bool,
+    entry: i64, season: i32, row: row::Row, drives: drives::State, pending: Pending, found: Vec<meta::Candidate>, search_no: u64, have_seen: bool, host: Option<isize>, player: Option<Arc<Player>>, toast_no: u64, seed: u64, picked: HashSet<i64>, anchor: i64, /** Opened full screen and never been a window yet. */ unsized_yet: bool,
 }
 thread_local! { static UI: RefCell<Option<Ui>> = const { RefCell::new(None) }; }
 fn ui<R>(f: impl FnOnce(&mut Ui) -> R) -> Option<R> { UI.with(|u| match u.try_borrow_mut() { Ok(mut g) => g.as_mut().map(f), Err(_) => { note("interface was busy"); None } }) }
@@ -50,17 +52,13 @@ pub fn run(paths: Paths) -> Result<()> {
     let app = App::new()?;
     let (jobs, jrx) = crossbeam_channel::unbounded();
     let cx = Cx { db: db.clone(), paths: paths.clone(), jobs };
-    let (dtx, drx) = crossbeam_channel::unbounded::<(i64, String)>();
-    for _ in 0..3 { let (rx, art) = (drx.clone(), paths.art()); std::thread::spawn(move || while let Ok((id, name)) = rx.recv() {
-        let img = image::open(art.join(&name)).map(|i| i.to_rgb8());
-        later(move |u| match img { Ok(i) => { let b = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(i.as_raw(), i.width(), i.height()); u.got_poster(id, name, Image::from_rgb8(b)); } Err(e) => { u.asked.remove(&id); note(&format!("poster {name}: {e}")); } });
-    }); }
+    let dtx = decoders(&paths.art());
 
     app.set_sections(strs(settings::SECTIONS));
     let last: i64 = db.get("tab").parse().unwrap_or(1);
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64);
     let mut u = Ui { app: app.clone_strong(), cx: cx.clone(), tabs: vec![], tab: last, query: String::default(), entries: vec![], order: vec![], rows: vec![], at: HashMap::new(), cols: 0, sig: 0, images: HashMap::new(), lru: VecDeque::new(), asked: HashSet::new(), decode: dtx, wants: vec![],
-        selected: 0, glow: String::default(), entry: 0, season: -1, pending: Pending::None, found: vec![], search_no: 0, have_seen: false, host: None, player: None, toast_no: 0, seed, picked: HashSet::new(), anchor: 0, unsized_yet: db.on("fullscreen") };
+        selected: 0, glow: String::default(), entry: 0, season: -1, row: row::Row::default(), drives: drives::State::default(), pending: Pending::None, found: vec![], search_no: 0, have_seen: false, host: None, player: None, toast_no: 0, seed, picked: HashSet::new(), anchor: 0, unsized_yet: db.on("fullscreen") };
     u.look(); u.reload();
     UI.with(|c| *c.borrow_mut() = Some(u));
     wire(&app);
@@ -69,19 +67,38 @@ pub fn run(paths: Paths) -> Result<()> {
     app.invoke_focus_shelf();
     Timer::single_shot(Duration::from_millis(60), || { ui(|u| { if let Some(h) = win::slint_hwnd(u.app.window()) { win::frameless(h); win::dark_titlebar(h); } u.fill(); }); });
 
-    let (d, p) = (db.clone(), paths.clone());
-    std::thread::spawn(move || { // daily backup
-        let newest = std::fs::read_dir(p.backups()).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "db")).filter_map(|e| e.metadata().ok()?.modified().ok()).max();
-        if newest.and_then(|t| t.elapsed().ok()).is_none_or(|e| e > Duration::from_secs(86400)) && !d.tabs().unwrap_or_default().is_empty() { if let Err(e) = d.backup(&p.backups(), 10) { note(&format!("backup: {e:#}")); } }
-    });
+    daily_backup(&cx);
     worker::start(cx.clone(), jrx, |n| later(move |u| match n { News::Status(s) => u.app.set_status(s.into()), News::Changed => u.changed(), News::Say(s) => u.say(&s) }));
     if db.on("scan_on_start") { let _ = cx.jobs.send(Job::Scan); }
     #[cfg(debug_assertions)] if std::env::var_os("VITRINE_DRIVE").is_some() { drive(); }
 
-    app.window().on_close_requested(|| { ui(|u| if let Some(p) = u.player.take() { p.close(); }); let _ = slint::quit_event_loop(); slint::CloseRequestResponse::HideWindow });
+    app.window().on_close_requested(closing);
     slint::run_event_loop_until_quit()?;
     if let Some(p) = ui(|u| u.player.take()).flatten() { p.close(); }
+    moving::stop();
     Ok(())
+}
+/// Three threads that decode posters as they are asked for.
+fn decoders(art: &std::path::Path) -> crossbeam_channel::Sender<(i64, String)> {
+    let (tx, rx) = crossbeam_channel::unbounded::<(i64, String)>();
+    for _ in 0..3 { let (rx, art) = (rx.clone(), art.to_path_buf()); std::thread::spawn(move || while let Ok((id, name)) = rx.recv() {
+        let img = image::open(art.join(&name)).map(|i| i.to_rgb8());
+        later(move |u| match img { Ok(i) => { let b = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(i.as_raw(), i.width(), i.height()); u.got_poster(id, name, Image::from_rgb8(b)); } Err(e) => { u.asked.remove(&id); note(&format!("poster {name}: {e}")); } });
+    }); }
+    tx
+}
+/// Backs the library up in the background if the newest copy is more than a day old.
+fn daily_backup(cx: &Cx) {
+    let (d, p) = (cx.db.clone(), cx.paths.clone());
+    std::thread::spawn(move || {
+        let newest = std::fs::read_dir(p.backups()).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "db")).filter_map(|e| e.metadata().ok()?.modified().ok()).max();
+        if newest.and_then(|t| t.elapsed().ok()).is_none_or(|e| e > Duration::from_secs(86400)) && !d.tabs().unwrap_or_default().is_empty() { if let Err(e) = d.backup(&p.backups(), 10) { note(&format!("backup: {e:#}")); } }
+    });
+}
+/// The window is about to close. A move on its way is asked about first.
+fn closing() -> slint::CloseRequestResponse {
+    if ui(|u| { let ask = moving::now().is_some() && !matches!(u.pending, Pending::Quit); if ask { u.ask("confirm", "Stop the move and close?", "A title is on its way to another drive. Closing stops that. Nothing is lost: it stays complete where it was.", "", "Stop and close", Pending::Quit); } ask }) == Some(true) { return slint::CloseRequestResponse::KeepWindowShown; }
+    ui(|u| if let Some(p) = u.player.take() { p.close(); }); let _ = slint::quit_event_loop(); slint::CloseRequestResponse::HideWindow
 }
 
 impl Ui {
@@ -92,7 +109,7 @@ impl Ui {
     }
     fn ok<T>(&mut self, r: Result<T>) -> Option<T> { match r { Ok(v) => Some(v), Err(e) => { note(&format!("{e:#}")); self.say(&format!("{e}")); None } } }
     fn look(&mut self) {
-        let d = self.db(); self.app.set_cover_width(d.num("covers") as f32); self.app.set_glow_on(d.on("glow")); self.app.set_spine_by((d.get("spine_by") == "size") as i32);
+        let d = self.db(); self.app.set_cover_width(d.num("covers") as f32); self.app.set_glow_on(d.on("glow")); self.app.global::<T>().set_motion(d.on("motion") && win::animations()); self.app.set_spine_by((d.get("spine_by") == "size") as i32);
     }
 
     // ---- shelf
@@ -109,13 +126,13 @@ impl Ui {
         self.app.set_tab(self.tab as i32);
         let plain: HashSet<i64> = self.tabs.iter().filter(|t| t.kind == "plain").map(|t| t.id).collect();
         self.app.set_review_count(self.entries.iter().filter(|e| e.matched == "review" && !plain.contains(&e.tab_id)).count() as i32);
-        self.app.set_need_key(self.cur_tab().is_some_and(|t| t.kind == "movies") && d.get("tmdb_key").is_empty() && d.get("radarr_key").is_empty());
+        self.app.set_need_key(self.cur_tab().is_some_and(|t| t.kind == "movies") && d.get("tmdb_key").is_empty() && !arr::all(&d).iter().any(|a| !a.sonarr));
         self.arrange();
     }
     /// New data arrived in the background: refresh in place without losing the scroll position.
     fn changed(&mut self) {
         self.reload();
-        match self.app.get_page().as_str() { "info" => self.show_info(), "settings" if self.app.get_section() == 0 => self.tab_edits(), _ => {} }
+        match self.app.get_page().as_str() { "info" => self.show_info(), "drives" => self.show_drives(), "settings" if self.app.get_section() == 0 => self.tab_edits(), _ => {} }
     }
     fn cur_tab(&self) -> Option<Tab> { self.tabs.iter().find(|t| t.id == self.tab).cloned() }
     fn arrange(&mut self) {
@@ -228,10 +245,9 @@ impl Ui {
         let d = self.db();
         let Ok(Some(e)) = d.entry(self.entry) else { self.entry = 0; if self.app.get_page() == "info" { self.app.set_page("shelf".into()); self.app.invoke_focus_shelf(); } return };
         let files = d.files(e.id).unwrap_or_default();
-        let (q, at) = player::queue(&files, None, !d.on("skip_specials"));
-        let next = q.get(at).cloned();
+        let ahead = self.ahead(&d, &files); let next = ahead.0.play.clone();
         let begun = files.iter().any(|f| f.watched || f.position > 0.0);
-        let play = play_label(next.as_ref(), begun);
+        let play = play_label(&ahead.0, begun, e.kind == "show");
         let info: serde_json::Value = files.iter().find(|f| !f.info.is_empty()).and_then(|f| serde_json::from_str(&f.info).ok()).unwrap_or_default();
         let seasons = season_numbers(&files);
         if !seasons.contains(&self.season) { self.season = next.as_ref().and_then(|n| n.season).filter(|s| seasons.contains(s)).or(seasons.first().copied()).unwrap_or(-1); }
@@ -241,15 +257,30 @@ impl Ui {
         let back = if same && old.has_backdrop { Some(old.backdrop.clone()) } else if e.backdrop.is_empty() { None } else { faded(&art.join(&e.backdrop)) };
         self.app.set_info(Info { id: e.id as i32, title: e.title.as_str().into(), meta: facts(&e).into(), plot: e.plot.as_str().into(), genres: e.genres.as_str().into(), people: e.people.as_str().into(), source: e.provider.as_str().into(), size: size(e.size).into(), runtime: time(e.duration).into(), count: contents.into(),
             video: video_label(&info["video"]).into(), audio: tracks(&info["audio"], true).into(), subs: tracks(&info["subs"], false).into(), drive: e.drives.as_str().into(), poster: self.images.get(&e.id).map(|i| i.1.clone()).unwrap_or_default(), has_backdrop: back.is_some(), backdrop: back.unwrap_or_default(),
-            glow: if e.poster.is_empty() { Image::default() } else { load(&meta::glow_name(&e.poster)).unwrap_or_default() }, color: rgb(e.color), play: play.into(), offline: !e.online, watched_all: e.count > 0 && e.watched == e.count, matched: e.matched.as_str().into() });
-        self.deepen(&files);
+            glow: if e.poster.is_empty() { Image::default() } else { load(&meta::glow_name(&e.poster)).unwrap_or_default() }, color: rgb(e.color), play: play.into(), offline: !e.online, watched_all: e.count > 0 && e.watched == e.count, matched: e.matched.as_str().into(), gap: ahead.1.as_str().into(), note: moving::left(&d, e.id).unwrap_or_default().into(), stuck: next.is_none() && !ahead.1.is_empty() });
+        self.deepen(&files); self.show_order(&files);
         let hide = d.on("hide_spoilers"); let now = next.map_or(0, |n| n.id);
-        let conv = |f: &MediaFile| file_info(f, hide && !f.watched, f.id == now && begun);
+        let show = seasons.iter().any(|s| *s > 0);
+        let conv = |f: &MediaFile| FileInfo { loose: show && crate::order::loose(f), ..file_info(f, hide && !f.watched, f.id == now && begun) };
         self.app.set_seasons(model(seasons.iter().map(|s| { let v: Vec<_> = files.iter().filter(|f| f.kind == "episode" && f.season == Some(*s)).collect();
             SeasonInfo { name: if *s == 0 { "Specials".into() } else { format!("Season {s}").into() }, number: *s, watched: v.iter().filter(|f| f.watched).count() as i32, total: v.len() as i32, runtime: time(v.iter().map(|f| f.duration).sum()).into(), size: size(v.iter().map(|f| f.size).sum()).into() } }).collect()));
         self.app.set_ribbon(model(files.iter().filter(|f| f.kind == "episode" && f.season == Some(self.season)).map(conv).collect()));
         self.app.set_films(model(files.iter().filter(|f| f.kind != "episode").map(conv).collect()));
         self.app.set_season(self.season);
+    }
+    /// What "Continue" plays, and a sentence if something should have come before it.
+    fn ahead(&self, d: &Db, files: &[MediaFile]) -> (next::Next, String) {
+        let n = next::next(files, &d.listing(self.entry).unwrap_or_default(), !d.on("skip_specials"), &chrono::Local::now().format("%Y-%m-%d").to_string());
+        let said = n.gap.as_ref().map(|g| next::words(g, &if let next::Gap::Away(_, f) = g { crate::disks::called(d, *f) } else { String::default() })).unwrap_or_default(); (n, said)
+    }
+    /// "Continue" from anywhere. The title's page already says when an episode is left out; elsewhere it's asked first.
+    fn go_on(&mut self) {
+        let d = self.db(); let (n, said) = self.ahead(&d, &d.files(self.entry).unwrap_or_default());
+        match n.play {
+            None if !said.is_empty() => self.say(&said),
+            Some(f) if !said.is_empty() && !n.done && self.app.get_page() != "info" => { let l = player::label(&f); self.ask("confirm", &format!("Skip to {l}?"), &said, "", &format!("Play {l}"), Pending::Play(f.id)); }
+            f => self.play(f.map(|f| f.id), false),
+        }
     }
     fn play(&mut self, file: Option<i64>, from_start: bool) {
         if self.player.is_some() || self.app.get_playing() { return; }
@@ -315,13 +346,13 @@ impl Ui {
         let mut msg = format!("This removes {} and frees {}{}.", plural(count, "video"), size(bytes), if all_forever { "" } else { " once the Recycle Bin is emptied" });
         if jobs.len() > 1 { msg = format!("{}.\n\n{msg} Each title can be undone separately in Activity.", some_names(&jobs.iter().map(|j| j.what.as_str()).collect::<Vec<_>>())); }
         if asked > jobs.len() { msg += &format!(" {} skipped because the drive isn't connected.", plural((asked - jobs.len()) as i64, "title")); }
-        let arr = whole && (meta::Arr::new(&d, true).is_some() || meta::Arr::new(&d, false).is_some());
+        let arr = whole && !arr::all(&d).is_empty();
         if arr { msg += " If Sonarr or Radarr still monitors a title, it could be downloaded again."; }
         let warn = if forever.is_empty() { String::default() } else if all_forever { "Windows can't keep files this large in the Recycle Bin, so they would be deleted permanently. This can't be undone.".into() }
             else { format!("Too large for the Recycle Bin, so deleted permanently, with no undo: {}.", some_names(&forever)) };
         let act = if all_forever { "Delete permanently" } else if warn.is_empty() { "Move to Recycle Bin" } else { "Delete" };
         self.ask("delete", &format!("Delete {what}?"), &msg, &warn, act, Pending::Delete(jobs, what));
-        self.app.set_dlg_arr_offer(arr); self.app.set_dlg_arr(arr && d.on("arr_delete"));
+        self.app.set_dlg_arr_label("Also remove from Sonarr/Radarr".into()); self.app.set_dlg_arr_offer(arr); self.app.set_dlg_arr(arr && d.on("arr_delete"));
     }
     fn run_delete(&mut self, jobs: Vec<Doomed>, what: String) {
         self.app.set_dialog("".into()); self.app.set_status("Deleting…".into());
@@ -381,7 +412,7 @@ impl Ui {
             if e.online { v.push(item("play", if begun { "Continue" } else { "Play" })); if begun { v.push(item("restart", "Play from start")); } }
             v.push(item("open", "Details")); v.push(item("select", "Select"));
             v.push(if done { item("unwatched", "Mark unwatched") } else { item("watched", "Mark watched") });
-            v.push(item("fix", "Fix match")); if e.online { v.push(item("reveal", "Open folder")); v.push(item("delete", "Delete")); }
+            v.push(item("fix", "Fix match")); if e.kind != "movie" && !e.provider_id.is_empty() { v.push(item("list", "Refresh episode list")); } if e.online { v.push(item("moves", "Move to another drive")); v.push(item("reveal", "Open folder")); v.push(item("delete", "Delete")); }
             v
         };
         self.app.set_menu_for(id as i32); self.app.set_menu(model(v));
@@ -393,9 +424,15 @@ impl Ui {
         match p {
             Pending::Delete(jobs, what) => { self.run_delete(jobs, what); return; }
             Pending::Rename(id) => { let n = self.app.get_dlg_input().trim().to_string(); if let Ok(Some(f)) = d.file(id) { let r = ops::rename(&d, &f, &n); if self.ok(r).is_none() { self.pending = Pending::Rename(id); return; } self.say("Renamed."); } }
+            Pending::Place(id) => if !self.order_after(id) { self.pending = Pending::Place(id); return; },
             Pending::Tab(id) => { let n = self.tabs.iter().find(|t| t.id == id).map(|t| t.name.clone()).unwrap_or_default(); let r = d.remove_tab(id); if self.ok(r).is_some() { let _ = d.log("Removed", &format!("Shelf {n}"), "Files on disk were not touched.", 0, ""); } }
             Pending::Folder(id) => { let n = d.folders(None).unwrap_or_default().into_iter().find(|f| f.id == id).map(|f| f.path).unwrap_or_default(); let r = d.remove_folder(id); if self.ok(r).is_some() { let _ = d.log("Removed", &format!("Folder {n} from its shelf"), "Files on disk were not touched.", 0, ""); } }
+            Pending::Move(mut p) => { if !(self.app.get_dlg_arr_offer() && self.app.get_dlg_arr()) { p.tell = None; } self.run_move(*p); }
+            Pending::Play(id) => self.play(Some(id), false),
+            Pending::Arr(id) => { let r = arr::remove(&d, &id); self.ok(r); self.section(7); }
+            Pending::Quit => { let _ = slint::quit_event_loop(); return; }
             Pending::Reset => { let r = update::reset_config(&d, &self.cx.paths); if self.ok(r).is_some() { self.say("Player reset. Your previous files are in the backups folder."); let f = self.app.get_file(); self.load_file(f); } }
+            Pending::Restore(_) if moving::now().is_some() => self.say(NOT_NOW),
             Pending::Restore(p) => { let r = restore(&self.cx, &p); if self.ok(r).is_some() { self.say("Backup restored."); self.look(); } }
             Pending::Update(v) => self.install(v),
             Pending::None => {}
@@ -408,7 +445,7 @@ impl Ui {
         std::thread::spawn(move || { let r = update::app_check(); later(move |u| match u.ok(r) {
             Some(None) => u.say("Vitrine is up to date."),
             Some(Some(_)) if u.app.get_dialog() != "" || u.player.is_some() => u.say("A new version is ready. Check again when you're done here."),
-            Some(Some(v)) => { u.app.set_toast("".into()); u.ask("confirm", &format!("Install Vitrine {}?", v.version), &format!("You have {}. Vitrine downloads the new version from GitHub, closes, installs it and opens again. Your library, history and settings stay as they are.", env!("CARGO_PKG_VERSION")), "", "Install", Pending::Update(v)); }
+            Some(Some(v)) => { u.app.set_toast("".into()); u.ask("confirm", &format!("Install Vitrine {}?", v.version), &format!("You have {}. Vitrine downloads the new version from GitHub, closes, installs it and opens again. Your library, history and settings stay as they are.", env!("CARGO_PKG_VERSION")), if moving::now().is_some() { "A title is on its way to another drive. Installing stops that. Nothing is lost: it stays complete where it was." } else { "" }, "Install", Pending::Update(v)); }
             None => {}
         }); });
     }
@@ -464,9 +501,10 @@ impl Ui {
         if numeric && v.parse::<f64>().is_err() { self.say("That needs to be a number."); }
         else { let r = d.put(k, v); self.ok(r); }
         if k.starts_with("mpv.") { let r = update::write_managed(&d, &self.cx.paths); self.ok(r); }
+        if k.ends_with("_name") { self.section(self.app.get_section()); return; }
         if k == "fullscreen" { self.set_full(v == "1"); }
-        if matches!(k, "covers" | "glow") { self.look(); self.arrange(); }
-        if matches!(k, "tmdb_key" | "sonarr_key" | "radarr_key") && !v.is_empty() { let _ = self.cx.jobs.send(Job::Rematch); }
+        if matches!(k, "covers" | "glow" | "motion") { self.look(); self.arrange(); }
+        if (k == "tmdb_key" || arr::is_key(k)) && !v.is_empty() { let _ = self.cx.jobs.send(Job::Rematch); }
         let s = self.app.get_section(); let rows = settings::rows(&d, s, ""); let m = self.app.get_settings();
         for (i, r) in rows.into_iter().enumerate() { if r.key == k { m.set_row_data(i, r); } }
     }
@@ -485,17 +523,28 @@ impl Ui {
         let (d, p) = (self.db(), self.cx.paths.clone());
         match k {
             "rematch" => { let _ = self.cx.jobs.send(Job::Rematch); self.say("Looking titles up again."); }
-            "arr-detect" => self.find_keys(),
-            "arr-test" => self.background("Testing…", move || Ok(test_arr(&d))),
+            k if k.starts_with("arr-") => self.act_arr(k),
             "mpv-update" => { if self.player.is_some() { return; } self.background("Checking mpv…", move || match update::mpv_check(&d)? { None => Ok("mpv is already up to date.".into()), Some(_) => update::mpv_update(&d, &p) }) }
             "mpv-rollback" => self.background("Switching…", move || update::mpv_rollback(&d, &p)),
             "app-update" => self.find_update(),
             "licences" => { if self.app.get_licences().row_count() == 0 { self.app.set_licences(model(licence_lines())); } self.app.set_page("licences".into()); }
             k if k.starts_with("web https://") => { let _ = std::process::Command::new("explorer.exe").arg(&k[4..]).spawn(); }
             "backup" => self.background("Backing up…", move || d.backup(&p.backups(), 10).map(|_| "Backup saved.".into())),
+            "restore" if moving::now().is_some() => self.say(NOT_NOW),
             "restore" => { let dir = p.backups(); std::thread::spawn(move || if let Some(f) = rfd::FileDialog::new().set_directory(dir).add_filter("Vitrine backup", &["db"]).pick_file() { later(move |u| u.ask("confirm", "Restore this backup?", &format!("{} replaces the current library, watch history and settings. Today's state is backed up first.", f.file_name().unwrap_or_default().to_string_lossy()), "", "Restore", Pending::Restore(f.clone()))); }); }
             "open-data" => explore(&p.data, false), "open-config" => explore(&p.config(), false),
             "reset-config" => self.ask("confirm", "Reset the player?", "Player files and the player options in Settings go back to their defaults. Your current files are kept in the backups folder.", "", "Reset player", Pending::Reset),
+            _ => {}
+        }
+    }
+    /// The buttons of the Sonarr and Radarr settings.
+    fn act_arr(&mut self, k: &str) {
+        let d = self.db();
+        match k {
+            "arr-detect" => self.find_keys(),
+            "arr-add sonarr" | "arr-add radarr" => { let r = arr::add(&d, &k[8..]); self.ok(r); self.section(7); }
+            k if k.starts_with("arr-remove ") => { let id = k[11..].to_string(); let n = arr::name(&d, &id); self.ask("confirm", &format!("Remove {n}?"), "Vitrine forgets its address and key. Nothing changes in Sonarr or Radarr, and your titles keep their details.", "", "Remove", Pending::Arr(id)); }
+            "arr-test" => self.background("Testing…", move || Ok(test_arr(&d))),
             _ => {}
         }
     }
@@ -506,8 +555,12 @@ impl Ui {
     fn load_file(&mut self, i: i32) { let f = self.conf_files(); self.app.set_files(strs(&f)); let i = i.clamp(0, f.len() as i32 - 1); self.app.set_file(i); self.app.set_body(std::fs::read_to_string(self.cx.paths.config().join(&f[i as usize])).unwrap_or_default().into()); self.app.set_body_dirty(false); }
 }
 
-fn play_label(next: Option<&MediaFile>, begun: bool) -> String {
-    match next {
+fn play_label(next: &next::Next, begun: bool, show: bool) -> String {
+    match &next.play {
+        Some(_) if next.done => "Watch again".into(),
+        Some(n) if next.gap.is_some() => format!("Skip to {}", if n.kind == "movie" { "the film".into() } else { player::label(n) }),
+        Some(n) if n.kind == "movie" && show => if n.position > 5.0 { "Resume the film".into() } else { "Continue with the film".into() },
+        None => match &next.gap { Some(next::Gap::Away(c, _)) => format!("Continue {c}"), _ => "Play".into() },
         Some(_) if !begun => "Play".into(),
         Some(n) if n.kind == "episode" => format!("{} {}", if n.position > 5.0 { "Resume" } else { "Continue" }, player::label(n)),
         Some(n) if n.position > 5.0 => format!("Resume at {}", clock(n.position)),
@@ -537,18 +590,19 @@ fn contents(files: &[MediaFile], seasons: &[i32], count: i64) -> String {
     s
 }
 fn facts(e: &Entry) -> String {
-    let mut m: Vec<String> = vec![]; if let Some(y) = e.year { m.push(y.to_string()); } if let Some(r) = e.rating { m.push(format!("Rated {r:.1}")); } for x in [&e.genres, &e.status] { if !x.is_empty() { m.push(x.clone()); } }
+    let mut m: Vec<String> = vec![]; if let Some(y) = e.year { m.push(y.to_string()); } if let Some(r) = e.rating { m.push(format!("Rated {r:.1}")); } if !e.genres.is_empty() { m.push(e.genres.clone()); } if let Some(c) = e.status.chars().next() { m.push(format!("{}{}", c.to_uppercase(), &e.status[c.len_utf8()..])); }
     m.join("  ·  ")
 }
 fn file_info(f: &MediaFile, hide: bool, now: bool) -> FileInfo {
     let i: serde_json::Value = serde_json::from_str(&f.info).unwrap_or_default(); let stem = std::path::Path::new(&f.rel).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
             let mut det = vec![res(&i["video"]), i["video"]["codec"].as_str().unwrap_or("").to_uppercase(), i["audio"].as_array().and_then(|a| a.first()).map(codec).unwrap_or_default(), f.source.clone(), f.aired.clone()]; det.retain(|s| !s.is_empty());
             FileInfo { id: f.id as i32, code: if f.kind == "episode" { player::label(f) } else if f.kind == "extra" { "Extra".into() } else { f.year.map_or_else(|| "File".into(), |y| y.to_string()) }.into(), title: if !f.title.is_empty() { f.title.clone() } else if f.kind == "episode" { format!("Episode {}", f.episode.unwrap_or(0)) } else { stem }.into(),
-                plot: if hide { String::default() } else { f.plot.replace('\n', " ") }.into(), detail: det.join("  ·  ").into(), runtime: time(f.duration).into(), size: size(f.size).into(), weight: (f.duration as f32).max(60.0), progress: if f.duration > 0.0 { (f.position / f.duration) as f32 } else { 0.0 }, watched: f.watched, offline: !f.online, now, season: f.season.unwrap_or(-1) }
+                plot: if hide { String::default() } else { f.plot.replace('\n', " ") }.into(), detail: det.join("  ·  ").into(), runtime: time(f.duration).into(), size: size(f.size).into(), weight: (f.duration as f32).max(60.0), progress: if f.duration > 0.0 { (f.position / f.duration) as f32 } else { 0.0 }, watched: f.watched, offline: !f.online, now, season: f.season.unwrap_or(-1), loose: false }
 }
 
 fn test_arr(d: &Db) -> String {
-    let mut o = vec![]; for b in [true, false] { match meta::Arr::new(d, b) { None => o.push(format!("{} has no key", if b { "Sonarr" } else { "Radarr" })), Some(a) => o.push(match a.test() { Ok(v) => format!("{} {v} connected", a.name()), Err(e) => { note(&format!("{e:#}")); format!("{} did not answer", a.name()) } }) } } format!("{}.", o.join(", "))
+    let v = arr::all(d); if v.is_empty() { return "There's no key yet.".into(); }
+    let said: Vec<String> = v.iter().map(|a| match a.test() { Ok(v) => format!("{} {v} connected", a.name), Err(e) => { note(&format!("{e:#}")); format!("{} did not answer", a.name) } }).collect(); format!("{}.", said.join(", "))
 }
 
 /// Backdrop with its left and lower edges dissolved, so it melts into the room instead of ending in a line.
@@ -570,11 +624,13 @@ fn explore(p: &std::path::Path, select: bool) {
     use std::os::windows::process::CommandExt;
     let mut c = std::process::Command::new("explorer.exe"); if select { c.raw_arg(format!("/select,\"{}\"", p.display())); } else { c.arg(p); } let _ = c.spawn();
 }
+const NOT_NOW: &str = "A title is on its way to another drive. Wait for it or cancel the move, then restore the backup.";
 fn restore(cx: &Cx, from: &std::path::Path) -> Result<()> {
     let src = rusqlite::Connection::open_with_flags(from, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let n: i64 = src.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('tabs','files','settings')", [], |r| r.get(0))?; if n != 3 { anyhow::bail!("That file isn't a Vitrine backup."); }
     cx.db.backup(&cx.paths.backups(), 11)?;
     { let mut c = cx.db.lock(); let b = rusqlite::backup::Backup::new(&src, &mut c)?; b.run_to_completion(500, Duration::ZERO, None)?; }
+    cx.db.upgrade()?;
     let _ = cx.db.log("Restored", "Library from a backup", &from.display().to_string(), 0, ""); let _ = cx.jobs.send(Job::Scan); Ok(())
 }
 /// Vitrine's own licence and everyone else's, cut into lines short enough to show.
@@ -603,7 +659,7 @@ fn usual_folders(places: &[std::path::PathBuf]) -> Vec<(String, &'static str, Ve
     out.sort_by_key(|x| KINDS.iter().position(|k| *k == x.1)); out
 }
 
-fn wire(app: &App) { wire_shelf(app); wire_info(app); wire_settings(app); wire_log(app); }
+fn wire(app: &App) { row::wire(app); drives::wire(app); wire_shelf(app); wire_info(app); wire_settings(app); wire_log(app); }
 fn wire_shelf(app: &App) {
     app.on_pick_tab(|i| { ui(|u| { u.tab = i as i64; let _ = u.cx.db.put("tab", &i.to_string()); u.query.clear(); u.app.set_query("".into()); u.app.invoke_scroll_to(0.0); u.reload(); u.app.invoke_focus_shelf(); }); });
     app.on_open(|i| { ui(|u| u.open(i as i64)); });
@@ -631,16 +687,18 @@ fn wire_shelf(app: &App) {
     let weak = app.as_weak();
     app.on_menu_act(move |k| if let Some(a) = weak.upgrade() { menu_act(&a, &k); });
     app.on_win_act(|a| { later(move |u| u.window(&a)); });
-    app.on_resized(|| { let _ = slint::invoke_from_event_loop(|| { ui(|u| u.fill()); }); });
+    app.on_resized(|| { let _ = slint::invoke_from_event_loop(|| { ui(|u| { u.fill(); if u.app.get_page() == "info" { u.lay_order(); } u.show_drives(); }); }); });
 }
 fn menu_act(a: &App, k: &str) {
     let id = i64::from(a.get_menu_for());
     if let Some(b) = k.strip_prefix("bulk ") { a.invoke_bulk(b.into()); return; }
-    match k { "open" => { ui(|u| u.open(id)); return; } "select" => { ui(|u| u.pick(id, false)); return; } _ => { ui(|u| u.target(id)); } }
-    match k { "play" => a.invoke_play(0), "restart" => a.invoke_play_start(), "watched" => a.invoke_toggle_all(true), "unwatched" => a.invoke_toggle_all(false), "fix" => a.invoke_fix_match(), "reveal" => a.invoke_reveal(), "delete" => a.invoke_remove_entry(), _ => {} }
+    if let Some((f, t)) = k.strip_prefix("move ").and_then(|m| m.split_once('|')) { ui(|u| u.ask_move(id, f, t)); return; }
+    if let Some(b) = k.strip_prefix("loose ") { ui(|u| u.order_act(id, b)); return; }
+    match k { "open" => { ui(|u| u.open(id)); return; } "select" => { ui(|u| u.pick(id, false)); return; } "moves" => { ui(|u| u.move_menu(id)); return; } _ => { ui(|u| u.target(id)); } }
+    match k { "play" => a.invoke_play(0), "restart" => a.invoke_play_start(), "watched" => a.invoke_toggle_all(true), "unwatched" => a.invoke_toggle_all(false), "list" => { ui(|u| { let _ = u.cx.jobs.send(Job::List(id)); u.say("Refreshing the episode list…"); }); } "fix" => a.invoke_fix_match(), "reveal" => a.invoke_reveal(), "delete" => a.invoke_remove_entry(), _ => {} }
 }
 fn wire_info(app: &App) {
-    app.on_play(|i| { ui(|u| u.play((i != 0).then_some(i as i64), false)); });
+    app.on_play(|i| { ui(|u| if i == 0 { u.go_on(); } else { u.play(Some(i64::from(i)), false); }); });
     app.on_play_start(|| { ui(|u| u.play(None, true)); });
     app.on_pick_season(|s| { ui(|u| { u.season = s; u.show_info(); }); });
     app.on_toggle_file(|i, w| { ui(|u| if let Ok(Some(f)) = u.db().file(i as i64) { let n = format!("{} {}", u.app.get_info().title, player::label(&f)); u.mark(vec![f], n, w); }); });
@@ -696,14 +754,26 @@ fn drive() {
         let _ = w.upgrade_in_event_loop(move |x| if !drive_input(&x, &g, &l) && !drive_view(&x, &g, n, &l) && !drive_act(&x, &g, n) { println!("? {l}"); });
     });
 }
+/// Films the window: raw pictures into one file, and how many a second came out in another.
+#[cfg(debug_assertions)]
+fn film(x: &App, to: String) {
+    thread_local! { static REC: RefCell<Option<(Timer, std::time::Instant, Rc<std::cell::Cell<u32>>, String)>> = const { RefCell::new(None) }; }
+    if to.is_empty() { REC.with(|r| if let Some((_, t, n, p)) = r.borrow_mut().take() { let _ = std::fs::write(format!("{p}.fps"), format!("{:.3}", f64::from(n.get()) / t.elapsed().as_secs_f64())); }); return; }
+    let (tx, rx) = std::sync::mpsc::channel::<slint::SharedPixelBuffer<slint::Rgba8Pixel>>(); let p = to.clone();
+    std::thread::spawn(move || if let Ok(mut f) = std::fs::File::create(p) { while let Ok(b) = rx.recv() { let _ = std::io::Write::write_all(&mut f, b.as_bytes()); } });
+    let (n, w, t) = (Rc::new(std::cell::Cell::new(0)), x.as_weak(), Timer::default()); let c = n.clone();
+    t.start(slint::TimerMode::Repeated, Duration::from_millis(33), move || if let Some(Ok(b)) = w.upgrade().map(|x| x.window().take_snapshot()) { c.set(c.get() + 1); let _ = tx.send(b); });
+    REC.with(|r| *r.borrow_mut() = Some((t, std::time::Instant::now(), n, to)));
+}
 #[cfg(debug_assertions)]
 fn drive_view(x: &App, g: &dyn Fn(usize) -> String, n: i32, l: &str) -> bool {
     match g(0).as_str() {
         "shot" => match x.window().take_snapshot() { Ok(b) => { let _ = image::save_buffer(g(1), b.as_bytes(), b.width(), b.height(), image::ColorType::Rgba8); println!("shot {}", g(1)); } Err(e) => println!("shot failed {e}") },
+        "film" => film(x, g(1)),
         "size" => x.window().set_size(slint::LogicalSize::new(n as f32, g(2).parse().unwrap_or(800.0))), "pos" => x.window().set_position(slint::PhysicalPosition::new(n, 40)),
         "win" => x.invoke_win_act(g(1).into()), "deep" => { x.set_deep(n == 1); x.invoke_deepen(); }
         "tab" => x.invoke_pick_tab(n), "open" => { ui(|u| if let Some(i) = u.entries.iter().find(|e| e.title.starts_with(&l[5..])).map(|e| e.id) { u.open(i); }); }
-        "hover" => x.invoke_hover(n), "act0" => x.invoke_empty_act(), "play" => x.invoke_play(n), "season" => x.invoke_pick_season(n), "page" => x.set_page(g(1).into()), "settings" => { x.set_section(n); x.invoke_open_settings(); } "log" => x.invoke_open_log(), "view" => x.invoke_set_view(n == 1), "have" => x.set_have(n as f32),
+        "hover" => x.invoke_hover(n), "act0" => x.invoke_empty_act(), "play" => x.invoke_play(n), "season" => x.invoke_pick_season(n), "page" => x.set_page(g(1).into()), "settings" => { x.set_section(n); x.invoke_open_settings(); } "log" => x.invoke_open_log(), "drives" => x.invoke_open_drives(), "view" => x.invoke_set_view(n == 1), "have" => x.set_have(n as f32),
         _ => return false,
     }
     true
@@ -714,7 +784,10 @@ fn drive_input(x: &App, g: &dyn Fn(usize) -> String, l: &str) -> bool {
         "click" | "rclick" => { let p: Vec<f32> = l.split(' ').skip(1).filter_map(|v| v.parse().ok()).collect(); let position = slint::LogicalPosition::new(p[0], p[1]);
             let button = if g(0) == "click" { slint::platform::PointerEventButton::Left } else { slint::platform::PointerEventButton::Right }; let w = x.window();
             for e in [slint::platform::WindowEvent::PointerMoved { position }, slint::platform::WindowEvent::PointerPressed { position, button }, slint::platform::WindowEvent::PointerReleased { position, button }] { w.dispatch_event(e); } }
-        "down" | "up" => { let text: SharedString = match g(1).as_str() { "ctrl" => slint::platform::Key::Control.into(), "shift" => slint::platform::Key::Shift.into(), "del" => slint::platform::Key::Delete.into(), "esc" => slint::platform::Key::Escape.into(), k => k.into() };
+        // "press x y", "move x y" and "release x y" drag things about, step by step.
+        "press" | "move" | "release" => { let p: Vec<f32> = l.split(' ').skip(1).filter_map(|v| v.parse().ok()).collect(); let position = slint::LogicalPosition::new(p[0], p[1]); let button = slint::platform::PointerEventButton::Left;
+            x.window().dispatch_event(match g(0).as_str() { "press" => slint::platform::WindowEvent::PointerPressed { position, button }, "move" => slint::platform::WindowEvent::PointerMoved { position }, _ => slint::platform::WindowEvent::PointerReleased { position, button } }); }
+        "down" | "up" => { let text: SharedString = match g(1).as_str() { "ctrl" => slint::platform::Key::Control.into(), "shift" => slint::platform::Key::Shift.into(), "del" => slint::platform::Key::Delete.into(), "tab" => slint::platform::Key::Tab.into(), "enter" => slint::platform::Key::Return.into(), "left" => slint::platform::Key::LeftArrow.into(), "right" => slint::platform::Key::RightArrow.into(), "esc" => slint::platform::Key::Escape.into(), k => k.into() };
             x.window().dispatch_event(if g(0) == "down" { slint::platform::WindowEvent::KeyPressed { text } } else { slint::platform::WindowEvent::KeyReleased { text } }); }
         _ => return false,
     }
@@ -723,7 +796,8 @@ fn drive_input(x: &App, g: &dyn Fn(usize) -> String, l: &str) -> bool {
 #[cfg(debug_assertions)]
 fn drive_act(x: &App, g: &dyn Fn(usize) -> String, n: i32) -> bool {
     match g(0).as_str() {
-        "sort" => x.invoke_set_sort(n), "search" => { x.set_query(g(1).into()); x.invoke_searched(g(1).into()); } "key" => { x.invoke_key(g(1).into()); } "set" => x.invoke_change(g(1).into(), g(2).into()), "act" => x.invoke_act(g(1).into()), "fix" => x.invoke_fix_match(), "delete" => x.invoke_remove_entry(), "accept" => x.invoke_dlg_accept(), "choose" => x.invoke_dlg_choose(n), "cancel" => { x.invoke_dlg_cancel(); x.set_dialog("".into()); x.invoke_focus_shelf(); } "undo" => x.invoke_undo(n),
+        "carry" => { let way = g(2); let (f, t) = way.split_once(' ').unwrap_or_default(); ui(|u| { let all = crate::disks::all(&u.cx.db).unwrap_or_default(); let of = |l: &str| all.iter().find(|d| d.disk.letter.starts_with(l)).map(|d| d.disk.id.clone()).unwrap_or_default(); u.ask_move(i64::from(n), &of(f), &of(t)); }); }
+        "sort" => x.invoke_set_sort(n), "search" => { x.set_query(g(1).into()); x.invoke_searched(g(1).into()); } "key" => { x.invoke_key(g(1).into()); } "set" => x.invoke_change(g(1).into(), g(2).into()), "act" => x.invoke_act(format!("{} {}", g(1), g(2)).trim_end().into()), "fix" => x.invoke_fix_match(), "delete" => x.invoke_remove_entry(), "accept" => x.invoke_dlg_accept(), "choose" => x.invoke_dlg_choose(n), "cancel" => { x.invoke_dlg_cancel(); x.set_dialog("".into()); x.invoke_focus_shelf(); } "undo" => x.invoke_undo(n),
         "say" => println!("{} | page {} | toast {} | status {} | plate {} {} | total {}", g(1), x.get_page(), x.get_toast(), x.get_status(), x.get_plate_title(), x.get_plate_line(), x.get_total()), "files" => { ui(|u| for f in u.files_of(None) { println!("{} {} pos {:.0} played {:.0} watched {}", f.id, player::label(&f), f.position, f.played, f.watched); }); }
         "quit" => { ui(|u| if let Some(p) = u.player.take() { p.close(); }); let _ = slint::quit_event_loop(); } _ => return false,
     }

@@ -1,0 +1,110 @@
+import { T, Curve, Label, Data } from "kit.slint";
+import { OrderPiece } from "types.slint";
+
+/// A film or a special: a small card among the seasons.
+component Loose inherits Rectangle {
+    in property <OrderPiece> p;
+    border-radius: 8px; opacity: p.dim ? 0.5 : 1;
+    background: p.film ? @linear-gradient(170deg, #6b4a2c 0%, #46301d 100%) : @linear-gradient(170deg, #35504a 0%, #243733 100%);
+    border-width: p.placed ? 1px : 0px; border-color: p.film ? #c79a68 : T.glass.with-alpha(0.6);
+    Data { x: 10px; y: 9px; text: root.p.name; color: root.p.film ? #e3bd92 : T.glass; font-size: 12px; }
+    if root.p.note != "": Data { x: parent.width - self.width - 9px; y: 9px; text: root.p.note; color: T.ink; font-size: 12px; }
+    Text { x: 10px; y: 27px; width: parent.width - 16px; height: 32px; text: root.p.title; wrap: word-wrap; overflow: elide; font-family: T.text; font-size: 11px; color: T.ink; }
+    if root.p.offline: Rectangle { border-radius: 8px; background: #a9c4bb70; }
+}
+
+component Season inherits Rectangle {
+    in property <OrderPiece> p;
+    in property <color> tint;
+    in property <bool> hot;
+    border-radius: 9px; clip: true;
+    background: p.on ? T.raised.brighter(18%) : hot ? T.raised : T.panel.with-alpha(0.9);
+    border-width: 1px; border-color: p.on ? root.tint.with-alpha(0.55) : T.line.with-alpha(0.7);
+    Label { x: 12px; y: 11px; width: parent.width - 20px - n.preferred-width; text: root.p.name; overflow: elide; font-weight: 600; font-size: 13px; color: root.p.on ? T.ink : T.dim; }
+    n := Data { x: parent.width - self.preferred-width - 11px; y: 12px; text: parent.width > 100px ? root.p.note : ""; font-size: 12px; }
+    HorizontalLayout { x: 12px; y: 44px; width: parent.width - 24px; height: 16px; spacing: root.p.ticks.length > 30 ? 1px : 3px;
+        for t in root.p.ticks: Rectangle { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; border-radius: 1.5px; background: #ffffff1c; opacity: t.offline ? 0.45 : 1;
+            Rectangle { x: 0; width: parent.width * (t.watched ? 1 : t.progress); border-radius: 1.5px; background: root.tint; opacity: t.watched ? 0.85 : 1; } } }
+}
+
+component Chevron inherits Rectangle {
+    in property <bool> back;
+    callback clicked();
+    width: 30px; height: 76px; background: @linear-gradient(90deg, T.wall.with-alpha(back ? 0.95 : 0) 0%, T.wall.with-alpha(back ? 0 : 0.95) 100%);
+    accessible-role: button; accessible-label: back ? "Earlier seasons" : "Later seasons"; accessible-action-default => { root.clicked(); }
+    Path { width: 7px; height: 13px; viewbox-width: 7; viewbox-height: 13; stroke: t.has-hover ? T.ink : T.dim; stroke-width: 2px; commands: root.back ? "M 6 1 L 1 6.5 L 6 12" : "M 1 1 L 6 6.5 L 1 12"; }
+    t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+/// The whole show in watching order. Films and specials can be dragged, or moved with Ctrl and the arrow keys.
+export component OrderRow inherits Rectangle {
+    in property <[OrderPiece]> pieces;
+    in property <OrderPiece> held;
+    in property <length> content;
+    in property <color> tint;
+    in property <int> cursor; in property <length> cursor-x;
+    in property <bool> can-move;
+    in property <string> where;
+    pure callback hint(length) -> string;
+    callback grab(length) -> bool; callback drag(length); callback drop(bool); callback tap(length, length, length); callback key(string) -> bool;
+    property <length> pan;
+    property <length> least: min(0px, self.width - content);
+    property <length> x0;
+    property <bool> holding; property <bool> dragging; property <bool> landing;
+    property <float> lean; property <length> last; // how far the held card tilts, by the speed of the hand
+    function slide(by: length) { root.pan = max(root.least, min(0px, root.pan + by)); }
+    function let-go(keep: bool) { if (root.dragging) { root.landing = T.motion; root.dragging = false; root.drop(keep); } root.holding = false; }
+    height: 104px;
+    changed least => { root.slide(0px); }
+    changed cursor-x => { if (root.cursor-x + root.pan < 0px) { root.pan = min(0px, 40px - root.cursor-x); } if (root.cursor-x + 92px + root.pan > root.width) { root.slide(root.width - root.cursor-x - 132px - root.pan); } }
+
+    fs := FocusScope { focus-on-click: false; width: 100%; height: 76px;
+        key-pressed(e) => {
+            if (e.text == Key.Escape && root.dragging) { root.let-go(false); return accept; }
+            if (e.text == Key.LeftArrow) { return root.key(e.modifiers.control ? "earlier" : "left") ? accept : reject; }
+            if (e.text == Key.RightArrow) { return root.key(e.modifiers.control ? "later" : "right") ? accept : reject; }
+            if (e.text == Key.Return || e.text == Key.Space) {
+                root.tap(root.cursor-x + 10px, root.absolute-position.x + root.pan + root.cursor-x + 10px, root.absolute-position.y + 60px); return accept; }
+            reject
+        } }
+    // the row; it is taller than the blocks so a lifted card isn't cut off
+    Rectangle { y: -26px; height: 128px; clip: root.content > root.width;
+        Rectangle { x: root.pan; y: 26px; width: max(root.width, root.content); height: 76px;
+            for p[i] in root.pieces: Rectangle {
+                x: p.x; width: p.w; height: 76px;
+                animate x, width { duration: root.dragging || root.landing ? T.quick : 0ms; easing: Curve.soft; } opacity: root.landing && i == root.cursor ? 0 : 1;
+                accessible-role: button; accessible-label: p.label;
+                accessible-action-default => { root.tap(p.x + 20px, self.absolute-position.x + 10px, self.absolute-position.y + 60px); }
+                if p.kind == 0: Season { p: p; tint: root.tint; hot: ta.has-hover && !root.dragging && ta.mouse-x - root.pan >= p.x && ta.mouse-x - root.pan < p.x + p.w; }
+                if p.kind == 1 || p.kind == 2: Loose { y: 7px; height: 62px; p: p; }
+                if p.kind == 3: Rectangle { y: 7px; height: 62px;
+                    for k in 3: Rectangle { x: (2 - k) * 4px; y: (2 - k) * -3px + 3px; width: parent.width - 8px; height: 56px; border-radius: 8px; background: #2a403b.darker((2 - k) * 25%); border-width: 1px; border-color: T.wall; opacity: p.dim ? 0.6 : 1; }
+                    Data { x: 10px; y: 12px; text: p.name; color: T.glass; font-size: 12px; } Text { x: 10px; y: 30px; width: parent.width - 24px; text: p.title; overflow: elide; font-family: T.text; font-size: 11px; color: T.ink; } }
+                if p.kind == 4: Path { y: 7px; height: 62px; width: parent.width; viewbox-width: 92; viewbox-height: 62; stroke: T.glass; stroke-width: 2px; stroke-dash-array: [6px, 5px]; fill: T.glass.with-alpha(0.07);
+                    commands: "M 9 1 L 83 1 Q 91 1 91 9 L 91 53 Q 91 61 83 61 L 9 61 Q 1 61 1 53 L 1 9 Q 1 1 9 1 Z"; }
+                if fs.has-focus && i == root.cursor: Rectangle { x: -3px; y: p.kind == 0 ? -3px : 4px; width: parent.width + 6px; height: p.kind == 0 ? 82px : 68px; border-radius: 11px; border-width: 2px; border-color: T.ink; }
+            }
+        }
+    }
+    ta := TouchArea { height: 76px; mouse-cursor: root.dragging ? grabbing : root.content > 0px ? pointer : default;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { root.x0 = self.mouse-x; root.holding = root.grab(self.mouse-x - root.pan); }
+            else if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right && !root.dragging) { root.tap(self.mouse-x - root.pan, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+            else if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) { if (root.dragging) { root.let-go(self.mouse-y > -120px && self.mouse-y < 220px); } else { root.holding = false; root.tap(self.mouse-x - root.pan, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
+            else if (e.kind == PointerEventKind.cancel) { root.let-go(false); } }
+        moved => { if (root.holding && (root.dragging || abs(self.mouse-x - root.x0) > 5px)) { root.lean = root.dragging ? max(-1, min(1, (self.mouse-x - root.last) / 26px)) : 0; root.last = self.mouse-x; root.dragging = true; root.landing = false;
+            if (self.mouse-x > root.width - 50px) { root.slide(-14px); } if (self.mouse-x < 50px) { root.slide(14px); }
+            root.drag(self.mouse-x - root.pan); } }
+        scroll-event(e) => { if (root.least < 0px && (e.delta-x != 0px || e.modifiers.shift)) { root.slide(e.delta-x != 0px ? e.delta-x : e.delta-y); return accept; } reject } }
+    if root.pan < 0px: Chevron { x: 0; y: 0; back: true; clicked => { root.slide(root.width * 0.6); } }
+    if root.pan > root.least: Chevron { x: root.width - 30px; y: 0; clicked => { root.slide(root.width * -0.6); } }
+    // the held card lights the strip it passes over, and glides into its place when it is let go
+    if root.dragging || root.landing: Rectangle { x: held.x - 110px; y: -10px; width: 312px; height: 100px; opacity: root.landing ? 0 : 0.6; animate opacity { duration: T.glide; easing: Curve.soft; }
+        background: @radial-gradient(circle, (root.held.film ? #d79a5a : root.tint).with-alpha(0.55) 0%, transparent 68%); }
+    held := Loose { visible: root.dragging || root.landing; p: root.held; x: root.landing ? root.cursor-x + root.pan : ta.mouse-x - self.width / 2; y: root.landing ? 7px : -16px; width: 92px; height: 62px; drop-shadow-blur: 20px; drop-shadow-offset-y: 12px; drop-shadow-color: #000000b0;
+        transform-rotation: root.landing ? 0deg : 4deg + root.lean * 14deg; animate transform-rotation { duration: T.glide; easing: Curve.soft; } animate x, y { duration: root.landing ? T.glide : 0ms; easing: Curve.soft; } }
+    Timer { interval: 90ms; running: root.dragging && root.lean != 0; triggered => { root.lean = 0; } }
+    Timer { interval: T.glide; running: root.landing; triggered => { root.landing = false; } }
+    Data { y: 84px; width: 100%; height: 20px; overflow: elide; vertical-alignment: center; color: root.dragging ? T.ink : T.dim;
+        text: root.dragging ? root.where : ta.has-hover ? root.hint(ta.mouse-x - root.pan) : root.can-move ? "Drag a film or special to where you'd watch it. Play follows." : ""; }
+}

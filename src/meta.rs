@@ -1,14 +1,15 @@
 //! Finds plots, posters and episode titles. Sonarr/Radarr already know what a folder is, so they are asked first.
 use crate::db::{now, Db, Entry, MediaFile};
 use crate::parse::key;
-use anyhow::{anyhow, bail, Context, Result};
+use crate::arr::Session;
+use anyhow::{anyhow, bail, Result};
 use rusqlite::params;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
 
-static HTTP: LazyLock<ureq::Agent> = LazyLock::new(|| ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(25))).user_agent("Vitrine").build().into());
+pub static HTTP: LazyLock<ureq::Agent> = LazyLock::new(|| ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(25))).user_agent("Vitrine").build().into());
 
 #[derive(Debug, Clone, Default)]
 pub struct Candidate { pub provider: String, pub id: String, pub title: String, pub alt: Vec<String>, pub year: Option<i32>, pub kind: String, pub plot: String, pub poster: String, pub score: f64 }
@@ -20,15 +21,15 @@ pub struct Meta {
     pub rating: Option<f64>, pub poster: String, pub backdrop: String, pub tvdb: Option<i64>, pub tmdb: Option<i64>, pub imdb: String, pub episodes: Vec<Ep>,
 }
 
-fn get(url: &str, q: &[(&str, &str)], h: &[(&str, &str)]) -> Result<Value> {
+pub fn get(url: &str, q: &[(&str, &str)], h: &[(&str, &str)]) -> Result<Value> {
     let mut r = HTTP.get(url);
     for (k, v) in q { r = r.query(*k, *v); }
     for (k, v) in h { r = r.header(*k, *v); }
     Ok(r.call()?.body_mut().read_json()?)
 }
-fn s(v: &Value) -> String { v.as_str().unwrap_or("").to_string() }
-fn year(v: &Value) -> Option<i32> { v.as_str().and_then(|x| x.get(..4)).and_then(|x| x.parse().ok()).or_else(|| v.as_i64().map(|x| x as i32)).filter(|y| *y > 1800) }
-fn names(v: &Value, k: &str, n: usize) -> String { v.as_array().map(|a| a.iter().filter_map(|x| if k.is_empty() { x.as_str() } else { x[k].as_str() }).take(n).collect::<Vec<_>>().join(", ")).unwrap_or_default() }
+pub fn s(v: &Value) -> String { v.as_str().unwrap_or("").to_string() }
+pub fn year(v: &Value) -> Option<i32> { v.as_str().and_then(|x| x.get(..4)).and_then(|x| x.parse().ok()).or_else(|| v.as_i64().map(|x| x as i32)).filter(|y| *y > 1800) }
+pub fn names(v: &Value, k: &str, n: usize) -> String { v.as_array().map(|a| a.iter().filter_map(|x| if k.is_empty() { x.as_str() } else { x[k].as_str() }).take(n).collect::<Vec<_>>().join(", ")).unwrap_or_default() }
 pub fn strip_html(t: &str) -> String {
     static TAG: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"<[^>]*>").unwrap());
     TAG.replace_all(&t.replace("<br>", "\n"), "").replace("&amp;", "&").replace("&quot;", "\"").replace("&#039;", "'").replace("&lt;", "<").replace("&gt;", ">").trim().to_string()
@@ -91,10 +92,20 @@ fn tmdb_meta(db: &Db, id: &str, kind: &str, seasons: &[i32]) -> Result<Meta> {
     let mut m = Meta { provider: "TMDB".into(), id: id.into(), title: s(&v[if k == "movie" { "title" } else { "name" }]), year: year(&v[if k == "movie" { "release_date" } else { "first_air_date" }]),
         plot: s(&v["overview"]), genres: names(&v["genres"], "name", 4), people: names(&v["credits"]["cast"], "name", 8), status: s(&v["status"]), rating: v["vote_average"].as_f64().filter(|r| *r > 0.0),
         poster: tmdb_img(&v["poster_path"], "w500"), backdrop: tmdb_img(&v["backdrop_path"], "w1280"), tvdb: v["external_ids"]["tvdb_id"].as_i64(), tmdb: v["id"].as_i64(), imdb: s(&v["external_ids"]["imdb_id"]), episodes: vec![] };
-    if k == "tv" { for n in seasons { if let Ok(x) = tmdb(db, &format!("/tv/{id}/season/{n}"), &[]) { for e in x["episodes"].as_array().into_iter().flatten() {
-        m.episodes.push(Ep { season: *n, episode: e["episode_number"].as_i64().unwrap_or(0) as i32, title: s(&e["name"]), plot: s(&e["overview"]), aired: s(&e["air_date"]) }); } } } }
+    if k == "tv" { m.episodes = tmdb_seasons(db, id, &v, seasons)?; }
     Ok(m)
 }
+/// The episodes of the seasons that are on the shelf and of those being shown now. A season TMDB doesn't have is left out.
+fn tmdb_seasons(db: &Db, id: &str, show: &Value, seasons: &[i32]) -> Result<Vec<Ep>> {
+    let now = ["last_episode_to_air", "next_episode_to_air"].into_iter().filter_map(|k| show[k]["season_number"].as_i64()).map(|n| n as i32); let mut out = vec![];
+    for n in seasons.iter().copied().chain(now).collect::<std::collections::BTreeSet<_>>() {
+        let x = match tmdb(db, &format!("/tv/{id}/season/{n}"), &[]) { Ok(x) => x, Err(e) if matches!(e.downcast_ref(), Some(ureq::Error::StatusCode(404))) => continue, Err(e) => return Err(e) };
+        out.extend(x["episodes"].as_array().into_iter().flatten().map(|e| Ep { season: n, episode: e["episode_number"].as_i64().unwrap_or(0) as i32, title: s(&e["name"]), plot: s(&e["overview"]), aired: s(&e["air_date"]) }));
+    }
+    Ok(out)
+}
+/// Just the status and the episodes of a show.
+pub fn tmdb_list(db: &Db, id: &str, seasons: &[i32]) -> Result<(String, Vec<Ep>)> { let v = tmdb(db, &format!("/tv/{id}"), &[])?; Ok((s(&v["status"]), tmdb_seasons(db, id, &v, seasons)?)) }
 
 // ---- TVmaze (no key needed)
 fn maze_search(title: &str) -> Result<Vec<Candidate>> {
@@ -116,60 +127,21 @@ fn maze_meta(id: &str) -> Result<Meta> {
 const ANI: &str = "id seasonYear startDate{year} format status episodes averageScore genres description(asHtml:false) bannerImage coverImage{extraLarge} title{romaji english} synonyms";
 fn anilist(q: &str, vars: Value) -> Result<Value> { Ok(HTTP.post("https://graphql.anilist.co").send_json(json!({"query": q, "variables": vars}))?.body_mut().read_json()?) }
 fn ani_title(m: &Value) -> String { let e = s(&m["title"]["english"]); if e.is_empty() { s(&m["title"]["romaji"]) } else { e } }
+/// AniList knows no names, only when each episode is shown. It counts every season as a title of its own, so this is only of use for the first.
+fn ani_dates(m: &Value) -> Vec<Ep> {
+    m["airingSchedule"]["nodes"].as_array().into_iter().flatten().filter_map(|n| Some(Ep { season: 1, episode: n["episode"].as_i64()? as i32, aired: chrono::DateTime::from_timestamp(n["airingAt"].as_i64()?, 0)?.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string(), ..Default::default() })).collect()
+}
 fn ani_search(title: &str) -> Result<Vec<Candidate>> {
     let v = anilist(&format!("query($q:String){{Page(perPage:10){{media(search:$q,type:ANIME){{{ANI}}}}}}}"), json!({"q": title}))?;
     Ok(v["data"]["Page"]["media"].as_array().into_iter().flatten().map(|m| { let mut alt: Vec<String> = m["synonyms"].as_array().into_iter().flatten().map(s).collect(); alt.push(s(&m["title"]["romaji"]));
         Candidate { provider: "AniList".into(), id: m["id"].to_string(), kind: if m["format"] == "MOVIE" { "movie" } else { "show" }.into(), title: ani_title(m), alt, year: year(&m["startDate"]["year"]), plot: strip_html(&s(&m["description"])), poster: s(&m["coverImage"]["extraLarge"]), score: 0.0 } }).collect())
 }
 fn ani_meta(id: &str) -> Result<Meta> {
-    let v = anilist(&format!("query($i:Int){{Media(id:$i){{{ANI}}}}}"), json!({"i": id.parse::<i64>()?}))?;
+    let v = anilist(&format!("query($i:Int){{Media(id:$i){{{ANI} airingSchedule(perPage:50){{nodes{{episode airingAt}}}}}}}}"), json!({"i": id.parse::<i64>()?}))?;
     let m = &v["data"]["Media"];
     if m.is_null() { bail!("AniList has no such title"); }
     Ok(Meta { provider: "AniList".into(), id: id.into(), title: ani_title(m), year: year(&m["startDate"]["year"]), plot: strip_html(&s(&m["description"])), genres: names(&m["genres"], "", 4), status: s(&m["status"]).replace('_', " ").to_lowercase(),
-        rating: m["averageScore"].as_f64().map(|x| x / 10.0), poster: s(&m["coverImage"]["extraLarge"]), backdrop: s(&m["bannerImage"]), ..Default::default() })
-}
-
-// ---- Sonarr / Radarr
-pub struct Arr { url: String, key: String, pub sonarr: bool }
-impl Arr {
-    pub fn new(db: &Db, sonarr: bool) -> Option<Self> {
-        let n = if sonarr { "sonarr" } else { "radarr" };
-        let (url, key) = (db.get(&format!("{n}_url")), db.get(&format!("{n}_key")));
-        (!url.is_empty() && !key.is_empty()).then(|| Self { url: url.trim_end_matches('/').into(), key, sonarr })
-    }
-    pub fn name(&self) -> &'static str { if self.sonarr { "Sonarr" } else { "Radarr" } }
-    fn get(&self, p: &str, q: &[(&str, &str)]) -> Result<Value> { get(&format!("{}/api/v3/{p}", self.url), q, &[("X-Api-Key", &self.key)]).with_context(|| format!("{} did not answer", self.name())) }
-    pub fn test(&self) -> Result<String> { Ok(s(&self.get("system/status", &[])?["version"])) }
-    pub fn list(&self) -> Result<Vec<Value>> { Ok(self.get(if self.sonarr { "series" } else { "movie" }, &[])?.as_array().cloned().unwrap_or_default()) }
-    /// The item whose folder holds this file.
-    pub fn owner<'a>(list: &'a [Value], file: &Path) -> Option<&'a Value> {
-        let f = file.to_string_lossy().to_lowercase().replace('/', "\\");
-        list.iter().find(|x| x["path"].as_str().is_some_and(|p| { let p = p.to_lowercase().replace('/', "\\"); f.starts_with(&format!("{}\\", p.trim_end_matches('\\'))) }))
-    }
-    fn meta(&self, v: &Value) -> Result<Meta> {
-        let img = |t: &str| v["images"].as_array().into_iter().flatten().find(|i| i["coverType"] == t).map(|i| s(&i["remoteUrl"])).unwrap_or_default();
-        let r = &v["ratings"];
-        let mut m = Meta { provider: self.name().into(), id: v["id"].to_string(), title: s(&v["title"]), year: year(&v["year"]), plot: s(&v["overview"]), genres: names(&v["genres"], "", 4), status: s(&v["status"]),
-            rating: r["value"].as_f64().or(r["tmdb"]["value"].as_f64()).or(r["imdb"]["value"].as_f64()).filter(|x| *x > 0.0), poster: img("poster"), backdrop: img("fanart"), tvdb: v["tvdbId"].as_i64(), tmdb: v["tmdbId"].as_i64().filter(|x| *x > 0), imdb: s(&v["imdbId"]), ..Default::default() };
-        if self.sonarr { for e in self.get("episode", &[("seriesId", &m.id)])?.as_array().into_iter().flatten() {
-            m.episodes.push(Ep { season: e["seasonNumber"].as_i64().unwrap_or(0) as i32, episode: e["episodeNumber"].as_i64().unwrap_or(0) as i32, title: s(&e["title"]), plot: s(&e["overview"]), aired: s(&e["airDate"]) }); } }
-        Ok(m)
-    }
-    /// Removes the title from Sonarr/Radarr without touching files; Vitrine has already recycled them.
-    pub fn forget(&self, id: i64) -> Result<()> {
-        HTTP.delete(format!("{}/api/v3/{}/{id}", self.url, if self.sonarr { "series" } else { "movie" })).query("deleteFiles", "false").header("X-Api-Key", &self.key).call()?; Ok(())
-    }
-    pub fn rescan(&self, id: i64) -> Result<()> {
-        let command: Value = if self.sonarr { json!({"name": "RescanSeries", "seriesId": id}) } else { json!({"name": "RescanMovie", "movieId": id}) };
-        HTTP.post(format!("{}/api/v3/command", self.url)).header("X-Api-Key", &self.key).header("Content-Type", "application/json").send(command.to_string())?; Ok(())
-    }
-}
-
-/// Lists fetched once per matching run.
-#[derive(Default)]
-pub struct Session { sonarr: Option<(Arr, Vec<Value>)>, radarr: Option<(Arr, Vec<Value>)> }
-impl Session {
-    pub fn new(db: &Db) -> Self { let f = |b| Arr::new(db, b).and_then(|a| match a.list() { Ok(l) => Some((a, l)), Err(e) => { crate::note(&format!("{e:#}")); None } }); Self { sonarr: f(true), radarr: f(false) } }
+        rating: m["averageScore"].as_f64().map(|x| x / 10.0), poster: s(&m["coverImage"]["extraLarge"]), backdrop: s(&m["bannerImage"]), episodes: ani_dates(m), ..Default::default() })
 }
 
 /// Search engines trip over " - " and symbols, so simpler spellings are tried until one gives a sure answer.
@@ -232,7 +204,7 @@ pub fn reorder(db: &Db, key: &str, by: isize) -> String {
 /// Asks the sources in order; the first that is sure wins. Otherwise the closest guess is offered for checking.
 fn best(db: &Db, ses: &Session, e: &Entry, file: Option<&Path>, tab_kind: &str, seasons: &[i32]) -> Result<Option<(Meta, &'static str)>> {
     let anime = tab_kind == "anime" || tab_kind == "mixed";
-    let own = file.and_then(|f| [&ses.sonarr, &ses.radarr].into_iter().flatten().find_map(|(a, l)| Some((a, Arr::owner(l, f)?))));
+    let own = file.and_then(|f| ses.owner(e, f));
     let has_tmdb = !db.get("tmdb_key").is_empty();
     let mut found: Option<Vec<Candidate>> = None;
     let take = |b: &Candidate| -> Result<Meta> {
@@ -292,6 +264,28 @@ pub fn refresh(db: &Db, art: &Path, e: &Entry, tried: i64) -> Result<()> {
     Err(anyhow!("TMDB no longer lists it under the same name"))
 }
 
+/// Finds the day each film inside a show came out, so it can take its place between the episodes. Asked once; "-" means nobody knew.
+pub fn release_dates(db: &Db, again: bool) -> Result<()> {
+    if again { db.lock().execute("UPDATE files SET released='' WHERE released='-'", [])?; }
+    let films: Vec<(i64, i64, String, Option<i32>)> = { let c = db.lock(); let mut s = c.prepare("SELECT f.id,f.entry_id,f.title,f.year FROM files f JOIN entries e ON e.id=f.entry_id WHERE f.kind='movie' AND e.kind='show' AND f.released='' AND f.missing=0")?;
+        let v = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?; v };
+    let has_key = !db.get("tmdb_key").is_empty();
+    for (id, entry, title, yr) in films {
+        // Many shows list their films among the specials, with the date.
+        let listed: Vec<(String, String)> = { let c = db.lock(); let mut s = c.prepare("SELECT title,aired FROM episodes WHERE entry_id=?1 AND season=0 AND aired!=''")?; let v = s.query_map([entry], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?; v };
+        let k = key(&title); let near = |d: &str| yr.is_none_or(|y| year(&json!(d)).is_some_and(|a| (a - y).abs() <= 1));
+        let day = listed.into_iter().find(|(t, d)| { let t = key(t); !t.is_empty() && (t == k || k.ends_with(&format!(" {t}"))) && near(d) }).map(|x| x.1);
+        let day = match day { Some(d) => d, None if has_key => film_day(db, &title, yr)?.unwrap_or_else(|| "-".into()), None => continue };
+        db.lock().execute("UPDATE files SET released=?2 WHERE id=?1", params![id, day])?;
+    }
+    Ok(())
+}
+fn film_day(db: &Db, title: &str, yr: Option<i32>) -> Result<Option<String>> {
+    let y = yr.map(|y| y.to_string()).unwrap_or_default(); let mut q = vec![("query", title)]; if yr.is_some() { q.push(("year", &y)); }
+    let v = tmdb(db, "/search/movie", &q)?;
+    Ok(v["results"].as_array().into_iter().flatten().find_map(|r| { let c = Candidate { title: s(&r["title"]), alt: vec![s(&r["original_title"])], year: year(&r["release_date"]), ..Default::default() }; (score(title, yr, &c) >= SURE).then(|| s(&r["release_date"])) }).filter(|d| d.len() == 10))
+}
+
 fn local_poster(file: &Path) -> Option<PathBuf> {
     let d = file.parent()?; let up = d.parent();
     std::iter::once(d).chain(up).flat_map(|d| ["poster.jpg", "folder.jpg", "cover.jpg", "poster.png"].map(|n| d.join(n))).find(|p| p.is_file())
@@ -301,7 +295,7 @@ pub fn apply(db: &Db, art: &Path, e: &Entry, m: &Meta, state: &str, file: &Optio
     {
         let mut c = db.lock(); let t = c.transaction()?;
         let n = t.execute("UPDATE entries SET title=?2,sort_title=?3,year=COALESCE(?4,year),match=?5,provider=?6,provider_id=?7,tvdb=?8,tmdb=?9,imdb=?10,plot=?11,genres=?12,people=?13,status=?14,rating=?15,tried=?16
-            WHERE id=?1 AND (match!='manual' OR ?5='manual')", params![e.id, if m.title.is_empty() { &e.title } else { &m.title }, crate::parse::sort_key(if m.title.is_empty() { &e.title } else { &m.title }), m.year, state, m.provider, m.id, m.tvdb, m.tmdb, m.imdb, m.plot, m.genres, m.people, m.status, m.rating, now()])?;
+            WHERE id=?1 AND (match!='manual' OR ?5='manual')", params![e.id, if m.title.is_empty() { &e.title } else { &m.title }, crate::parse::sort_key(if m.title.is_empty() { &e.title } else { &m.title }), m.year, state, m.provider, m.id, m.tvdb, m.tmdb, m.imdb, m.plot, m.genres, m.people, m.status, m.rating, now()])?; t.execute("UPDATE entries SET listed=?2 WHERE id=?1", [e.id, now()])?;
         if n == 0 { return Ok(()); }
         t.execute("DELETE FROM episodes WHERE entry_id=?1", [e.id])?;
         for x in &m.episodes { if x.episode > 0 { t.execute("INSERT OR REPLACE INTO episodes VALUES(?1,?2,?3,?4,?5,?6)", params![e.id, x.season, x.episode, x.title, x.plot, x.aired])?; } }
@@ -363,20 +357,6 @@ fn accent(img: &image::RgbImage) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// A one-request stand-in server checks what Sonarr would receive.
-    #[test] fn rescan_sends_json() {
-        use std::io::{Read, Write};
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let port = l.local_addr().unwrap().port();
-        let t = std::thread::spawn(move || { let (mut c, _) = l.accept().unwrap(); let mut got = String::default(); let mut b = [0u8; 2048];
-            while !got.contains("seriesId\":7") { let n = c.read(&mut b).unwrap(); if n == 0 { break; } got += &String::from_utf8_lossy(&b[..n]); }
-            c.write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap(); got });
-        let d = std::env::temp_dir().join(format!("vitrine-arr-{}", std::process::id())); let db = Db::open(&d.join("v.db")).unwrap();
-        db.put("sonarr_url", &format!("http://127.0.0.1:{port}")).unwrap(); db.put("sonarr_key", "k").unwrap();
-        Arr::new(&db, true).unwrap().rescan(7).unwrap();
-        let got = t.join().unwrap(); let low = got.to_lowercase();
-        assert!(got.starts_with("POST /api/v3/command") && got.contains("RescanSeries") && low.contains("content-type: application/json") && low.contains("x-api-key: k"), "{got}");
-        drop(db); let _ = std::fs::remove_dir_all(d);
-    }
     #[test] fn source_order() {
         let d = std::env::temp_dir().join(format!("vitrine-order-{}", std::process::id())); let db = Db::open(&d.join("v.db")).unwrap();
         let keys = || order(&db).iter().map(|s| s.0).collect::<Vec<_>>().join(",");
@@ -384,6 +364,14 @@ mod tests {
         db.put("sources", &reorder(&db, "anilist", -1)).unwrap(); assert_eq!(keys(), "arr,anilist,tmdb,tvmaze");
         assert_eq!(reorder(&db, "arr", -1), "arr,anilist,tmdb,tvmaze"); assert_eq!(reorder(&db, "tvmaze", 1), "arr,anilist,tmdb,tvmaze");
         db.put("sources", "tvmaze,junk,tvmaze").unwrap(); assert_eq!(keys(), "tvmaze,arr,tmdb,anilist");
+        drop(db); let _ = std::fs::remove_dir_all(d);
+    }
+    #[test] fn film_dates_come_from_the_specials_first() {
+        let d = std::env::temp_dir().join(format!("vitrine-days-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); let db = Db::open(&d.join("v.db")).unwrap();
+        db.lock().execute_batch(include_str!("../tests/library-1.0.5.sql").split_once("INSERT INTO tabs").map(|x| format!("INSERT INTO tabs{}", x.1)).unwrap().as_str()).unwrap();
+        db.lock().execute("INSERT INTO episodes(entry_id,season,episode,title,aired) VALUES(1,0,2,'The Long Thaw','2020-02-14')", []).unwrap();
+        release_dates(&db, false).unwrap(); let f = db.files(1).unwrap(); let film = f.iter().find(|f| f.kind == "movie").unwrap(); assert_eq!(film.released, "2020-02-14");
+        assert_eq!(crate::order::line(&f).iter().map(|s| s.f.id).collect::<Vec<_>>(), [1, 2, 4, 5, 3]);
         drop(db); let _ = std::fs::remove_dir_all(d);
     }
     fn c(t: &str, y: i32) -> Candidate { Candidate { title: t.into(), year: Some(y), ..Default::default() } }
@@ -402,9 +390,5 @@ mod tests {
         assert!(score("Far Coast - Harbour", Some(2022), &c("Harbour", 2022)) >= SURE);
         let s = score("Lantern", None, &c("Lantern of the Valley", 2023)); assert!((MAYBE..SURE).contains(&s));
         assert!(score("Neighbours Below", None, &c("Neighbours Below", 1994)) >= SURE);
-    }
-    #[test] fn arr_owner_is_exact_folder() {
-        let l = vec![json!({"id":1,"path":"D:\\Shows\\Far"}), json!({"id":2,"path":"D:\\Shows\\Far Coast"})];
-        assert_eq!(Arr::owner(&l, Path::new(r"d:\shows\Far Coast\Season 01\a.mkv")).unwrap()["id"], 2);
     }
 }

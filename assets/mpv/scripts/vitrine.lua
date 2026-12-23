@@ -180,7 +180,7 @@ local function draw()
     local o = add(b, function() mp.commandv('playlist-next') end)
     box(b[1], b[2], b[3], b[4], WALL, .92, 14)
     box(b[1], b[4] - 3, b[1] + (b[3] - b[1]) * math.max(0, 1 - left / math.max(data.upnext, 1)), b[4], accent, 1)
-    text(b[1] + 20, b[2] + 24, 4, 15, 'Next: ' .. nxt.label, DIM)
+    text(b[1] + 20, b[2] + 24, 4, 15, 'Next: ' .. nxt.label .. ((nxt.gap or '') ~= '' and '  ·  ' .. nxt.gap or ''), DIM)
     text(b[1] + 20, b[2] + 52, 4, 21, clip(nxt.title ~= '' and nxt.title or nxt.label, 30), o and accent or INK, 1, DISPLAY)
     if add({ b[3] - 34, b[2] + 4, b[3] - 6, b[2] + 32 }, function() skipped_card = p.idx end) then box(b[3] - 34, b[2] + 4, b[3] - 6, b[2] + 32, INK, .14, 14) end
     text(b[3] - 20, b[2] + 17, 5, 20, '×', INK)

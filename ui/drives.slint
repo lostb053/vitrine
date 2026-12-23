@@ -1,0 +1,154 @@
+import { T, Curve, Btn, Quiet, Label, Data, Title } from "kit.slint";
+
+/// One volume on a shelf. `ghost` is a copy that is still arriving: it fills up between `from` and `to` of the whole move.
+export struct DriveSpine { key: string, entry: int, x: length, y: length, w: length, h: length, color: color, title: string, label: string, box: bool, ghost: bool, leaving: bool, from: float, to: float }
+export struct DriveCase { id: string, letter: string, name: string, free: string, state: string, x: length, online: bool, full: bool, spines: [DriveSpine], boards: [length] }
+
+export global Drives {
+    in property <[DriveCase]> cases; in property <length> case-w: 240px; in property <length> case-h: 400px; in property <length> content;
+    /// Set just after the page opens, so that the spines slide in once.
+    in-out property <bool> arrived; in property <bool> settled;
+    in property <int> hot; in property <string> hot-in; in property <length> hot-x;
+    in property <string> name; in property <string> facts;
+    in property <DriveSpine> held; in property <string> home-in; in property <length> home-x; in property <length> home-y;
+    in property <string> target; in property <bool> fits; in property <string> verdict;
+    in property <float> part; in property <string> moving; in property <string> moving-more;
+    callback opened(); callback hover(length, length); callback grab(length, length) -> bool; callback drag(length); callback drop(bool); callback tap(length, length, bool); callback key(string) -> bool; callback cancel();
+}
+
+component Spine inherits Rectangle {
+    in property <DriveSpine> s;
+    in property <bool> hot; in property <bool> away; in property <bool> settled;
+    x: s.x; y: s.y - (root.hot ? 6px : 0px); width: s.w; height: s.h;
+    if s.label != "": Rectangle { accessible-role: button; accessible-label: s.label; }
+    animate x, y, width, height { duration: Drives.arrived ? T.glide : 0ms; easing: Curve.soft; }
+    Rectangle {
+        y: Drives.arrived ? 0px : -34px; // they come in one after the other, from the left
+        opacity: !Drives.arrived ? 0 : root.away ? 0.16 : s.leaving ? 0.4 : 1;
+        animate y { duration: T.slow; delay: T.motion ? s.x / 1px * 1.4ms : 0ms; easing: Curve.soft; }
+        animate opacity { duration: T.glide; delay: Drives.arrived && T.motion && !root.settled ? s.x / 1px * 1.4ms : 0ms; easing: Curve.soft; }
+        width: max(2px, parent.width - 1.5px); height: 100%; border-radius: 2px; clip: true;
+        background: s.box ? #26322f : s.ghost ? s.color.with-alpha(0.10) : @linear-gradient(90deg, s.color.darker(230%) 0%, s.color.darker(root.hot ? 30% : 90%) 24%, s.color.darker(root.hot ? 60% : 130%) 78%, s.color.darker(280%) 100%);
+        if s.ghost: Rectangle { y: parent.height - self.height; height: parent.height * max(0, min(1, (Drives.part - s.from) / max(0.0001, s.to - s.from)));
+            background: @linear-gradient(90deg, s.color.darker(200%) 0%, s.color.darker(60%) 30%, s.color.darker(110%) 80%, s.color.darker(260%) 100%);
+            Rectangle { y: 0; height: 2px; background: s.color.brighter(60%); } }
+        if s.ghost: Rectangle { border-radius: 2px; border-width: 1px; border-color: s.color.brighter(40%).with-alpha(0.7); }
+        if !s.box && s.w > 7px: Rectangle { y: 7px; height: 1px; background: #ffffff38; }
+        if !s.box && s.w > 7px: Rectangle { y: parent.height - 9px; height: 1px; background: #ffffff38; }
+        if s.box && s.w > 20px: Rectangle { y: 9px; width: min(26px, parent.width - 12px); height: 7px; border-radius: 1px; background: #3a4a46; }
+        if s.title != "" && s.w > 15px && s.h > 44px: Text { text: s.title; width: s.h - 22px; height: s.w > 29px ? 32px : 18px; wrap: s.w > 29px ? word-wrap : no-wrap; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; overflow: elide; vertical-alignment: center;
+            font-family: T.display; font-size: min(12.5px, min(s.w * 0.55, s.h * 0.115)); color: T.ink; transform-rotation: 90deg; }
+    }
+}
+
+component Case inherits Rectangle {
+    in property <DriveCase> c;
+    in property <bool> dragging;
+    property <bool> aimed: dragging && Drives.target == c.id;
+    property <color> tone: !c.online ? T.dim : c.full ? T.warn : T.glass;
+    property <float> lamp: c.online ? 1 : 0;
+    property <float> frost: c.online ? 0 : 1;
+    animate lamp { duration: T.slow; easing: Curve.soft; }
+    animate frost { duration: T.slow * 1.6; easing: Curve.soft; }
+    accessible-role: groupbox; accessible-label: c.letter + " " + c.name + ", " + c.free + ", " + c.state;
+    // light spilling out below
+    Rectangle { x: 24px; width: parent.width - 48px; y: Drives.case-h - 8px; height: 6px; border-radius: 3px; background: root.tone; opacity: root.lamp * (root.aimed && Drives.fits ? 1 : 0.4); drop-shadow-blur: 26px; drop-shadow-offset-y: 6px; drop-shadow-color: root.tone; animate opacity { duration: T.quick; } }
+    glass := Rectangle { y: 0; height: Drives.case-h; border-radius: 12px; clip: true; background: @linear-gradient(180deg, #17221f 0%, #0b1110 100%);
+        // the lamp in the top
+        Rectangle { height: 62%; y: 0; opacity: root.lamp; background: @linear-gradient(180deg, #e9f4ee2e 0%, #e9f4ee0c 30%, transparent 100%); }
+        Rectangle { x: 18px; width: parent.width - 36px; y: 7px; height: 2px; border-radius: 1px; background: #f3fbf6; opacity: root.lamp * 0.75; drop-shadow-blur: 14px; drop-shadow-color: #dff5ea; }
+        for b in c.boards: Rectangle { x: 6px; width: parent.width - 12px; y: 24px + b; height: 5px; background: @linear-gradient(180deg, T.glass.with-alpha(0.34) 0%, T.glass.with-alpha(0.04) 45%, transparent 100%); }
+        Rectangle { x: 14px; y: 24px; width: parent.width - 28px; height: parent.height - 38px;
+            for s in c.spines: Spine { s: s; settled: Drives.settled; hot: !s.box && Drives.hot == s.entry && Drives.hot-in == c.id; away: root.dragging && Drives.held.entry == s.entry && Drives.home-in == c.id; } }
+        // reflection
+        Rectangle { background: @linear-gradient(116deg, #ffffff0d 0%, transparent 26%, transparent 60%, #ffffff08 78%, transparent 100%); }
+        // frost: it comes in from the edges, then the whole pane clouds over
+        if root.frost > 0: Rectangle { 
+            Rectangle { opacity: max(0, root.frost * 1.6 - 0.6); background: #8fa9a14d; }
+            Rectangle { x: 0; width: parent.width * 0.5 * root.frost; background: @linear-gradient(90deg, #c3d8d052 0%, transparent 100%); }
+            Rectangle { x: parent.width - self.width; width: parent.width * 0.5 * root.frost; background: @linear-gradient(270deg, #c3d8d052 0%, transparent 100%); }
+            Rectangle { y: 0; height: parent.height * 0.34 * root.frost; background: @linear-gradient(180deg, #c3d8d040 0%, transparent 100%); }
+            Rectangle { y: parent.height - self.height; height: parent.height * 0.34 * root.frost; background: @linear-gradient(0deg, #c3d8d040 0%, transparent 100%); }
+            Rectangle { opacity: root.frost; background: @linear-gradient(118deg, #ffffff30 0%, transparent 32%, #ffffff20 58%, transparent 100%); } }
+        Rectangle { border-radius: 12px; border-width: root.aimed ? 2px : 1px; border-color: root.aimed ? (Drives.fits ? T.glass : T.danger) : c.full && c.online ? T.warn.with-alpha(0.75) : #ffffff24; }
+    }
+    Text { x: 4px; y: Drives.case-h + 14px; text: c.letter; font-family: T.data; font-size: 30px; color: root.tone; }
+    Text { x: 36px; y: Drives.case-h + 15px; width: parent.width - 40px; text: c.name; overflow: elide; font-family: T.display; font-size: 23px; color: c.online ? T.ink : T.dim; }
+    Rectangle { x: 5px; y: Drives.case-h + 59px; width: 8px; height: 8px; border-radius: 4px; background: root.tone; }
+    Data { x: 21px; y: Drives.case-h + 55px; width: parent.width - 24px; overflow: elide; text: c.free; color: c.full && c.online ? T.warn : T.ink; font-size: 14px; }
+    Data { x: 21px; y: Drives.case-h + 75px; width: parent.width - 24px; overflow: elide; text: c.state; }
+}
+
+export component DrivesView inherits Rectangle {
+    callback back(); callback tapped(length, length, length, length, bool);
+    background: T.wall;
+    property <length> pan;
+    property <length> least: min(0px, floor.width - Drives.content);
+    property <bool> holding; property <bool> dragging; property <bool> landing; // on its way back to its shelf
+    property <length> x0; property <length> y0;
+    property <float> lean; // how far the held spine tilts, by the speed of the hand
+    function slide(by: length) { root.pan = max(root.least, min(0px, root.pan + by)); }
+    function let-go(keep: bool) { if (root.dragging) { root.landing = T.motion; root.dragging = false; Drives.drop(keep); } root.holding = false; }
+    changed least => { root.slide(0px); }
+    init => { fs.focus(); Drives.opened(); }
+    public function grab-focus() { fs.focus(); }
+    fs := FocusScope { width: 100%; height: 100%;
+        key-pressed(e) => {
+            if (e.text == Key.Escape && root.dragging) { root.let-go(false); return accept; }
+            if (e.text == Key.LeftArrow) { return Drives.key("left") ? accept : reject; }
+            if (e.text == Key.RightArrow) { return Drives.key("right") ? accept : reject; }
+            if (e.text == Key.UpArrow) { return Drives.key("up") ? accept : reject; }
+            if (e.text == Key.DownArrow) { return Drives.key("down") ? accept : reject; }
+            if (e.text == Key.Return || e.text == Key.Space) { if (Drives.hot != 0) { root.tapped(Drives.hot-x, -1px, floor.absolute-position.x + root.pan + Drives.hot-x, floor.absolute-position.y + 90px, true); } return accept; }
+            reject
+        } }
+    HorizontalLayout { x: 24px; y: 16px; width: 300px; height: 32px; alignment: start; Quiet { text: "‹  Back"; clicked => { root.back(); } } }
+    Title { x: 34px; y: 56px; text: "Drives"; font-size: 32px; }
+    if Drives.cases.length == 0: Label { x: 34px; y: 116px; text: "Drives show up here once a shelf has a folder on them."; color: T.dim; }
+    floor := Rectangle { x: 40px; y: 112px; width: parent.width - 80px; height: Drives.case-h + 100px;
+        Rectangle { x: (Drives.content < parent.width ? (parent.width - Drives.content) / 2 : 0px) + root.pan; width: Drives.content;
+            for c in Drives.cases: Case { x: c.x; y: 0; width: Drives.case-w; height: Drives.case-h + 100px; c: c; dragging: root.dragging || root.landing; animate x { duration: Drives.arrived ? T.glide : 0ms; easing: Curve.soft; } }
+        }
+        property <length> shift: (Drives.content < self.width ? (self.width - Drives.content) / 2 : 0px) + root.pan;
+        ta := TouchArea { mouse-cursor: root.dragging ? grabbing : Drives.hot != 0 && self.has-hover ? pointer : default;
+            property <length> mx: self.mouse-x - floor.shift;
+            changed has-hover => { if (!self.has-hover && !root.dragging) { Drives.hover(-1px, -1px); } }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.move && !self.pressed) { Drives.hover(self.mx, self.mouse-y); }
+                else if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { fs.focus(); root.x0 = self.mouse-x; root.y0 = self.mouse-y; root.holding = Drives.grab(self.mx, self.mouse-y); }
+                else if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right && !root.dragging) { fs.focus(); Drives.hover(self.mx, self.mouse-y); root.tapped(self.mx, self.mouse-y, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, true); }
+                else if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) { if (root.dragging) { root.let-go(true); } else { root.holding = false; root.tapped(self.mx, self.mouse-y, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, false); } }
+                else if (e.kind == PointerEventKind.cancel) { root.let-go(false); } }
+            property <length> last;
+            moved => { if (root.holding && (root.dragging || abs(self.mouse-x - root.x0) > 5px || abs(self.mouse-y - root.y0) > 5px)) {
+                if (!root.dragging) { self.last = self.mouse-x; root.lean = 0; }
+                root.dragging = true; root.landing = false;
+                if (self.mouse-x > floor.width - 50px) { root.slide(-14px); } if (self.mouse-x < 50px) { root.slide(14px); }
+                root.lean = max(-1, min(1, (self.mouse-x - self.last) / 26px)); self.last = self.mouse-x;
+                Drives.drag(self.mx); } }
+            scroll-event(e) => { if (root.least < 0px) { root.slide(e.delta-x != 0px ? e.delta-x : e.delta-y); return accept; } reject } }
+        // the hand came to rest, so the spine swings upright again
+        Timer { interval: 90ms; running: root.dragging && root.lean != 0; triggered => { root.lean = 0; } }
+        if root.dragging: Path { width: 100%; height: 100%; viewbox-width: self.width / 1px; viewbox-height: self.height / 1px; stroke: #ffffffb0; stroke-width: 1.6px; stroke-dash-array: [6px, 6px];
+            property <float> ax: (Drives.home-x + floor.shift) / 1px; property <float> ay: Drives.home-y / 1px; property <float> bx: ta.mouse-x / 1px; property <float> by: ta.mouse-y / 1px - 60;
+            MoveTo { x: parent.ax; y: parent.ay; }
+            QuadraticTo { control-x: (parent.ax + parent.bx) / 2; control-y: min(parent.ay, parent.by) - 30 - abs(parent.bx - parent.ax) * 0.22; x: parent.bx; y: parent.by; } }
+        Timer { interval: T.glide; running: root.landing; triggered => { root.landing = false; } }
+        if root.dragging || root.landing: Rectangle { x: (root.landing ? Drives.home-x + floor.shift : ta.mouse-x) - self.width / 2; y: (root.landing ? Drives.home-y : ta.mouse-y) - self.height / 2; animate x, y { duration: root.landing ? T.glide : 0ms; easing: Curve.soft; } width: max(26px, Drives.held.w); height: max(120px, Drives.held.h); border-radius: 3px;
+            transform-rotation: root.landing ? 0deg : 4deg + root.lean * 15deg; animate transform-rotation { duration: T.glide; easing: Curve.soft; }
+            drop-shadow-blur: 26px; drop-shadow-offset-y: 14px; drop-shadow-color: #000000c0;
+            background: @linear-gradient(90deg, Drives.held.color.darker(200%) 0%, Drives.held.color.darker(20%) 24%, Drives.held.color.darker(50%) 78%, Drives.held.color.darker(250%) 100%);
+            Rectangle { y: 9px; height: 1px; background: #ffffff50; } Rectangle { y: parent.height - 10px; height: 1px; background: #ffffff50; }
+            Text { text: Drives.held.title; width: parent.height - 30px; height: 20px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; overflow: elide; vertical-alignment: center; font-family: T.display; font-size: 14px; color: T.ink; transform-rotation: 90deg; } }
+    }
+    // the placard
+    Rectangle { y: parent.height - 58px; height: 58px; background: #0d1413b8; Rectangle { y: 0; height: 1px; background: T.glass.with-alpha(0.22); }
+        HorizontalLayout { padding-left: 40px; padding-right: 32px; spacing: 18px;
+            if root.dragging || Drives.name != "": Text { text: root.dragging ? Drives.verdict : Drives.name; vertical-alignment: center; font-family: T.display; font-size: 20px; color: root.dragging && Drives.target != "" && !Drives.fits ? T.danger : T.ink; overflow: elide; max-width: 620px; }
+            Data { text: root.dragging ? "" : Drives.name == "" && Drives.cases.length > 1 ? "Drag a title to another drive to move it there." : Drives.facts; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+            if Drives.moving != "": VerticalLayout { alignment: center; spacing: 6px; width: 300px;
+                HorizontalLayout { Data { text: Drives.moving; color: T.ink; overflow: elide; horizontal-stretch: 1; } Data { text: Drives.moving-more; } }
+                Rectangle { height: 3px; border-radius: 1.5px; background: T.line; Rectangle { x: 0; width: parent.width * Drives.part; border-radius: 1.5px; background: T.glass; } } }
+            if Drives.moving != "": VerticalLayout { alignment: center; Btn { text: "Cancel move"; clicked => { Drives.cancel(); } } }
+        } }
+}

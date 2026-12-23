@@ -31,7 +31,21 @@ CREATE TABLE IF NOT EXISTS episodes(entry_id INTEGER NOT NULL REFERENCES entries
 CREATE TABLE IF NOT EXISTS log(id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, kind TEXT NOT NULL, summary TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
   size INTEGER NOT NULL DEFAULT 0, undo TEXT NOT NULL DEFAULT '', undone INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS places(entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE, item TEXT NOT NULL, file INTEGER REFERENCES files(id) ON DELETE SET NULL,
+  season INTEGER NOT NULL, episode INTEGER NOT NULL, rank REAL NOT NULL DEFAULT 0, PRIMARY KEY(entry_id, item));
+CREATE TABLE IF NOT EXISTS drives(id TEXT PRIMARY KEY, letter TEXT NOT NULL, label TEXT NOT NULL, total INTEGER NOT NULL, free INTEGER NOT NULL, seen INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS moves(id INTEGER PRIMARY KEY, state TEXT NOT NULL, plan TEXT NOT NULL);
 "#;
+/// Columns that later versions added, as (table, column, definition). Older libraries and backups get them when they are opened.
+const ADDED: &[(&str, &str, &str)] = &[("files", "released", "TEXT NOT NULL DEFAULT ''"), ("entries", "arr", "TEXT NOT NULL DEFAULT ''"), ("entries", "arr_item", "INTEGER NOT NULL DEFAULT 0"), ("entries", "listed", "INTEGER NOT NULL DEFAULT 0")];
+fn migrate(c: &Connection) -> Result<()> {
+    c.execute_batch(SCHEMA)?;
+    for (table, column, def) in ADDED {
+        let there: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)", [table, column], |r| r.get(0))?;
+        if !there { c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {def}"))?; }
+    }
+    Ok(())
+}
 
 pub fn now() -> i64 { chrono::Utc::now().timestamp() }
 
@@ -49,6 +63,7 @@ pub struct Entry {
     // totals over the entry's present files
     pub size: i64, pub duration: f64, pub count: i64, pub watched: i64, pub started: bool, pub added: i64, pub modified: i64, pub last_watched: i64,
     pub online: bool, pub drives: String, pub shortest_left: f64, /** Unfinished files, added up as fractions of one. */ pub partly: f64, pub seasons: i64,
+    /** Which Sonarr or Radarr manages it, and its number there. */ pub arr: String, pub arr_item: i64, /** When its episode list was last fetched. */ pub listed: i64,
 }
 #[allow(dead_code)] // the whole row, used or not
 #[derive(Debug, Clone, Default)]
@@ -56,8 +71,11 @@ pub struct MediaFile {
     pub id: i64, pub entry_id: i64, pub folder_id: i64, pub root: String, pub rel: String, pub size: i64, pub mtime: i64, pub added: i64, pub kind: String,
     pub season: Option<i32>, pub episode: Option<i32>, pub episode_end: Option<i32>, pub title: String, pub year: Option<i32>, pub source: String,
     pub duration: f64, pub info: String, pub position: f64, pub played: f64, pub watched: bool, pub last_watched: i64, pub online: bool,
-    pub plot: String, pub aired: String,
+    pub plot: String, pub aired: String, /** The day a film came out, when it's known. */ pub released: String, /** Where the person put it, for a film or special. */ pub place: Option<Place>,
 }
+/// A spot in a show: after this episode, then by rank among the films and specials that share it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Place { pub season: i32, pub episode: i32, pub rank: f64 }
 impl MediaFile { pub fn path(&self) -> PathBuf { Path::new(&self.root).join(&self.rel) } }
 
 #[derive(Debug, Clone, Default)]
@@ -67,7 +85,7 @@ const ENTRY_SQL: &str = "SELECT e.id,e.tab_id,e.title,e.sort_title,e.year,e.kind
  SUM(f.size),SUM(f.duration),SUM(f.kind!='extra'),SUM(f.watched AND f.kind!='extra'),MAX(f.position>0 OR f.watched),MAX(f.added),MAX(f.mtime),MAX(f.last_watched),
  MAX(d.online),GROUP_CONCAT(DISTINCT substr(d.path,1,2)||CASE WHEN d.label!='' THEN ' '||d.label ELSE '' END),
  COALESCE(MIN(CASE WHEN f.watched=0 AND f.kind!='extra' AND f.duration>0 THEN f.duration-f.position END),MIN(f.duration)),COUNT(DISTINCT CASE WHEN f.season>0 THEN f.season END),
- COALESCE(SUM(CASE WHEN f.watched=0 AND f.kind!='extra' AND f.duration>0 THEN MIN(1.0,f.position/f.duration) END),0.0)
+ COALESCE(SUM(CASE WHEN f.watched=0 AND f.kind!='extra' AND f.duration>0 THEN MIN(1.0,f.position/f.duration) END),0.0),e.arr,e.arr_item,e.listed
  FROM entries e JOIN files f ON f.entry_id=e.id AND f.missing=0 JOIN folders d ON d.id=f.folder_id ";
 
 fn entry(r: &Row) -> rusqlite::Result<Entry> {
@@ -80,17 +98,23 @@ fn entry(r: &Row) -> rusqlite::Result<Entry> {
 /// The columns added up over an entry's files.
 fn totals(e: &mut Entry, r: &Row) -> rusqlite::Result<()> {
     e.size = r.get(21)?; e.duration = r.get(22)?; e.count = r.get(23)?; e.watched = r.get(24)?; e.started = r.get(25)?; e.added = r.get(26)?;
-    e.modified = r.get(27)?; e.last_watched = r.get(28)?; e.online = r.get(29)?; e.drives = r.get(30)?;
-    e.shortest_left = r.get::<_, Option<f64>>(31)?.unwrap_or(0.0); e.seasons = r.get(32)?; e.partly = r.get(33)?;
+    e.modified = r.get(27)?; e.last_watched = r.get(28)?; e.online = r.get(29)?; e.drives = r.get(30)?; #[cfg(debug_assertions)] { e.drives = crate::disks::relabel(std::mem::take(&mut e.drives)); }
+    e.shortest_left = r.get::<_, Option<f64>>(31)?.unwrap_or(0.0); e.seasons = r.get(32)?; e.partly = r.get(33)?; e.arr = r.get(34)?; e.arr_item = r.get(35)?; e.listed = r.get(36)?;
     Ok(())
 }
 const FILE_SQL: &str = "SELECT f.id,f.entry_id,f.folder_id,d.path,f.rel,f.size,f.mtime,f.added,f.kind,f.season,f.episode,f.episode_end,
- COALESCE(NULLIF(p.title,''),f.title),f.year,f.source,f.duration,f.info,f.position,f.played,f.watched,f.last_watched,d.online,COALESCE(p.plot,''),COALESCE(p.aired,'')
+ COALESCE(NULLIF(p.title,''),f.title),f.year,f.source,f.duration,f.info,f.position,f.played,f.watched,f.last_watched,d.online,COALESCE(p.plot,''),COALESCE(p.aired,''),f.released
  FROM files f JOIN folders d ON d.id=f.folder_id LEFT JOIN episodes p ON p.entry_id=f.entry_id AND p.season=f.season AND p.episode=f.episode ";
 fn file(r: &Row) -> rusqlite::Result<MediaFile> {
-    Ok(MediaFile { id: r.get(0)?, entry_id: r.get(1)?, folder_id: r.get(2)?, root: r.get(3)?, rel: r.get(4)?, size: r.get(5)?, mtime: r.get(6)?, added: r.get(7)?,
-        kind: r.get(8)?, season: r.get(9)?, episode: r.get(10)?, episode_end: r.get(11)?, title: r.get(12)?, year: r.get(13)?, source: r.get(14)?, duration: r.get(15)?,
-        info: r.get(16)?, position: r.get(17)?, played: r.get(18)?, watched: r.get(19)?, last_watched: r.get(20)?, online: r.get(21)?, plot: r.get(22)?, aired: r.get(23)? })
+    let mut f = MediaFile { id: r.get(0)?, entry_id: r.get(1)?, folder_id: r.get(2)?, root: r.get(3)?, rel: r.get(4)?, size: r.get(5)?, mtime: r.get(6)?, added: r.get(7)?,
+        kind: r.get(8)?, season: r.get(9)?, episode: r.get(10)?, episode_end: r.get(11)?, title: r.get(12)?, year: r.get(13)?, source: r.get(14)?, ..Default::default() };
+    history(&mut f, r)?;
+    Ok(f)
+}
+/// What is known about a file beyond its name: its length, how far it was watched, and what the lists say.
+fn history(f: &mut MediaFile, r: &Row) -> rusqlite::Result<()> {
+    f.duration = r.get(15)?; f.info = r.get(16)?; f.position = r.get(17)?; f.played = r.get(18)?; f.watched = r.get(19)?; f.last_watched = r.get(20)?;
+    f.online = r.get(21)?; f.plot = r.get(22)?; f.aired = r.get(23)?; f.released = r.get(24)?; Ok(())
 }
 
 impl Db {
@@ -98,10 +122,12 @@ impl Db {
         if let Some(p) = path.parent() { std::fs::create_dir_all(p)?; }
         let c = Connection::open(path)?;
         c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")?;
-        c.execute_batch(SCHEMA)?;
+        migrate(&c)?;
         Ok(Self { c: Arc::new(Mutex::new(c)) })
     }
     pub fn lock(&self) -> MutexGuard<'_, Connection> { self.c.lock() }
+    /// Brings a library that was just copied in, perhaps from an older version, up to date.
+    pub fn upgrade(&self) -> Result<()> { migrate(&self.lock()) }
 
     // ---- settings
     pub fn get(&self, k: &str) -> String {
@@ -168,9 +194,29 @@ impl Db {
         let c = self.lock();
         let mut s = c.prepare_cached(&format!("{FILE_SQL} WHERE f.entry_id=?1 AND f.missing=0
           ORDER BY CASE WHEN f.kind='extra' THEN 3 WHEN f.season=0 THEN 2 WHEN f.kind='movie' THEN 1 ELSE 0 END, f.season, f.episode, f.year, f.rel, f.size DESC"))?;
-        let v = s.query_map([entry], file)?.collect::<Result<_, _>>()?; Ok(v)
+        let mut v: Vec<MediaFile> = s.query_map([entry], file)?.collect::<Result<_, _>>()?;
+        // By file first, so a rename changes nothing; then by name, so a better copy takes the old one's place.
+        let mut s = c.prepare_cached("SELECT item,file,season,episode,rank FROM places WHERE entry_id=?1")?;
+        let places: Vec<(String, Option<i64>, Place)> = s.query_map([entry], |r| Ok((r.get(0)?, r.get(1)?, Place { season: r.get(2)?, episode: r.get(3)?, rank: r.get(4)? })))?.collect::<Result<_, _>>()?;
+        for f in v.iter_mut().filter(|f| !places.is_empty() && crate::order::loose(f)) {
+            let item = crate::order::item(f);
+            f.place = places.iter().find(|p| p.1 == Some(f.id)).or_else(|| places.iter().find(|p| p.0 == item)).map(|p| p.2);
+        }
+        Ok(v)
+    }
+    /// Puts a film or special somewhere in its show, or lets it find its own place again.
+    pub fn place(&self, f: &MediaFile, to: Option<Place>) -> Result<()> {
+        let mut c = self.lock(); let t = c.transaction()?; let item = crate::order::item(f);
+        t.execute("DELETE FROM places WHERE entry_id=?1 AND (item=?2 OR file=?3)", params![f.entry_id, item, f.id])?;
+        if let Some(p) = to { t.execute("INSERT INTO places(entry_id,item,file,season,episode,rank) VALUES(?1,?2,?3,?4,?5,?6)", params![f.entry_id, item, f.id, p.season, p.episode, p.rank])?; }
+        t.commit()?; Ok(())
     }
     pub fn file(&self, id: i64) -> Result<Option<MediaFile>> { Ok(self.lock().query_row(&format!("{FILE_SQL} WHERE f.id=?1"), [id], file).optional()?) }
+    /// Every episode the lists know of, and those that were watched and then deleted.
+    pub fn listing(&self, entry: i64) -> Result<crate::next::Known> { let c = self.lock(); let mut s = c.prepare_cached("SELECT season,episode,aired FROM episodes WHERE entry_id=?1 ORDER BY season,episode")?; let v = s.query_map([entry], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+        let mut s = c.prepare_cached("SELECT season,episode,COALESCE(episode_end,episode) FROM files WHERE entry_id=?1 AND missing=1 AND watched=1 AND season IS NOT NULL AND episode IS NOT NULL")?; let over = s.query_map([entry], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+        Ok(crate::next::Known { rows: v, over })
+    }
     pub fn progress(&self, p: &crate::track::Progress) -> Result<()> {
         // `watched` is only ever added here; un-marking is an explicit user action.
         self.lock().execute("UPDATE files SET position=?2,played=?3,watched=MAX(watched,?4),last_watched=?5 WHERE id=?1", params![p.file, p.position, p.played, p.watched, now()])?; Ok(())
@@ -213,7 +259,25 @@ impl Db {
 /// Every setting's default lives here.
 pub fn default(k: &str) -> &'static str {
     match k {
-        "threshold" => "90", "autoplay" => "1", "skip_specials" => "1", "hide_spoilers" => "1", "scan_on_start" => "1", "sources" => "arr,tmdb,anilist,tvmaze", "glow" => "1", "fullscreen" => "1", "upnext" => "10",
+        "threshold" => "90", "autoplay" => "1", "skip_specials" => "1", "hide_spoilers" => "1", "scan_on_start" => "1", "sources" => "arr,tmdb,anilist,tvmaze", "glow" | "motion" => "1", "fullscreen" => "1", "upnext" => "10",
         "arr_delete" => "0", "sonarr_url" => "http://localhost:8989", "radarr_url" => "http://localhost:7878", "covers" => "176", "volume" => "100", _ => "",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// The tables as version 1.0.5 made them, with a little invented history.
+    const OLD: &str = include_str!("../tests/library-1.0.5.sql");
+    #[test] fn opens_a_1_0_5_library() {
+        let d = std::env::temp_dir().join(format!("vitrine-old-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); std::fs::create_dir_all(&d).unwrap();
+        Connection::open(d.join("v.db")).unwrap().execute_batch(OLD).unwrap();
+        for _ in 0..2 {
+            let db = Db::open(&d.join("v.db")).unwrap();
+            let e = db.entries(None).unwrap(); assert_eq!((e.len(), e[0].title.as_str(), e[0].watched, e[0].count), (1, "The Winter Line", 2, 5));
+            let f = db.files(e[0].id).unwrap(); assert_eq!((f[0].title.as_str(), f[0].aired.as_str(), f[2].position), ("Frost", "2019-01-04", 321.5));
+            assert_eq!((db.get("sonarr_key"), db.logs(9).unwrap().len(), db.tabs().unwrap().len(), db.folders(None).unwrap().len()), ("old-key".into(), 1, 1, 1));
+        }
+        let _ = std::fs::remove_dir_all(d);
     }
 }

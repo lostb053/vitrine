@@ -13,6 +13,7 @@ pub const VIDEO: &[&str] = &["mkv", "mp4", "avi", "m4v", "webm", "ts", "m2ts", "
 pub fn volume(path: &str) -> Option<(i64, String)> {
     use windows::core::HSTRING;
     use windows::Win32::Storage::FileSystem::GetVolumeInformationW;
+    if let Some(p) = crate::disks::pretend_volume(path) { return p.ok(); }
     let root = format!("{}\\", path.get(..2).filter(|r| r.ends_with(':'))?);
     let (mut serial, mut name) = (0u32, [0u16; 261]);
     unsafe { GetVolumeInformationW(&HSTRING::from(root), Some(&mut name), Some(&mut serial), None, None, None).ok()?; }
@@ -61,17 +62,22 @@ fn walk(root: &str) -> (Vec<Seen>, bool) {
     (out, complete)
 }
 
+/// Held while the library is compared with the disk, and while a moved title changes from one to the other.
+pub static COMPARING: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 pub fn scan(db: &Db, only_tab: Option<i64>, mut progress: impl FnMut(&str)) -> Result<Report> {
-    let mut rep = Report::default();
+    let _one = COMPARING.lock(); let mut rep = Report::default();
     let kinds: HashMap<i64, Kind> = db.tabs()?.into_iter().map(|t| (t.id, Kind::from_str(&t.kind))).collect();
     let mut folders = db.folders(only_tab)?;
     for f in &mut folders { locate(f); db.set_folder(f)?; if !f.online { rep.offline += 1; } }
     let online: Vec<_> = folders.into_iter().filter(|f| f.online).collect();
     progress("Looking through folders");
+    // Files in the middle of being moved are left alone until that is over.
+    let moving = crate::moving::in_between(db)?; let settled = |f: &Folder, v: Vec<Seen>| -> Vec<Seen> { if moving.is_empty() { v } else { v.into_iter().filter(|x| !moving.contains(&crate::moving::low(&Path::new(&f.path).join(&x.rel)))).collect() } };
     // One thread per folder; they are usually on different drives.
     let walked: Vec<(Folder, Vec<Seen>, bool)> = std::thread::scope(|s| {
         let hs: Vec<_> = online.into_iter().map(|f| s.spawn(move || { let (v, ok) = walk(&f.path); (f, v, ok) })).collect();
-        hs.into_iter().filter_map(|h| h.join().ok()).collect()
+        hs.into_iter().filter_map(|h| h.join().ok()).map(|(f, v, ok)| { let v = settled(&f, v); (f, v, ok) }).collect()
     });
 
     let mut c = db.lock();
@@ -79,6 +85,7 @@ pub fn scan(db: &Db, only_tab: Option<i64>, mut progress: impl FnMut(&str)) -> R
     let mut fresh: Vec<(&Folder, &Seen)> = vec![];
     for (f, seen, complete) in &walked { fresh.extend(compare(&tx, f, seen, *complete, &mut rep)?.into_iter().map(|x| (f, x))); }
     for (f, x) in fresh { store(&tx, f, x, kinds.get(&f.tab_id).copied().unwrap_or(Kind::Mixed), &mut rep)?; }
+    crate::order::settle(&tx)?;
     tx.commit()?;
     drop(c);
     db.prune()?;
@@ -191,5 +198,5 @@ pub fn reparse(db: &Db, tab: i64) -> Result<()> {
         tx.execute("UPDATE entries SET kind=?2,tried=0 WHERE id=?1 AND match!='manual'", params![e, p.entry_kind])?;
         tx.execute("UPDATE files SET entry_id=?2,kind=?3,season=?4,episode=?5,episode_end=?6,title=?7,year=?8,source=?9 WHERE id=?1", params![id, e, p.file_kind, p.season, p.episode, p.episode_end, p.title, p.file_year, p.source])?;
     }
-    tx.commit()?; drop(c); db.prune()
+    crate::order::settle(&tx)?; tx.commit()?; drop(c); db.prune()
 }

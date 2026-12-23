@@ -1,6 +1,7 @@
 //! One viewing session: builds the queue, runs embedded mpv, records progress, serves seek thumbnails.
 use crate::db::{Db, Entry, MediaFile};
 use crate::mpv::{Event, Mpv};
+use crate::order;
 use crate::track::Tracker;
 use anyhow::{bail, Result};
 use parking_lot::Mutex;
@@ -19,55 +20,41 @@ pub fn label(f: &MediaFile) -> String {
     }
 }
 
-/// Everything "Play" lines up: seasons in order, films slotted in by release year, one version of each episode.
+/// Everything "Play" lines up, in watching order, with one copy of each. Specials nobody placed can be left out.
 pub fn queue(files: &[MediaFile], start: Option<i64>, specials: bool) -> (Vec<MediaFile>, usize) {
     let chosen = files.iter().find(|f| Some(f.id) == start);
     if let Some(f) = chosen { if f.kind == "extra" { return (vec![f.clone()], 0); } }
+    let specials = specials || chosen.is_some_and(order::special); let show = files.iter().any(|f| f.kind == "episode");
     let mut q: Vec<MediaFile> = vec![];
-    for f in files.iter().filter(|f| f.online && f.kind != "extra") {
-        let special = f.season == Some(0);
-        if special && !specials && !chosen.is_some_and(|c| c.season == Some(0)) { continue; }
-        if f.kind == "episode" {
-            if let Some(i) = q.iter().position(|x| x.kind == "episode" && x.season == f.season && x.episode == f.episode) {
-                if Some(f.id) == start { q[i].clone_from(f); }
-                continue;
-            }
-        }
-        if f.kind == "movie" {
-            // After the last season that had aired by the film's year.
-            let yr = |x: &MediaFile| x.aired.get(..4).and_then(|y| y.parse::<i32>().ok());
-            if let (Some(y), Some(last)) = (f.year, q.iter().rposition(|x| x.kind == "episode")) {
-                if let Some(s) = q[..=last].iter().filter(|x| yr(x).is_some_and(|a| a <= y)).filter_map(|x| x.season).max() {
-                    if let Some(i) = q.iter().rposition(|x| x.season == Some(s) || (x.kind == "movie" && x.year <= f.year)) { q.insert(i + 1, f.clone()); continue; }
-                }
-            }
-        }
-        q.push(f.clone());
+    for f in order::line(files).into_iter().map(|s| s.f).filter(|f| f.online) {
+        if order::special(f) && !specials && f.place.is_none() { continue; }
+        match q.iter_mut().find(|x| show && order::same(x, f)) { Some(x) => if Some(f.id) == start { x.clone_from(f); }, None => q.push(f.clone()) }
     }
     let at = start.and_then(|s| q.iter().position(|f| f.id == s)).unwrap_or_else(|| resume_point(&q));
     (q, at)
 }
 
+/// What was watched last, wholly or in part.
+pub fn latest(q: &[MediaFile]) -> Option<usize> { q.iter().enumerate().filter(|(_, f)| f.last_watched > 0 && (f.watched || f.position > 0.0)).max_by_key(|(i, f)| (f.last_watched, *i)).map(|x| x.0) }
 /// Where "Continue" goes: the half-watched file touched last, else the one after the last watched, else the start.
 pub fn resume_point(q: &[MediaFile]) -> usize {
-    let latest = q.iter().enumerate().filter(|(_, f)| f.last_watched > 0 && (f.watched || f.position > 0.0)).max_by_key(|(i, f)| (f.last_watched, *i));
-    match latest {
-        Some((i, f)) if !f.watched => i,
-        Some((i, _)) => (i + 1..q.len()).chain(0..i).find(|n| !q[*n].watched).unwrap_or(0),
+    match latest(q) {
+        Some(i) if !q[i].watched => i,
+        Some(i) => (i + 1..q.len()).chain(0..i).find(|n| !q[*n].watched).unwrap_or(0),
         None => q.iter().position(|f| !f.watched).unwrap_or(0),
     }
 }
 
 pub enum Signal { Fullscreen(bool), Window(String), Playing, Closed(Option<String>) }
 
-pub struct Player { mpv: Mpv, thumbs: Arc<Mutex<Option<Thumbs>>>, closing: Arc<AtomicBool>, state: Arc<Mutex<State>>, db: Db }
+pub struct Player { mpv: Mpv, thumbs: Arc<Mutex<Option<Thumbs>>>, closing: Arc<AtomicBool>, state: Arc<Mutex<State>>, db: Db, /** Its files stay where they are until this is gone. */ _here: crate::moving::Watching }
 struct State { track: Tracker, queue: Vec<MediaFile>, speed: f64, loaded: bool, seen_any: bool, entry: i64, error: Option<String> }
 
 pub struct Setup<'a> { pub exe: &'a Path, pub config: &'a Path, pub cache: &'a Path, pub wid: isize, pub extra: Vec<String>, /** The app itself is full screen. */ pub full: bool }
 
 impl Player {
     pub fn play(db: &Db, set: Setup, entry: &Entry, start: Option<i64>, from_start: bool, signal: impl Fn(Signal) + Send + Sync + 'static) -> Result<Self> {
-        let files = db.files(entry.id)?;
+        let here = crate::moving::watching(entry.id); let files = db.files(entry.id)?;
         if let Some(f) = files.iter().find(|f| Some(f.id) == start) { if !f.online { bail!("The drive with this file is not connected."); } }
         let (q, at) = queue(&files, start, !db.on("skip_specials"));
         if q.is_empty() { bail!("Nothing to play. The drive may not be connected."); }
@@ -77,26 +64,11 @@ impl Player {
         let (tx, rx) = crossbeam_channel::unbounded::<f64>();
         let signal = Arc::new(signal);
 
-        let mut extra = set.extra.clone();
-        extra.push(format!("--volume={}", db.num("volume").clamp(0.0, 400.0)));
-        if !entry.alang.is_empty() { extra.push(format!("--alang={}", entry.alang)); }
-        if entry.slang == "no" { extra.push("--sid=no".into()); } else if !entry.slang.is_empty() { extra.push(format!("--slang={}", entry.slang)); }
-        if set.full { extra.push("--fullscreen=yes".into()); }
-        if !db.on("autoplay") { extra.push("--keep-open=always".into()); }
-
         let (st, d, sg, cl) = (state.clone(), db.clone(), signal.clone(), closing.clone());
-        let mpv = Mpv::start(set.exe, set.config, Some(set.wid), &extra, move |e| on_event(e, &st, &d, &*sg, &cl, &tx))?;
+        let mpv = Mpv::start(set.exe, set.config, Some(set.wid), &options(db, &set, entry), move |e| on_event(e, &st, &d, &*sg, &cl, &tx))?;
 
-        let c = entry.color; let bgr = format!("{:02X}{:02X}{:02X}", c & 255, (c >> 8) & 255, (c >> 16) & 255);
-        let items: Vec<Value> = q.iter().map(|f| json!({"label": label(f), "title": if f.title.is_empty() && f.kind != "episode" { stem(f) } else { f.title.clone() }, "show": entry.title, "season": f.season.unwrap_or(-1), "dur": f.duration, "watched": f.watched})).collect();
-        mpv.set("user-data/vitrine", json!({"queue": items, "accent": if c == 0 { "BFD68F".into() } else { bgr }, "upnext": db.num("upnext"), "autoplay": db.on("autoplay"), "full": set.full}))?;
-        for (i, f) in q.iter().enumerate() {
-            let mut o = serde_json::Map::new();
-            o.insert("force-media-title".into(), json!(format!("{} \u{2013} {}", entry.title, label(f))));
-            if f.position > 5.0 && !(from_start && i == at) { o.insert("start".into(), json!(format!("{:.2}", f.position))); }
-            mpv.cmd(json!({"name": "loadfile", "url": f.path().to_string_lossy(), "flags": "append", "options": o}))?;
-        }
-        mpv.set("playlist-pos", json!(at))?;
+        mpv.set("user-data/vitrine", overlay(db, entry, &files, &q, set.full)?)?;
+        load(&mpv, entry, &q, at, from_start)?;
 
         // Thumbnails are fetched on their own thread; only the newest request matters.
         let (th, m2, st2, exe, cache) = (thumbs.clone(), mpv.clone(), state.clone(), set.exe.to_path_buf(), set.cache.to_path_buf());
@@ -109,7 +81,7 @@ impl Player {
                 let _ = m2.cmd(json!(["script-message-to", "vitrine", "vitrine-thumb-ready", w.to_string(), h.to_string(), p.to_string_lossy()]));
             } }
         });
-        Ok(Self { mpv, thumbs, closing, state, db: db.clone() })
+        Ok(Self { mpv, thumbs, closing, state, db: db.clone(), _here: here })
     }
     #[cfg(debug_assertions)] pub fn mpv(&self) -> &Mpv { &self.mpv }
     /// Saves where we are, then stops mpv.
@@ -120,6 +92,34 @@ impl Player {
         self.mpv.quit();
         self.thumbs.lock().take();
     }
+}
+/// What mpv is started with besides its config files.
+fn options(db: &Db, set: &Setup, entry: &Entry) -> Vec<String> {
+    let mut extra = set.extra.clone();
+    extra.push(format!("--volume={}", db.num("volume").clamp(0.0, 400.0)));
+    if !entry.alang.is_empty() { extra.push(format!("--alang={}", entry.alang)); }
+    if entry.slang == "no" { extra.push("--sid=no".into()); } else if !entry.slang.is_empty() { extra.push(format!("--slang={}", entry.slang)); }
+    if set.full { extra.push("--fullscreen=yes".into()); }
+    if !db.on("autoplay") { extra.push("--keep-open=always".into()); }
+    extra
+}
+/// What the controls on the video show: the queue, and how it should look.
+fn overlay(db: &Db, entry: &Entry, files: &[MediaFile], q: &[MediaFile], full: bool) -> Result<Value> {
+    let c = entry.color; let bgr = format!("{:02X}{:02X}{:02X}", c & 255, (c >> 8) & 255, (c >> 16) & 255);
+    let gaps = crate::next::gaps(files, &db.listing(entry.id)?, !db.on("skip_specials"), q);
+    let left = |g: &Option<crate::next::Gap>| match g { Some(crate::next::Gap::Missing(c, _)) => format!("{c} missing"), Some(crate::next::Gap::Away(c, _)) => format!("{c} unplugged"), None => String::default() };
+    let items: Vec<Value> = q.iter().zip(&gaps).map(|(f, g)| json!({"gap": left(g), "label": label(f), "title": if f.title.is_empty() && f.kind != "episode" { stem(f) } else { f.title.clone() }, "show": entry.title, "season": f.season.unwrap_or(-1), "dur": f.duration, "watched": f.watched})).collect();
+    Ok(json!({"queue": items, "accent": if c == 0 { "BFD68F".into() } else { bgr }, "upnext": db.num("upnext"), "autoplay": db.on("autoplay"), "full": full}))
+}
+/// Lines the files up in mpv and starts at one of them.
+fn load(mpv: &Mpv, entry: &Entry, q: &[MediaFile], at: usize, from_start: bool) -> Result<()> {
+    for (i, f) in q.iter().enumerate() {
+        let mut o = serde_json::Map::new();
+        o.insert("force-media-title".into(), json!(format!("{} \u{2013} {}", entry.title, label(f))));
+        if f.position > 5.0 && !(from_start && i == at) { o.insert("start".into(), json!(format!("{:.2}", f.position))); }
+        mpv.cmd(json!({"name": "loadfile", "url": f.path().to_string_lossy(), "flags": "append", "options": o}))?;
+    }
+    mpv.set("playlist-pos", json!(at))
 }
 fn stem(f: &MediaFile) -> String { Path::new(&f.rel).file_stem().map(|s| s.to_string_lossy().into()).unwrap_or_default() }
 
@@ -224,6 +224,9 @@ mod tests {
         let v = vec![f(1, 1, 1, true, ""), f(2, 1, 2, true, ""), f(3, 2, 1, false, ""), f(4, 0, 1, false, "")];
         let (q, at) = queue(&v, None, false); assert_eq!((q.len(), at), (3, 2));
         let (q, at) = queue(&v, Some(4), false); assert_eq!((q.len(), q[at].id), (4, 4));
+        // A special that was given a place plays there, whatever the setting says.
+        let mut v = v; v[3].place = Some(crate::db::Place { season: 1, episode: 2, rank: 0.0 });
+        let (q, at) = queue(&v, None, false); assert_eq!((q.iter().map(|f| f.id).collect::<Vec<_>>(), at), (vec![1, 2, 4, 3], 2));
     }
     #[test] fn half_watched_wins() { let mut v = vec![f(1, 1, 1, true, ""), f(2, 1, 2, false, ""), f(3, 1, 3, false, "")]; v[2].position = 60.0; v[2].last_watched = 99; assert_eq!(queue(&v, None, false).1, 2); }
     #[test] fn film_goes_after_last_aired_season() {
