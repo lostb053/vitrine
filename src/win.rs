@@ -113,6 +113,11 @@ pub fn mpv_window() -> Option<isize> {
     (out != 0).then_some(out)
 }
 
+/// Windows' own Videos folder, wherever it was moved to.
+pub fn videos() -> Option<std::path::PathBuf> {
+    use windows::Win32::{System::Com::CoTaskMemFree, UI::Shell::{FOLDERID_Videos, SHGetKnownFolderPath, KF_FLAG_DEFAULT}};
+    unsafe { let p = SHGetKnownFolderPath(&FOLDERID_Videos, KF_FLAG_DEFAULT, None).ok()?; let s = p.to_string().ok(); CoTaskMemFree(Some(p.0 as _)); s.map(Into::into) }
+}
 /// Gives mpv the real keyboard focus so input.conf and scripts behave exactly as in standalone mpv.
 pub fn focus_player() -> bool {
     let h = HOST.load(Ordering::Relaxed);

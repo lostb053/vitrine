@@ -99,8 +99,16 @@ fn daily_backup(cx: &Cx) {
 }
 /// The window is about to close. A move on its way is asked about first.
 fn closing() -> slint::CloseRequestResponse {
-    if ui(|u| { let ask = moving::now().is_some() && !matches!(u.pending, Pending::Quit); if ask { let more = if moving::copied() > 0 { " What is copied already is finished the next time Vitrine opens." } else { "" };
-        u.ask("confirm", "Stop the move and close?", &format!("A title is on its way to another drive. Closing stops that. Nothing is lost: it stays complete where it was.{more}"), "", "Stop and close", Pending::Quit); } ask }) == Some(true) { return slint::CloseRequestResponse::KeepWindowShown; }
+    if ui(|u| {
+        if matches!(u.pending, Pending::Quit) { return false; }
+        let (what, why, yes) = if moving::now().is_some() {
+            let more = if moving::copied() > 0 { " What is copied already is finished the next time Vitrine opens." } else { "" };
+            ("Stop the move and close?", format!("A title is on its way to another drive. Closing stops that. Nothing is lost: it stays complete where it was.{more}"), "Stop and close")
+        } else if crate::scenes::busy() { ("Close now?", "A scene is still being saved. If you close now, you'll have to mark it again.".into(), "Close") } else { return false };
+        // The question would be behind the video.
+        if u.player.is_some() { u.stop(None); }
+        u.ask("confirm", what, &why, "", yes, Pending::Quit); true
+    }) == Some(true) { return slint::CloseRequestResponse::KeepWindowShown; }
     ui(|u| if let Some(p) = u.player.take() { p.close(); }); let _ = slint::quit_event_loop(); slint::CloseRequestResponse::HideWindow
 }
 
@@ -297,21 +305,27 @@ impl Ui {
         let first = if from == player::From::Start && file.is_none() { player::queue(&d.files(e.id).unwrap_or_default(), None, false).0.first().map(|f| f.id) } else { file };
         let paths = self.cx.paths.clone(); let full = self.app.get_full();
         std::thread::spawn(move || {
-            let r = Player::play(&d, player::Setup { exe: &exe, config: &paths.config(), cache: &paths.cache(), wid: host, extra: vec![], full }, &e, first, from, |s| later(move |u| match s {
-                Signal::Playing => { win::focus_player(); u.match_screen(); }
-                Signal::Window(a) => u.window(&a),
-                Signal::Fullscreen(b) => { u.filled = b; u.match_screen(); u.app.window().set_fullscreen(b); if !b && std::mem::take(&mut u.unsized_yet) { u.app.window().set_size(slint::LogicalSize::new(1280.0, 800.0)); } Timer::single_shot(Duration::from_millis(80), || { win::focus_player(); }); }
-                Signal::Closed(err) => u.stop(err),
-            }));
+            let r = Player::play(&d, player::Setup { exe: &exe, config: &paths.config(), cache: &paths.cache(), wid: host, extra: vec![], full }, &e, first, from, |s| later(move |u| u.heard(s)));
             later(move |u| match r { Ok(p) => { if u.app.get_playing() { u.player = Some(Arc::new(p)); win::focus_player(); u.match_screen(); } else { std::thread::spawn(move || p.close()); } } Err(e) => { note(&format!("play: {e:#}")); u.stop(Some(e.to_string())); } });
         });
     }
-    /// Lets the screen follow the film for as long as the video fills it.
     /// What this screen can't do, for the page about video.
     fn lacks(&self, section: i32) -> (bool, bool) { if section != 4 { return (false, false); } win::slint_hwnd(self.app.window()).and_then(screen::here).map_or((false, false), |s| screen::lacks(&s)) }
+    /// Lets the screen follow the film for as long as the video fills it.
     fn match_screen(&self) {
         let (d, w) = (&self.cx.db, self.app.window()); let f = screen::Follow { rate: d.on("screen_rate"), hdr: d.on("screen_hdr") };
         match (&self.player, win::slint_hwnd(w).and_then(screen::here)) { (Some(p), Some(s)) if self.filled && (f.rate || f.hdr) => self.screen.follow(s, p.mpv().clone(), f), _ => self.screen.rest() }
+    }
+    /// What the player has to say.
+    fn heard(&mut self, s: player::Signal) {
+        match s {
+            Signal::Playing => { win::focus_player(); self.match_screen(); }
+            Signal::Window(a) => self.window(&a),
+            Signal::Fullscreen(b) => { self.filled = b; self.match_screen(); self.app.window().set_fullscreen(b); if !b && std::mem::take(&mut self.unsized_yet) { self.app.window().set_size(slint::LogicalSize::new(1280.0, 800.0)); } Timer::single_shot(Duration::from_millis(80), || { win::focus_player(); }); }
+            Signal::Note(t) => self.say(&t),
+            Signal::Scene => if let Some(p) = crate::scenes::last() { explore(&p, true); },
+            Signal::Closed(err) => self.stop(err),
+        }
     }
     fn set_full(&mut self, on: bool) {
         self.app.set_full(on); self.app.window().set_fullscreen(on);
@@ -547,11 +561,20 @@ impl Ui {
             "restore" if moving::now().is_some() => self.say(NOT_NOW),
             "restore" => { let dir = p.backups(); std::thread::spawn(move || if let Some(f) = rfd::FileDialog::new().set_directory(dir).add_filter("Vitrine backup", &["db"]).pick_file() { later(move |u| u.ask("confirm", "Restore this backup?", &format!("{} replaces the current library, watch history and settings. Today's state is backed up first.", f.file_name().unwrap_or_default().to_string_lossy()), "", "Restore", Pending::Restore(f.clone()))); }); }
             "open-data" => explore(&p.data, false), "open-config" => explore(&p.config(), false),
+            "scenes-dir" => self.choose_scenes(),
             "lines-all" => self.read_older(),
             "lines-clear" => self.ask("confirm", "Clear the lines?", "The lines kept so far are removed from this PC. What you watch from now on is still read, unless you turn that off.", "", "Clear", Pending::Lines),
             "reset-config" => self.ask("confirm", "Reset the player?", "Player files and the player options in Settings go back to their defaults. Your current files are kept in the backups folder.", "", "Reset player", Pending::Reset),
             _ => {}
         }
+    }
+    /// Another folder for saved scenes.
+    fn choose_scenes(&self) {
+        let d = self.db(); let now = crate::scenes::folder(&d); let from = now.ancestors().find(|p| p.is_dir()).map(std::path::Path::to_path_buf).unwrap_or_default();
+        std::thread::spawn(move || if let Some(f) = rfd::FileDialog::new().set_title("Choose a folder for saved scenes").set_directory(from).pick_folder() {
+            let r = crate::scenes::unfit(&d, &f).and_then(|no| if no { Err(anyhow::anyhow!("That folder has titles in it. Choose one that's only for scenes.")) } else { d.put("scenes_dir", &f.to_string_lossy()) });
+            later(move |u| if u.ok(r).is_some() && u.app.get_page() == "settings" { let i = u.app.get_section(); u.section(i); });
+        });
     }
     /// The buttons of the Sonarr and Radarr settings.
     fn act_arr(&mut self, k: &str) {

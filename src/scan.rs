@@ -43,12 +43,13 @@ pub struct Report { pub new: usize, pub moved: usize, pub gone: usize, pub offli
 
 struct Seen { rel: String, size: i64, mtime: i64, added: i64 }
 
+/// `scenes`: the folder with saved scenes, which aren't titles.
 /// None if any part of the tree was unreadable, because then absence proves nothing.
-fn walk(root: &str) -> (Vec<Seen>, bool) {
+fn walk(root: &str, scenes: &str) -> (Vec<Seen>, bool) {
     let (mut out, mut complete) = (vec![], true);
     for e in walkdir::WalkDir::new(root).follow_links(false).into_iter().filter_entry(|e| {
         let n = e.file_name().to_string_lossy();
-        e.depth() == 0 || !(n.starts_with('.') || n.eq_ignore_ascii_case("$RECYCLE.BIN") || n.eq_ignore_ascii_case("System Volume Information"))
+        e.depth() == 0 || !(n.starts_with('.') || n.eq_ignore_ascii_case("$RECYCLE.BIN") || n.eq_ignore_ascii_case("System Volume Information") || crate::moving::low(e.path()) == scenes)
     }) {
         let Ok(e) = e else { complete = false; continue };
         if !e.file_type().is_file() { continue; }
@@ -75,8 +76,9 @@ pub fn scan(db: &Db, only_tab: Option<i64>, mut progress: impl FnMut(&str)) -> R
     // Files in the middle of being moved are left alone until that is over.
     let moving = crate::moving::in_between(db)?; let settled = |f: &Folder, v: Vec<Seen>| -> Vec<Seen> { if moving.is_empty() { v } else { v.into_iter().filter(|x| !moving.contains(&crate::moving::low(&Path::new(&f.path).join(&x.rel)))).collect() } };
     // One thread per folder; they are usually on different drives.
+    let scenes = crate::moving::low(&crate::scenes::folder(db)); let scenes = &scenes;
     let walked: Vec<(Folder, Vec<Seen>, bool)> = std::thread::scope(|s| {
-        let hs: Vec<_> = online.into_iter().map(|f| s.spawn(move || { let (v, ok) = walk(&f.path); (f, v, ok) })).collect();
+        let hs: Vec<_> = online.into_iter().map(|f| s.spawn(move || { let (v, ok) = walk(&f.path, scenes); (f, v, ok) })).collect();
         hs.into_iter().filter_map(|h| h.join().ok()).map(|(f, v, ok)| { let v = settled(&f, v); (f, v, ok) }).collect()
     });
 

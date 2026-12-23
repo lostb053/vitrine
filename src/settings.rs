@@ -56,6 +56,7 @@ pub fn rows(db: &Db, section: i32, mpv: &str, lacks: (bool, bool)) -> Vec<crate:
             tog("autoplay", "Continue to the next episode", "Play lines up the whole show, in order."),
             num("upnext", "Next episode card", "How long before the end it appears.", "seconds"),
             tog("stings", "Scenes in the credits", "Says so near the end of a film that has one. Needs a TMDB key."),
+            btn("scenes-dir", "Saved scenes", &format!("Press C while watching to mark where a scene starts, and again where it ends. Scenes go to {}.", crate::scenes::folder(db).display()), "Change folder"),
             num("threshold", "Counts as watched at", "Skipping to the end doesn't count.", "percent"),
             tog("skip_specials", "Leave specials out of the queue", ""),
             choice("mpv.speed", "Normal speed", "", g("mpv.speed"), &[("1×", "1"), ("1.25×", "1.25"), ("1.5×", "1.5"), ("2×", "2")]),
