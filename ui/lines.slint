@@ -73,7 +73,7 @@ export component LinesView inherits Rectangle {
         list := VerticalLayout { width: root.wide; alignment: start;
             for h[i] in Said.hits: Hit { h: h; nth: i; go => { Said.play(i); } over => { Said.hot = i; }
                 property <bool> mine: Said.hot == i; changed mine => { if (self.mine) { root.hot-h = self.height; root.hot-y = self.y; } } } } }
-    if Said.hits.length == 0: VerticalLayout { x: (parent.width - self.width) / 2; y: 236px; width: min(root.wide, 560px); spacing: 18px; alignment: start;
+    if Said.hits.length == 0: VerticalLayout { x: (parent.width - self.width) / 2; y: 236px; width: min(root.wide, 640px); spacing: 18px; alignment: start;
         Label { text: Said.empty; horizontal-alignment: center; wrap: word-wrap; color: T.dim; font-size: 15px; }
         if Said.older && f.text == "": HorizontalLayout { alignment: center; Btn { text: "Read what I've watched so far"; clicked => { Said.read-older(); f.grab(); } } } }
     // the placard

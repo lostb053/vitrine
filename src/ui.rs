@@ -428,8 +428,8 @@ impl Ui {
             Pending::Delete(jobs, what) => { self.run_delete(jobs, what); return; }
             Pending::Rename(id) => { let n = self.app.get_dlg_input().trim().to_string(); if let Ok(Some(f)) = d.file(id) { let r = ops::rename(&d, &f, &n); if self.ok(r).is_none() { self.pending = Pending::Rename(id); return; } self.say("Renamed."); } }
             Pending::Place(id) => if !self.order_after(id) { self.pending = Pending::Place(id); return; },
-            Pending::Tab(id) => { let n = self.tabs.iter().find(|t| t.id == id).map(|t| t.name.clone()).unwrap_or_default(); let r = d.remove_tab(id); if self.ok(r).is_some() { let _ = d.log("Removed", &format!("Shelf {n}"), "Files on disk were not touched.", 0, ""); } }
-            Pending::Folder(id) => { let n = d.folders(None).unwrap_or_default().into_iter().find(|f| f.id == id).map(|f| f.path).unwrap_or_default(); let r = d.remove_folder(id); if self.ok(r).is_some() { let _ = d.log("Removed", &format!("Folder {n} from its shelf"), "Files on disk were not touched.", 0, ""); } }
+            Pending::Tab(id) => self.drop_tab(id),
+            Pending::Folder(id) => self.drop_folder(id),
             Pending::Move(mut p) => { if !(self.app.get_dlg_arr_offer() && self.app.get_dlg_arr()) { p.tell = None; } self.run_move(*p); }
             Pending::Play(id) => self.play(Some(id), false),
             Pending::Arr(id) => { let r = arr::remove(&d, &id); self.ok(r); self.section(7); }
@@ -443,6 +443,8 @@ impl Ui {
         }
         self.app.set_dialog("".into()); self.changed(); self.app.invoke_focus_shelf();
     }
+    fn drop_tab(&mut self, id: i64) { let d = self.db(); let n = self.tabs.iter().find(|t| t.id == id).map(|t| t.name.clone()).unwrap_or_default(); let r = d.remove_tab(id); if self.ok(r).is_some() { let _ = d.log("Removed", &format!("Shelf {n}"), "Files on disk were not touched.", 0, ""); } }
+    fn drop_folder(&mut self, id: i64) { let d = self.db(); let n = d.folders(None).unwrap_or_default().into_iter().find(|f| f.id == id).map(|f| f.path).unwrap_or_default(); let r = d.remove_folder(id); if self.ok(r).is_some() { let _ = d.log("Removed", &format!("Folder {n} from its shelf"), "Files on disk were not touched.", 0, ""); } }
     /// Looks for a newer Vitrine and asks before doing anything with it.
     fn find_update(&mut self) {
         self.say("Checking…");
@@ -793,7 +795,7 @@ fn drive_input(x: &App, g: &dyn Fn(usize) -> String, l: &str) -> bool {
         // "press x y", "move x y" and "release x y" drag things about, step by step.
         "press" | "move" | "release" => { let p: Vec<f32> = l.split(' ').skip(1).filter_map(|v| v.parse().ok()).collect(); let position = slint::LogicalPosition::new(p[0], p[1]); let button = slint::platform::PointerEventButton::Left;
             x.window().dispatch_event(match g(0).as_str() { "press" => slint::platform::WindowEvent::PointerPressed { position, button }, "move" => slint::platform::WindowEvent::PointerMoved { position }, _ => slint::platform::WindowEvent::PointerReleased { position, button } }); }
-        "down" | "up" => { let text: SharedString = match g(1).as_str() { "ctrl" => slint::platform::Key::Control.into(), "shift" => slint::platform::Key::Shift.into(), "del" => slint::platform::Key::Delete.into(), "tab" => slint::platform::Key::Tab.into(), "enter" => slint::platform::Key::Return.into(), "left" => slint::platform::Key::LeftArrow.into(), "right" => slint::platform::Key::RightArrow.into(), "esc" => slint::platform::Key::Escape.into(), "above" => slint::platform::Key::UpArrow.into(), "below" => slint::platform::Key::DownArrow.into(), "next" => slint::platform::Key::PageDown.into(), k => k.into() };
+        "down" | "up" => { let text: SharedString = match g(1).as_str() { "ctrl" => slint::platform::Key::Control.into(), "shift" => slint::platform::Key::Shift.into(), "del" => slint::platform::Key::Delete.into(), "tab" => slint::platform::Key::Tab.into(), "enter" => slint::platform::Key::Return.into(), "left" => slint::platform::Key::LeftArrow.into(), "right" => slint::platform::Key::RightArrow.into(), "esc" => slint::platform::Key::Escape.into(), "space" => " ".into(), "above" => slint::platform::Key::UpArrow.into(), "below" => slint::platform::Key::DownArrow.into(), "next" => slint::platform::Key::PageDown.into(), k => k.into() };
             x.window().dispatch_event(if g(0) == "down" { slint::platform::WindowEvent::KeyPressed { text } } else { slint::platform::WindowEvent::KeyReleased { text } }); }
         _ => return false,
     }

@@ -72,15 +72,17 @@ pub fn week(db: &Db, first: NaiveDate, now: i64) -> Result<Week> {
         let part = Part { code: file.map_or_else(|| format!("S{} E{}", r.season, r.episode), File::code), title: r.title.clone(), state }; let day = (r.day - first).num_days() as usize;
         match out.spaces.iter_mut().find(|s| s.entry == r.entry && s.day == day) { Some(s) => { s.at = s.at.min(r.at).or(r.at); s.parts.push(part); } None => out.spaces.push(Space { entry: r.entry, day, at: r.at, came: false, parts: vec![part] }) }
     }
-    // Everything else that came in: older episodes, films, and files the list has no place for.
+    for s in arrivals(&files, first, (from, to), &used) { if out.spaces.iter().filter(|o| o.came && o.day == s.day).count() < MOST { out.spaces.push(s); } else { out.more[s.day] += 1; } }
+    out.spaces.sort_by_key(|s| (s.day, s.came, s.at.unwrap_or(i64::MAX), s.entry)); Ok(out)
+}
+/// Everything else that came in, newest first: older episodes, films, and files the list has no place for.
+fn arrivals(files: &HashMap<i64, Vec<File>>, first: NaiveDate, (from, to): (i64, i64), used: &[i64]) -> Vec<Space> {
     let mut came: Vec<Space> = vec![]; let mut ids: Vec<&i64> = files.keys().collect(); ids.sort_unstable();
     for id in ids { for f in files[id].iter().filter(|f| !f.missing && f.added >= from && f.added < to && !used.contains(&f.id)) {
         let day = (local(f.added).date_naive() - first).num_days().clamp(0, 6) as usize; let part = Part { code: f.code(), title: f.title.clone(), state: f.state() };
         match came.iter_mut().find(|s| s.entry == *id && s.day == day) { Some(s) => { s.at = s.at.min(Some(f.added)); s.parts.push(part); } None => came.push(Space { entry: *id, day, at: Some(f.added), came: true, parts: vec![part] }) }
     } }
-    came.sort_by_key(|s| std::cmp::Reverse(s.at));
-    for s in came { if out.spaces.iter().filter(|o| o.came && o.day == s.day).count() < MOST { out.spaces.push(s); } else { out.more[s.day] += 1; } }
-    out.spaces.sort_by_key(|s| (s.day, s.came, s.at.unwrap_or(i64::MAX), s.entry)); Ok(out)
+    came.sort_by_key(|s| std::cmp::Reverse(s.at)); came
 }
 /// When the page has to be drawn again although nothing changed: at the next hour something is shown, or at midnight.
 pub fn next_change(w: &Week, now: i64) -> i64 {
