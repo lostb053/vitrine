@@ -26,7 +26,11 @@ To update, open **Settings > Updates and backup** and choose **Check for updates
 - View covers, or spines whose thickness shows runtime or size.
 - "I have 45 minutes" dims everything that doesn't fit.
 - Unplugged drives stay on the shelf behind frosted glass. Drives are recognised by volume, not letter.
+- **This week** shows, day by day, which episodes came in, which are still to come, and which ones you don't have.
+- **Find a line** (Ctrl+L) searches what was said in everything you've watched and plays it from there. Lines come from the subtitles and stay on your PC. Subtitles that are pictures can't be searched.
 - **Drives** shows every drive as a cabinet: how full it is, what is on it, and when an unplugged one was last seen.
+
+![One week as seven lit columns, with what came in and what is still to come](assets/pictures/week.webp)
 
 **Matching**
 - Titles come from Sonarr and Radarr if you use them, then TMDB, AniList and TVmaze. You can change that order in **Settings > Library**.
@@ -39,12 +43,15 @@ To update, open **Settings > Updates and backup** and choose **Check for updates
 - When the next episode is missing or on an unplugged drive, Vitrine says so and offers the next one that is there.
 - Every episode is tracked separately. Skipping to the end doesn't count as watching.
 - `[` and `]` change the speed in steps of 0.1.
+- Press C where a scene starts and again where it ends, and it's saved as a video with the sound and subtitles you had on. Scenes go to `Videos\Vitrine` unless you choose another folder.
+- A small card says when a film has a scene during or after the credits. This needs a TMDB key.
+- In full screen, the screen's refresh rate can follow the film, and HDR can be turned on for HDR films. Both are in **Settings > Video** and off at first.
 - Seek thumbnails, chapters, skip intro (when the file's chapters mark it), and audio and subtitle languages remembered per show.
 
 ![A show with its films and specials in watching order](assets/pictures/show.webp)
 
 **Looking after files**
-- Drag a title to another drive to move it. Vitrine copies everything, reads the copies back to check them, and only then removes the originals. You can cancel at any time, and an unplugged drive or a crash half way loses nothing.
+- Drag a title to another drive to move it. Vitrine copies everything, reads the copies back to check them, and only then removes the originals. If you move several, the originals stay until all are copied, so you can still take one back. You can cancel at any time, and an unplugged drive or a crash half way loses nothing.
 - Delete and rename from the app, one title or many: Ctrl-click or Shift-click to select, or right-click for a menu. Deletes go to the Recycle Bin, and you are warned when Windows can't keep a file there.
 - An activity log records each change, with undo where possible.
 
@@ -84,7 +91,7 @@ $crt = & $vswhere -latest -products * -find "VC\Redist\MSVC\*\x64\Microsoft.VC*.
 ISCC.exe /DExe="<full path to vitrine.exe>" /DOut="<output folder>" /DCrt="$crt" installer.iss
 ```
 
-GitHub Actions runs the same steps on every pull request. To publish a release, set the version in `Cargo.toml`, run `cargo build` so `Cargo.lock` follows, commit, then push a matching tag such as `v1.0.0`.
+GitHub Actions runs the same steps on every pull request. To publish a release, set the version in `Cargo.toml`, run `cargo build` so `Cargo.lock` follows, add a section for it to `CHANGELOG.md`, commit, then push a matching tag such as `v1.0.0`.
 
 | Path | Contents |
 | --- | --- |
@@ -92,6 +99,8 @@ GitHub Actions runs the same steps on every pull request. To publish a release, 
 | `src/scan.rs`, `src/worker.rs` | Indexing, change detection, background work |
 | `src/meta.rs`, `src/arr.rs`, `src/lists.rs` | Online lookups, posters and episode lists |
 | `src/player.rs`, `src/mpv.rs`, `src/track.rs` | Playback, mpv control, watch tracking |
+| `src/scenes.rs`, `src/stings.rs`, `src/screen.rs` | Saved scenes, scenes in the credits, refresh rate and HDR |
+| `src/week.rs`, `src/lines.rs` | This week, and searching subtitles |
 | `src/order.rs`, `src/next.rs` | Watching order, and what comes next |
 | `src/moving.rs`, `src/disks.rs` | Moving titles between drives |
 | `src/ops.rs` | Delete, rename and undo |

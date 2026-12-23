@@ -1,0 +1,49 @@
+# Changelog
+
+What's new in each version, newest first. The text of a release is taken from here.
+
+## 1.2.0
+
+**New**
+- **Find a line.** Search what was said in everything you've watched, and play it from there. The lines are read from the subtitles and stay on your PC. Subtitles that are pictures can't be searched.
+- **This week.** Shows which episodes came in, which air on which day, and which ones you don't have yet.
+- **Save a scene.** Press C where it starts and again where it ends. It's saved as a video with the sound and subtitles you had on.
+- **Scenes in the credits.** Near the end of a film, a small card says if there's a scene during or after the credits. This needs a TMDB key.
+- **Match the screen to the film.** In full screen, the refresh rate can follow the film, and HDR can be turned on for HDR films. Both are off until you turn them on in Settings > Video.
+
+**Better**
+- When you move several titles, the originals of all of them stay until the last one is copied. Until then you can take any of them back: drag it back, or use "Undo the move" in its menu.
+- Two titles can swap drives, even if there isn't room for both at once.
+- If an original changes while its copy waits, the copy isn't used.
+
+**Fixed**
+- Titles on their way to another drive were drawn twice as big as they are.
+
+## 1.1.0
+
+**New**
+- **Watch order.** Films and specials sit among the seasons, where they came out. Drag one to watch it somewhere else, and Play follows.
+- **Drives.** Every drive is a cabinet that looks as full as it is. Drag a title to another drive to move it. The copies are checked before the originals go.
+- One switch for all motion, in Settings > Look.
+
+**Fixed**
+- You can use more than one Sonarr and Radarr. Each title remembers which one manages it.
+- Episode lists refresh when an episode has no name yet or the show is still airing.
+- Continue says when the next episode is missing or on an unplugged drive, and offers the next one that's there.
+
+## 1.0.5
+
+**New**
+- Select several titles and delete or mark them together.
+- Right-click a title for a menu.
+- Choose which source of details comes first, in Settings > Library.
+- `[` and `]` change the speed.
+- The licences of everything built into Vitrine are in Settings > About.
+
+**Fixed**
+- Checking for updates asks before it installs, and Vitrine opens again afterwards.
+- The installer brings Microsoft's C++ runtime, which a fresh Windows may not have.
+
+## 1.0.0
+
+The first version: shelves of films and shows from any number of drives, details from Sonarr, Radarr, TMDB, AniList and TVmaze, playing with mpv in the same window, and deleting and renaming with undo.
