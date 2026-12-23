@@ -7,7 +7,8 @@ use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
 use windows::Win32::Graphics::Gdi::{GetStockObject, BLACK_BRUSH, HBRUSH};
 use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, IsWindowEnabled, SetFocus};
+use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, IsWindowEnabled, ReleaseCapture, SetFocus};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -129,6 +130,70 @@ pub fn focus_player() -> bool {
     }
 }
 
+/// Width of the invisible edge Windows uses for resizing.
+unsafe fn edge(h: HWND) -> i32 {
+    unsafe { let d = GetDpiForWindow(h); GetSystemMetricsForDpi(SM_CYSIZEFRAME, d) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, d) }
+}
+
+/// True for an ordinary window; full screen has no frame to change.
+unsafe fn framed(h: HWND) -> bool {
+    unsafe { GetWindowLongPtrW(h, GWL_STYLE) & WS_CAPTION.0 as isize == WS_CAPTION.0 as isize }
+}
+
+/// Gives the title bar's space to the app but keeps the real frame, so shadow, snapping and resizing still work.
+unsafe extern "system" fn frame_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_NCCALCSIZE if wp.0 != 0 && framed(h) => {
+                let p = &mut *(lp.0 as *mut NCCALCSIZE_PARAMS);
+                let top = p.rgrc[0].top;
+                let r = DefSubclassProc(h, msg, wp, lp);
+                p.rgrc[0].top = if IsZoomed(h).as_bool() { top + edge(h) } else { top };
+                r
+            }
+            WM_NCHITTEST => {
+                let r = DefSubclassProc(h, msg, wp, lp);
+                if r.0 != HTCLIENT as isize || !framed(h) || IsZoomed(h).as_bool() { return r; }
+                let (x, y) = ((lp.0 & 0xffff) as i16 as i32, ((lp.0 >> 16) & 0xffff) as i16 as i32);
+                let mut rc = RECT::default();
+                let _ = GetWindowRect(h, &mut rc);
+                let e = edge(h);
+                if y >= rc.top + e { return r; }
+                LRESULT(if x < rc.left + e * 2 { HTTOPLEFT } else if x >= rc.right - e * 2 { HTTOPRIGHT } else { HTTOP } as isize)
+            }
+            WM_EXITSIZEMOVE => {
+                // Moving the window swallows the button's release; hand it back to whoever saw the press.
+                let host = hwnd(HOST.load(Ordering::Relaxed));
+                let to = mpv_window().filter(|_| IsWindowVisible(host).as_bool()).map_or(h, hwnd);
+                let _ = PostMessageW(Some(to), WM_LBUTTONUP, WPARAM(0), LPARAM(0));
+                DefSubclassProc(h, msg, wp, lp)
+            }
+            _ => DefSubclassProc(h, msg, wp, lp),
+        }
+    }
+}
+
+/// Removes the title bar.
+pub fn frameless(win: isize) {
+    unsafe {
+        let _ = SetWindowSubclass(hwnd(win), Some(frame_proc), 2, 0);
+        let _ = SetWindowPos(hwnd(win), None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
+/// Lets Windows move the window with the mouse button that is already down.
+pub fn drag(win: isize) {
+    unsafe {
+        if !framed(hwnd(win)) { return; }
+        let _ = ReleaseCapture();
+        let _ = PostMessageW(Some(hwnd(win)), WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
+    }
+}
+
+pub fn close(win: isize) {
+    unsafe { let _ = PostMessageW(Some(hwnd(win)), WM_CLOSE, WPARAM(0), LPARAM(0)); }
+}
+
 pub fn dark_titlebar(win: isize) {
     unsafe {
         let on: i32 = 1;
@@ -165,7 +230,7 @@ pub fn already_running() -> bool {
         let m = CreateMutexW(None, false, w!("VitrineSingleInstance"));
         let taken = GetLastError() == ERROR_ALREADY_EXISTS;
         std::mem::forget(m);
-        if taken { if let Ok(h) = FindWindowW(None, w!("Vitrine")) { let _ = ShowWindow(h, SW_RESTORE); let _ = SetForegroundWindow(h); } }
+        if taken { if let Ok(h) = FindWindowW(None, w!("Vitrine")) { if IsIconic(h).as_bool() { let _ = ShowWindow(h, SW_RESTORE); } let _ = SetForegroundWindow(h); } }
         taken
     }
 }

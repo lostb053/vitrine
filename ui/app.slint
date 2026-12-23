@@ -1,9 +1,9 @@
-import { T, Btn, Quiet, Label, Data, Title, Segments, Field, Toggle } from "kit.slint";
-import { Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting } from "types.slint";
+import { T, Btn, Quiet, Label, Data, Title, Segments, Field, Toggle, WinBtns, Grip } from "kit.slint";
+import { Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine } from "types.slint";
 import { ShelfView } from "shelf.slint";
 import { InfoView } from "info.slint";
 import { SettingsView, LogView, Dialog } from "pages.slint";
-export { T, Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting }
+export { T, Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine }
 
 component Menu inherits Rectangle {
     in property <[string]> options; in property <int> current;
@@ -24,7 +24,9 @@ export component App inherits Window {
 
     in-out property <string> page: "shelf"; // shelf | info | settings | log
     in-out property <string> before: "shelf";
-    in property <bool> playing;
+    in property <bool> playing; in property <bool> full;
+    in-out property <bool> deep; in property <[Spec]> specs; in property <[PathLine]> paths;
+    callback win-act(string); callback deepen(); callback show-file(int);
     in property <[TabInfo]> tabs; in property <int> tab;
     in property <[Shelf]> shelves; in property <int> total;
     in property <bool> spines; in property <int> spine-by; in property <int> sort; in property <bool> desc;
@@ -63,6 +65,7 @@ export component App inherits Window {
 
     keys := FocusScope {
         key-pressed(e) => {
+            if (e.text == Key.F11) { root.win-act("full"); return accept; }
             if (e.modifiers.control && e.text == "f") { search.grab(); return accept; }
             if (e.text == Key.Escape && root.page != "shelf") { root.page = root.page == "info" ? "shelf" : root.before; return accept; }
             if (root.page == "shelf" && root.dialog == "") {
@@ -84,14 +87,14 @@ export component App inherits Window {
             Rectangle { background: @linear-gradient(180deg, T.wall.with-alpha(0.55) 0%, T.wall.with-alpha(0) 40%, T.wall.with-alpha(0.75) 100%); }
 
             VerticalLayout { x: 0; y: 0; width: 100%; height: 100%;
-                HorizontalLayout { height: 66px; padding-left: 32px; padding-right: 24px; spacing: 4px;
-                    Flickable { horizontal-stretch: 1; min-width: 200px; content-width: max(self.width, tab-row.preferred-width); content-height: self.height;
+                HorizontalLayout { height: 66px; padding-left: 32px; padding-right: 156px; spacing: 4px;
+                    Flickable { horizontal-stretch: 0; min-width: 200px; preferred-width: tab-row.preferred-width; max-width: tab-row.preferred-width; content-width: max(self.width, tab-row.preferred-width); content-height: self.height;
                         tab-row := HorizontalLayout { x: 0; width: self.preferred-width; height: 66px; spacing: 4px;
                         for t in root.tabs: Rectangle { horizontal-stretch: 0; accessible-role: AccessibleRole.tab; accessible-label: t.name; accessible-action-default => { root.pick-tab(t.id); }
                             HorizontalLayout { padding-left: 10px; padding-right: 10px; Text { text: t.name; vertical-alignment: center; font-family: T.display; font-size: 23px; color: t.id == root.tab ? T.ink : tt.has-hover ? T.ink.with-alpha(0.8) : T.dim.with-alpha(0.75); } }
                             if t.id == root.tab: Rectangle { x: 10px; width: parent.width - 20px; y: 52px; height: 2px; background: T.light; }
                             tt := TouchArea { mouse-cursor: pointer; clicked => { root.pick-tab(t.id); } } } } }
-                    Rectangle { width: 12px; }
+                    Grip { horizontal-stretch: 1; min-width: 12px; act(a) => { root.win-act(a); } }
                     VerticalLayout { alignment: center; search := Field { width: root.width < 1160px ? 120px : 210px; placeholder: "Search everything"; edited(t) => { root.searched(t); } accepted => { } } }
                     Rectangle { width: 6px; }
                     VerticalLayout { alignment: center; Quiet { text: "Activity"; clicked => { root.open-log(); } } }
@@ -135,7 +138,7 @@ export component App inherits Window {
             if sort-menu.visible: TouchArea { clicked => { sort-menu.visible = false; } }
             sort-menu := Menu { visible: false; x: 100px; y: 106px; options: root.sorts; current: root.sort; picked(i) => { self.visible = false; root.set-sort(i); } }
         }
-        if root.page == "info": InfoView { info: root.info; seasons: root.seasons; films: root.films; ribbon: root.ribbon; season: root.season;
+        if root.page == "info": InfoView { info: root.info; seasons: root.seasons; films: root.films; ribbon: root.ribbon; season: root.season; deep: root.deep; specs: root.specs; paths: root.paths; deepen => { root.deep = !root.deep; root.deepen(); } show-file(i) => { root.show-file(i); }
             back => { root.page = "shelf"; root.focus-shelf(); } play(i) => { root.play(i); } play-start => { root.play-start(); } pick-season(i) => { root.pick-season(i); }
             toggle(i, w) => { root.toggle-file(i, w); } toggle-season(i, w) => { root.toggle-season(i, w); } toggle-all(w) => { root.toggle-all(w); }
             fix => { root.fix-match(); } poster => { root.pick-poster(); } reveal => { root.reveal(); } rename(i) => { root.rename-file(i); } remove-file(i) => { root.remove-file(i); } remove-season(i) => { root.remove-season(i); } remove-entry => { root.remove-entry(); } }
@@ -146,6 +149,9 @@ export component App inherits Window {
         if root.page == "log": LogView { lines: root.lines; back => { root.page = root.before; root.focus-shelf(); } undo(i) => { root.undo(i); } errors => { root.open-errors(); } }
         if root.dialog != "": Dialog { kind: root.dialog; heading: root.dlg-heading; message: root.dlg-message; warning: root.dlg-warning; action: root.dlg-action; offer-arr: root.dlg-arr-offer; arr <=> root.dlg-arr; input <=> root.dlg-input; input2 <=> root.dlg-input2; found: root.found; searching: root.searching;
             cancel => { root.dlg-cancel(); root.dialog = ""; root.focus-shelf(); } confirm => { root.dlg-accept(); } search => { root.dlg-search(); } choose(i) => { root.dlg-choose(i); } }
+        if root.page != "shelf": Grip { x: 130px; y: 0; width: parent.width - 280px; height: 28px; act(a) => { root.win-act(a); } }
+        if root.page == "info": Rectangle { x: parent.width - 146px; y: 14px; width: 132px; height: 38px; border-radius: 19px; background: #0d1413a0; }
+        WinBtns { x: parent.width - 142px; y: 16px; width: 124px; height: 34px; full: root.full; act(a) => { root.win-act(a); } }
         if root.toast != "": Rectangle { width: min(parent.width - 60px, tl.preferred-width + 40px); height: 46px; x: (parent.width - self.width) / 2; y: parent.height - 122px; border-radius: 10px; background: T.ink; tl := Text { text: root.toast; color: T.wall; font-family: T.text; font-size: 14px; font-weight: 600; } }
     }
     if root.playing: Rectangle { background: black; TouchArea { } }

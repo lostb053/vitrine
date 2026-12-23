@@ -21,6 +21,34 @@ export component Label inherits Text { color: T.ink; font-family: T.text; font-s
 export component Data inherits Text { color: T.dim; font-family: T.data; font-size: 13px; }
 export component Title inherits Text { color: T.ink; font-family: T.display; font-size: 24px; }
 
+component WinBtn inherits Rectangle {
+    in property <string> label; in property <string> shape; in property <bool> bad;
+    callback clicked();
+    width: 40px; height: 34px; border-radius: 8px;
+    background: t.has-hover ? (bad ? T.danger.with-alpha(0.9) : #ffffff1c) : transparent;
+    accessible-role: button; accessible-label: label; accessible-action-default => { root.clicked(); }
+    Path { width: 12px; height: 12px; viewbox-width: 12; viewbox-height: 12; stroke-width: 1.4px; stroke: t.has-hover ? (root.bad ? T.wall : T.ink) : T.ink.with-alpha(0.7); commands: root.shape; }
+    t := TouchArea { clicked => { root.clicked(); } }
+}
+
+/// Minimise, full screen and close: the app has no title bar.
+export component WinBtns inherits HorizontalLayout {
+    in property <bool> full;
+    callback act(string);
+    spacing: 2px;
+    WinBtn { label: "Minimise"; shape: "M 1 6 L 11 6"; clicked => { root.act("min"); } }
+    WinBtn { label: root.full ? "Leave full screen" : "Full screen"; clicked => { root.act("full"); }
+        shape: root.full ? "M 4.5 1 L 4.5 4.5 L 1 4.5 M 7.5 1 L 7.5 4.5 L 11 4.5 M 4.5 11 L 4.5 7.5 L 1 7.5 M 7.5 11 L 7.5 7.5 L 11 7.5" : "M 1 4.5 L 1 1 L 4.5 1 M 7.5 1 L 11 1 L 11 4.5 M 1 7.5 L 1 11 L 4.5 11 M 7.5 11 L 11 11 L 11 7.5"; }
+    WinBtn { label: "Close"; bad: true; shape: "M 1.5 1.5 L 10.5 10.5 M 10.5 1.5 L 1.5 10.5"; clicked => { root.act("close"); } }
+}
+
+/// Empty space the window can be dragged by.
+export component Grip inherits TouchArea {
+    callback act(string);
+    moved => { if (self.pressed && (abs(self.mouse-x - self.pressed-x) > 4px || abs(self.mouse-y - self.pressed-y) > 4px)) { root.act("drag"); } }
+    double-clicked => { root.act("max"); }
+}
+
 export component Btn inherits Rectangle {
     in property <string> text;
     in property <bool> primary;

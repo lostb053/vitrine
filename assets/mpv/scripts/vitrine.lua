@@ -53,6 +53,7 @@ local I = {
   next = 'm 5 5 l 15 12 l 5 19 m 16 5 l 19 5 l 19 19 l 16 19', prev = 'm 19 5 l 9 12 l 19 19 m 5 5 l 8 5 l 8 19 l 5 19',
   back = 'm 14 4 l 16 6 l 10 12 l 16 18 l 14 20 l 6 12', vol = 'm 3 9 l 7 9 l 12 4 l 12 20 l 7 15 l 3 15 m 15 9 l 17 9 l 17 15 l 15 15 m 19 6 l 21 6 l 21 18 l 19 18',
   mute = 'm 3 9 l 7 9 l 12 4 l 12 20 l 7 15 l 3 15', list = 'm 4 5 l 20 5 l 20 7 l 4 7 m 4 11 l 20 11 l 20 13 l 4 13 m 4 17 l 14 17 l 14 19 l 4 19',
+  min = 'm 4 11 l 20 11 l 20 13 l 4 13', close = 'm 5 4 l 12 11 l 19 4 l 20 5 l 13 12 l 20 19 l 19 20 l 12 13 l 5 20 l 4 19 l 11 12 l 4 5',
   full = 'm 4 4 l 10 4 l 10 6 l 6 6 l 6 10 l 4 10 m 14 4 l 20 4 l 20 10 l 18 10 l 18 6 l 14 6 m 4 14 l 6 14 l 6 18 l 10 18 l 10 20 l 4 20 m 18 14 l 20 14 l 20 20 l 14 20 l 14 18 l 18 18',
 }
 local function over(b) return inside and mx >= b[1] and mx <= b[3] and my >= b[2] and my <= b[4] end
@@ -153,7 +154,9 @@ end
 
 -- main draw -------------------------------------------------------------
 local bar = {}
-local function hide_thumb() if thumb and thumb.shown then mp.commandv('overlay-remove', 40); thumb.shown = false end end
+-- Kept apart from `thumb`: a late picture replaces that table while the old one is still on screen.
+local thumb_on = false
+local function hide_thumb() if thumb_on then mp.commandv('overlay-remove', 40); thumb_on = false end end
 local function bar_time(x) return math.max(0, math.min(1, (x - bar[1]) / (bar[3] - bar[1]))) * p.dur end
 
 local function draw()
@@ -194,7 +197,9 @@ local function draw()
     if q.title ~= '' then text(77, 60, 4, 16, q.label .. '  ' .. clip(q.title, 70), DIM) end
   end
   local clock = 'Ends at ' .. os.date('%H:%M', os.time() + math.floor(math.max(0, left) / math.max(p.speed, .1)))
-  if p.dur > 0 then text(W - 28, 44, 6, 16, clock, DIM) end
+  icon('min', W - 88, 44, function() mp.commandv('script-message', 'vitrine-window', 'min') end, .7)
+  icon('close', W - 44, 44, function() mp.commandv('script-message', 'vitrine-window', 'close') end, .7)
+  if p.dur > 0 then text(W - 122, 44, 6, 16, clock, DIM) end
 
   -- seek bar, cut at chapters
   local x1, x2, y = 28, W - 28, H - 92
@@ -222,7 +227,7 @@ local function draw()
       local tw, th = thumb.w / S, thumb.h / S
       box(tx - tw / 2 - 3, y - 48 - th - 3, tx + tw / 2 + 3, y - 48 + 3, INK, .9, 3)
       mp.commandv('overlay-add', 40, math.floor((tx - tw / 2) * S), math.floor((y - 48 - th) * S), thumb.file, 0, 'bgra', thumb.w, thumb.h, thumb.w * 4)
-      thumb.shown = true
+      thumb_on = true
     end
     text(tx, y - 28, 5, 17, hms(t) .. ((name and name ~= '') and ('   ' .. clip(name, 34)) or ''), INK)
   else hide_thumb() end
@@ -338,6 +343,7 @@ function click(e)
       end
     end
     if menu then menu = nil; dragging = 'ui'; dirty = true; return end
+    if my < 60 and not mp.get_property_bool('fullscreen') then dragging = 'ui'; mp.commandv('script-message', 'vitrine-window', 'drag'); return end
     dragging = nil; mp.commandv('cycle', 'pause')
   elseif e.event == 'up' then
     if dragging == 'seek' and p.dur > 0 then mp.commandv('seek', bar_time(mx), 'absolute+exact') end
@@ -354,7 +360,7 @@ local function wheel(d, name)
 end
 wheel(1, 'WHEEL_UP'); wheel(-1, 'WHEEL_DOWN')
 mp.add_forced_key_binding('ESC', 'escape', function()
-  if menu then menu = nil; dirty = true elseif mp.get_property_bool('fullscreen') then mp.set_property_bool('fullscreen', false) else mp.commandv('script-message', 'vitrine-close') end
+  if menu then menu = nil; dirty = true elseif mp.get_property_bool('fullscreen') and not data.full then mp.set_property_bool('fullscreen', false) else mp.commandv('script-message', 'vitrine-close') end
 end)
 mp.add_key_binding(nil, 'audio', function() open('audio') end)
 mp.add_key_binding(nil, 'subs', function() open('sub') end)

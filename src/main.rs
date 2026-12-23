@@ -1,5 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-mod db; mod meta; mod mpv; mod ops; mod parse; mod player; mod probe; mod scan; mod settings; mod track; mod ui; mod update; mod win; mod worker;
+mod db; mod details; mod meta; mod mpv; mod ops; mod parse; mod player; mod probe; mod scan; mod settings; mod track; mod ui; mod update; mod win; mod worker;
 slint::include_modules!();
 
 use std::io::Write;

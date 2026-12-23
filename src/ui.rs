@@ -24,7 +24,7 @@ enum Pending { None, Delete { entry: i64, files: Vec<i64>, what: String, permane
 struct Ui {
     app: App, cx: Cx, tabs: Vec<Tab>, tab: i64, query: String, entries: Vec<Entry>, order: Vec<i64>, rows: Vec<Rc<VecModel<Card>>>, at: HashMap<i64, (usize, usize)>, cols: usize, sig: u64,
     images: HashMap<i64, (String, Image)>, lru: VecDeque<i64>, asked: HashSet<i64>, decode: crossbeam_channel::Sender<(i64, String)>, wants: Vec<i64>, selected: i64, glow: String,
-    entry: i64, season: i32, pending: Pending, found: Vec<meta::Candidate>, search_no: u64, have_seen: bool, host: Option<isize>, player: Option<Arc<Player>>, toast_no: u64, seed: u64,
+    entry: i64, season: i32, pending: Pending, found: Vec<meta::Candidate>, search_no: u64, have_seen: bool, host: Option<isize>, player: Option<Arc<Player>>, toast_no: u64, seed: u64, /** Opened full screen and never been a window yet. */ unsized_yet: bool,
 }
 thread_local! { static UI: RefCell<Option<Ui>> = const { RefCell::new(None) }; }
 fn ui<R>(f: impl FnOnce(&mut Ui) -> R) -> Option<R> { UI.with(|u| match u.try_borrow_mut() { Ok(mut g) => g.as_mut().map(f), Err(_) => { note("interface was busy"); None } }) }
@@ -56,13 +56,14 @@ pub fn run(paths: Paths) -> Result<()> {
     let last: i64 = db.get("tab").parse().unwrap_or(1);
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64);
     let mut u = Ui { app: app.clone_strong(), cx: cx.clone(), tabs: vec![], tab: last, query: String::default(), entries: vec![], order: vec![], rows: vec![], at: HashMap::new(), cols: 0, sig: 0, images: HashMap::new(), lru: VecDeque::new(), asked: HashSet::new(), decode: dtx, wants: vec![],
-        selected: 0, glow: String::default(), entry: 0, season: -1, pending: Pending::None, found: vec![], search_no: 0, have_seen: false, host: None, player: None, toast_no: 0, seed };
+        selected: 0, glow: String::default(), entry: 0, season: -1, pending: Pending::None, found: vec![], search_no: 0, have_seen: false, host: None, player: None, toast_no: 0, seed, unsized_yet: db.on("fullscreen") };
     u.look(); u.reload();
     UI.with(|c| *c.borrow_mut() = Some(u));
     wire(&app);
     app.show()?;
+    if db.on("fullscreen") { app.window().set_fullscreen(true); app.set_full(true); }
     app.invoke_focus_shelf();
-    Timer::single_shot(Duration::from_millis(60), || { ui(|u| { if let Some(h) = win::slint_hwnd(u.app.window()) { win::dark_titlebar(h); } u.fill(); }); });
+    Timer::single_shot(Duration::from_millis(60), || { ui(|u| { if let Some(h) = win::slint_hwnd(u.app.window()) { win::frameless(h); win::dark_titlebar(h); } u.fill(); }); });
 
     let (d, p) = (db.clone(), paths.clone());
     std::thread::spawn(move || { // daily backup
@@ -142,7 +143,7 @@ impl Ui {
         let what = if e.kind == "show" { if e.seasons > 1 { plural(e.seasons, "season") } else { plural(e.count, "episode") } } else { time(e.duration) };
         let yr = e.year.map(|y| y.to_string()).unwrap_or_default();
         Card { id: e.id as i32, title: e.title.as_str().into(), sub: [yr.as_str(), &what].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("  ·  ").into(), year: yr.into(), ready: img.is_some(), poster: img.map(|i| i.1.clone()).unwrap_or_default(),
-            color: rgb(e.color), spine: self.spine(e), offline: !e.online, drive: e.drives.as_str().into(), left: (e.shortest_left / 60.0).ceil() as i32, watched: if e.count > 0 { e.watched as f32 / e.count as f32 } else { 0.0 }, selected: e.id == self.selected, review: e.matched == "review" }
+            color: rgb(e.color), spine: self.spine(e), offline: !e.online, drive: e.drives.as_str().into(), left: (e.shortest_left / 60.0).ceil() as i32, done: e.count > 0 && e.watched == e.count, watched: if e.count > 0 { ((e.watched as f64 + e.partly) / e.count as f64) as f32 } else { 0.0 }, selected: e.id == self.selected, review: e.matched == "review" }
     }
     /// Lays titles out in rows. Rebuilds rows only if their contents moved, otherwise updates cards in place.
     fn fill(&mut self) {
@@ -235,6 +236,7 @@ impl Ui {
         self.app.set_info(Info { id: e.id as i32, title: e.title.as_str().into(), meta: facts(&e).into(), plot: e.plot.as_str().into(), genres: e.genres.as_str().into(), people: e.people.as_str().into(), source: e.provider.as_str().into(), size: size(e.size).into(), runtime: time(e.duration).into(), count: contents.into(),
             video: video_label(&info["video"]).into(), audio: tracks(&info["audio"], true).into(), subs: tracks(&info["subs"], false).into(), drive: e.drives.as_str().into(), poster: self.images.get(&e.id).map(|i| i.1.clone()).unwrap_or_default(), has_backdrop: back.is_some(), backdrop: back.unwrap_or_default(),
             glow: if e.poster.is_empty() { Image::default() } else { load(&meta::glow_name(&e.poster)).unwrap_or_default() }, color: rgb(e.color), play: play.into(), offline: !e.online, watched_all: e.count > 0 && e.watched == e.count, matched: e.matched.as_str().into() });
+        self.deepen(&files);
         let hide = d.on("hide_spoilers"); let now = next.map_or(0, |n| n.id);
         let conv = |f: &MediaFile| file_info(f, hide && !f.watched, f.id == now && begun);
         self.app.set_seasons(model(seasons.iter().map(|s| { let v: Vec<_> = files.iter().filter(|f| f.kind == "episode" && f.season == Some(*s)).collect();
@@ -252,19 +254,34 @@ impl Ui {
         self.host = Some(host); self.app.set_playing(true); win::show_host(true);
         // "Play from start" restarts at the first file rather than the resume point.
         let first = if from_start && file.is_none() { player::queue(&d.files(e.id).unwrap_or_default(), None, false).0.first().map(|f| f.id) } else { file };
-        let paths = self.cx.paths.clone();
+        let paths = self.cx.paths.clone(); let full = self.app.get_full();
         std::thread::spawn(move || {
-            let r = Player::play(&d, player::Setup { exe: &exe, config: &paths.config(), cache: &paths.cache(), wid: host, extra: vec![] }, &e, first, from_start, |s| later(move |u| match s {
+            let r = Player::play(&d, player::Setup { exe: &exe, config: &paths.config(), cache: &paths.cache(), wid: host, extra: vec![], full }, &e, first, from_start, |s| later(move |u| match s {
                 Signal::Playing => { win::focus_player(); }
-                Signal::Fullscreen(b) => { u.app.window().set_fullscreen(b); Timer::single_shot(Duration::from_millis(80), || { win::focus_player(); }); }
+                Signal::Window(a) => u.window(&a),
+                Signal::Fullscreen(b) => { u.app.window().set_fullscreen(b); if !b && std::mem::take(&mut u.unsized_yet) { u.app.window().set_size(slint::LogicalSize::new(1280.0, 800.0)); } Timer::single_shot(Duration::from_millis(80), || { win::focus_player(); }); }
                 Signal::Closed(err) => u.stop(err),
             }));
             later(move |u| match r { Ok(p) => { if u.app.get_playing() { u.player = Some(Arc::new(p)); win::focus_player(); } else { std::thread::spawn(move || p.close()); } } Err(e) => { note(&format!("play: {e:#}")); u.stop(Some(e.to_string())); } });
         });
     }
+    fn set_full(&mut self, on: bool) {
+        self.app.set_full(on); self.app.window().set_fullscreen(on);
+        if !on && std::mem::take(&mut self.unsized_yet) { Timer::single_shot(Duration::from_millis(60), || { ui(|u| u.app.window().set_size(slint::LogicalSize::new(1280.0, 800.0))); }); }
+    }
+    /// What the title bar's buttons used to do, asked for by the shelf or by the player.
+    fn window(&mut self, act: &str) {
+        let w = self.app.window(); let Some(h) = win::slint_hwnd(w) else { return };
+        match act { "min" => w.set_minimized(true), "max" => if !w.is_fullscreen() { w.set_maximized(!w.is_maximized()); }, "full" => self.set_full(!self.app.get_full()), "drag" => win::drag(h), "close" => win::close(h), _ => {} }
+    }
+    /// Fills the opened info strip; long shows only pay for it when someone looks.
+    fn deepen(&mut self, files: &[MediaFile]) {
+        if !self.app.get_deep() { return; }
+        self.app.set_specs(model(details::specs(files))); self.app.set_paths(model(details::paths(files)));
+    }
     fn stop(&mut self, err: Option<String>) {
         win::show_host(false); self.season = -1;
-        if self.app.window().is_fullscreen() { self.app.window().set_fullscreen(false); }
+        if self.app.window().is_fullscreen() != self.app.get_full() { self.app.window().set_fullscreen(self.app.get_full()); }
         self.app.set_playing(false);
         if let Some(p) = self.player.take() { std::thread::spawn(move || { p.close(); later(|u| u.changed()); }); } else { self.changed(); }
         if let Some(e) = err { self.say(&e); }
@@ -356,6 +373,7 @@ impl Ui {
         if numeric && v.parse::<f64>().is_err() { self.say("That needs to be a number."); }
         else { let r = d.put(k, v); self.ok(r); }
         if k.starts_with("mpv.") { let r = update::write_managed(&d, &self.cx.paths); self.ok(r); }
+        if k == "fullscreen" { self.set_full(v == "1"); }
         if matches!(k, "covers" | "glow") { self.look(); self.arrange(); }
         if matches!(k, "tmdb_key" | "sonarr_key" | "radarr_key") && !v.is_empty() { let _ = self.cx.jobs.send(Job::Rematch); }
         let s = self.app.get_section(); let rows = settings::rows(&d, s, ""); let m = self.app.get_settings();
@@ -454,7 +472,7 @@ fn faded(p: &std::path::Path) -> Option<Image> {
 }
 fn clock(s: f64) -> String { let s = s as i64; if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) } }
 fn res(v: &serde_json::Value) -> String { match (v["w"].as_i64().unwrap_or(0), v["h"].as_i64().unwrap_or(0)) { (0, _) => "", (w, h) if w >= 3400 || h >= 2000 => "4K", (w, h) if w >= 2400 || h >= 1400 => "1440p", (w, h) if w >= 1800 || h >= 1000 => "1080p", (w, h) if w >= 1200 || h >= 700 => "720p", _ => "SD" }.into() }
-fn codec(a: &serde_json::Value) -> String { let p = a["profile"].as_str().unwrap_or(""); if p.contains("Atmos") { return "Atmos".into(); } match a["codec"].as_str().unwrap_or("") { "dts" if p.contains("MA") => "DTS-HD MA".into(), "truehd" => "TrueHD".into(), c => c.to_uppercase() } }
+pub fn codec(a: &serde_json::Value) -> String { let p = a["profile"].as_str().unwrap_or(""); if p.contains("Atmos") { return "Atmos".into(); } match a["codec"].as_str().unwrap_or("") { "dts" if p.contains("MA") => "DTS-HD MA".into(), "truehd" => "TrueHD".into(), c => c.to_uppercase() } }
 fn explore(p: &std::path::Path, select: bool) {
     use std::os::windows::process::CommandExt;
     let mut c = std::process::Command::new("explorer.exe"); if select { c.raw_arg(format!("/select,\"{}\"", p.display())); } else { c.arg(p); } let _ = c.spawn();
@@ -499,6 +517,7 @@ fn wire_shelf(app: &App) {
         if u.tabs.is_empty() { let s = suggest(); let d = u.db(); if s.is_empty() { let _ = d.add_tab("Movies", "movies"); u.page("settings"); u.section(0); } else { for (n, k, p) in s { if let Ok(t) = d.add_tab(&n, k) { for f in p { let v = scan::volume(&f).unwrap_or_default(); let _ = d.add_folder(t, &f, v.0, &v.1); } } } let _ = u.cx.jobs.send(Job::Scan); } u.reload(); }
         else { u.page("settings"); u.section(0); } }); });
     app.on_key(|k| ui(|u| u.key(&k)).unwrap_or(false));
+    app.on_win_act(|a| { later(move |u| u.window(&a)); });
     app.on_resized(|| { let _ = slint::invoke_from_event_loop(|| { ui(|u| u.fill()); }); });
 }
 fn wire_info(app: &App) {
@@ -510,6 +529,8 @@ fn wire_info(app: &App) {
     app.on_toggle_all(|w| { ui(|u| { let n = u.app.get_info().title.to_string(); let f = u.files_of(None).into_iter().filter(|f| f.kind != "extra").collect(); u.mark(f, n, w); }); });
     app.on_fix_match(|| { ui(|u| if let Ok(Some(e)) = u.db().entry(u.entry) { u.app.set_dlg_input(e.title.into()); u.app.set_dlg_input2(e.year.map(|y| y.to_string()).unwrap_or_default().into()); u.ask("match", "Which title is this?", "Your choice is kept, even when titles are looked up again.", "", "", Pending::None); u.search_match(); }); });
     app.on_pick_poster(|| { ui(|u| { let (id, d, art) = (u.entry, u.db(), u.cx.paths.art()); std::thread::spawn(move || if let Some(f) = rfd::FileDialog::new().add_filter("Images", &["jpg", "jpeg", "png", "webp"]).pick_file() { let r = std::fs::read(&f).map_err(anyhow::Error::from).and_then(|b| meta::save_poster(&d, &art, id, &b)); later(move |u| { if u.ok(r).is_some() { u.changed(); u.need(id); } }); }); }); });
+    app.on_deepen(|| { ui(|u| { let f = u.files_of(None); u.deepen(&f); }); });
+    app.on_show_file(|i| { ui(|u| if let Some(f) = u.files_of(None).into_iter().find(|f| f.id == i64::from(i)) { if f.online { explore(&f.path(), true); } else { u.say("The drive isn't connected."); } }); });
     app.on_reveal(|| { ui(|u| if let Some(f) = u.files_of(None).into_iter().find(|f| f.online) { explore(&f.path(), true); } else { u.say("The drive isn't connected."); }); });
     app.on_rename_file(|i| { ui(|u| if let Ok(Some(f)) = u.db().file(i as i64) { let s = f.path().file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(); u.app.set_dlg_input(s.into()); u.ask("rename", "Rename file", "Subtitles with the same name are renamed too.", "", "Rename", Pending::Rename(f.id)); }); });
     app.on_remove_file(|i| { ui(|u| if let Ok(Some(f)) = u.db().file(i as i64) { let t = u.app.get_info().title.to_string(); let n = if f.kind == "episode" { format!("{t} {}", player::label(&f)) } else if f.title.is_empty() { t } else { f.title.clone() }; u.ask_delete(vec![f], n); }); });
@@ -561,6 +582,7 @@ fn drive_view(x: &App, g: &dyn Fn(usize) -> String, n: i32, l: &str) -> bool {
     match g(0).as_str() {
         "shot" => match x.window().take_snapshot() { Ok(b) => { let _ = image::save_buffer(g(1), b.as_bytes(), b.width(), b.height(), image::ColorType::Rgba8); println!("shot {}", g(1)); } Err(e) => println!("shot failed {e}") },
         "size" => x.window().set_size(slint::LogicalSize::new(n as f32, g(2).parse().unwrap_or(800.0))), "pos" => x.window().set_position(slint::PhysicalPosition::new(n, 40)),
+        "win" => x.invoke_win_act(g(1).into()), "deep" => { x.set_deep(n == 1); x.invoke_deepen(); }
         "tab" => x.invoke_pick_tab(n), "open" => { ui(|u| if let Some(i) = u.entries.iter().find(|e| e.title.starts_with(&l[5..])).map(|e| e.id) { u.open(i); }); }
         "hover" => x.invoke_hover(n), "act0" => x.invoke_empty_act(), "play" => x.invoke_play(n), "season" => x.invoke_pick_season(n), "page" => x.set_page(g(1).into()), "settings" => { x.set_section(n); x.invoke_open_settings(); } "log" => x.invoke_open_log(), "view" => x.invoke_set_view(n == 1), "have" => x.set_have(n as f32),
         _ => return false,

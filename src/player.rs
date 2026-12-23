@@ -58,12 +58,12 @@ pub fn resume_point(q: &[MediaFile]) -> usize {
     }
 }
 
-pub enum Signal { Fullscreen(bool), Playing, Closed(Option<String>) }
+pub enum Signal { Fullscreen(bool), Window(String), Playing, Closed(Option<String>) }
 
 pub struct Player { mpv: Mpv, thumbs: Arc<Mutex<Option<Thumbs>>>, closing: Arc<AtomicBool>, state: Arc<Mutex<State>>, db: Db }
 struct State { track: Tracker, queue: Vec<MediaFile>, speed: f64, loaded: bool, seen_any: bool, entry: i64, error: Option<String> }
 
-pub struct Setup<'a> { pub exe: &'a Path, pub config: &'a Path, pub cache: &'a Path, pub wid: isize, pub extra: Vec<String> }
+pub struct Setup<'a> { pub exe: &'a Path, pub config: &'a Path, pub cache: &'a Path, pub wid: isize, pub extra: Vec<String>, /** The app itself is full screen. */ pub full: bool }
 
 impl Player {
     pub fn play(db: &Db, set: Setup, entry: &Entry, start: Option<i64>, from_start: bool, signal: impl Fn(Signal) + Send + Sync + 'static) -> Result<Self> {
@@ -81,6 +81,7 @@ impl Player {
         extra.push(format!("--volume={}", db.num("volume").clamp(0.0, 400.0)));
         if !entry.alang.is_empty() { extra.push(format!("--alang={}", entry.alang)); }
         if entry.slang == "no" { extra.push("--sid=no".into()); } else if !entry.slang.is_empty() { extra.push(format!("--slang={}", entry.slang)); }
+        if set.full { extra.push("--fullscreen=yes".into()); }
         if !db.on("autoplay") { extra.push("--keep-open=always".into()); }
 
         let (st, d, sg, cl) = (state.clone(), db.clone(), signal.clone(), closing.clone());
@@ -88,7 +89,7 @@ impl Player {
 
         let c = entry.color; let bgr = format!("{:02X}{:02X}{:02X}", c & 255, (c >> 8) & 255, (c >> 16) & 255);
         let items: Vec<Value> = q.iter().map(|f| json!({"label": label(f), "title": if f.title.is_empty() && f.kind != "episode" { stem(f) } else { f.title.clone() }, "show": entry.title, "season": f.season.unwrap_or(-1), "dur": f.duration, "watched": f.watched})).collect();
-        mpv.set("user-data/vitrine", json!({"queue": items, "accent": if c == 0 { "BFD68F".into() } else { bgr }, "upnext": db.num("upnext"), "autoplay": db.on("autoplay")}))?;
+        mpv.set("user-data/vitrine", json!({"queue": items, "accent": if c == 0 { "BFD68F".into() } else { bgr }, "upnext": db.num("upnext"), "autoplay": db.on("autoplay"), "full": set.full}))?;
         for (i, f) in q.iter().enumerate() {
             let mut o = serde_json::Map::new();
             o.insert("force-media-title".into(), json!(format!("{} \u{2013} {}", entry.title, label(f))));
@@ -139,6 +140,7 @@ fn react(e: Event, s: &mut State, db: &Db, closing: &AtomicBool, thumb: &crossbe
         Event::EndFile(r) => if r == "error" { s.seen_any = true; s.error = Some("mpv could not open this file. It may be damaged or still downloading.".into()); },
         Event::Message(a) => match a.first().map(|x| x.as_str()) {
             Some("vitrine-close") => return first_close(closing).then_some(Signal::Closed(None)),
+            Some("vitrine-window") => return a.get(1).map(|w| Signal::Window(w.clone())),
             Some("vitrine-thumb") => if let Some(t) = a.get(1).and_then(|t| t.parse().ok()) { let _ = thumb.send(t); },
             Some("vitrine-lang") => if let (Some(k), Some(l)) = (a.get(1), a.get(2)) {
                 let col = if k == "audio" { "alang" } else { "slang" };

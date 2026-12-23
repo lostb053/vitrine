@@ -2,6 +2,22 @@ import { ListView } from "std-widgets.slint";
 import { T, Btn, Quiet, Label, Data, Title, Segments } from "kit.slint";
 import { Card, Shelf } from "types.slint";
 
+component Tick inherits Rectangle {
+    width: 26px; height: 26px; border-radius: 13px; background: T.light;
+    drop-shadow-blur: 8px; drop-shadow-color: #00000090;
+    Path { width: 12px; height: 9px; viewbox-width: 12; viewbox-height: 9; stroke: T.wall; stroke-width: 2.4px; commands: "M 1 4.6 L 4.4 8 L 11 1"; }
+}
+
+/// How far along a title is: a thin lit line in the gap between it and the shelf.
+component Filament inherits Rectangle {
+    in property <float> part;
+    in property <color> light;
+    property <color> hot: light.mix(#ffffff, 0.55);
+    height: 2px; border-radius: 1px; background: #ffffff1a;
+    Rectangle { x: 0; width: max(6px, parent.width * min(1, root.part)); height: 2px; border-radius: 1px; background: root.hot;
+        drop-shadow-blur: 9px; drop-shadow-color: root.light.brighter(60%); }
+}
+
 component Cover inherits Rectangle {
     in property <Card> card;
     in property <bool> dimmed;
@@ -12,7 +28,7 @@ component Cover inherits Rectangle {
     width: w; height: w * 1.5 + 58px;
     opacity: dimmed ? 0.16 : 1;
     animate opacity { duration: 260ms; easing: ease-out; }
-    accessible-role: button; accessible-label: card.title + " " + card.year;
+    accessible-role: button; accessible-label: card.title + " " + card.year + (card.done ? ", watched" : "");
     accessible-action-default => { root.opened(); }
 
     // light spilling onto the shelf
@@ -33,9 +49,10 @@ component Cover inherits Rectangle {
         }
         // glass reflection
         Rectangle { opacity: root.lit ? 0.22 : 0; background: @linear-gradient(118deg, #ffffff 0%, transparent 30%); animate opacity { duration: 200ms; } }
-        if root.card.review: Rectangle { x: parent.width - self.width - 7px; y: 7px; width: 24px; height: 24px; border-radius: 12px; background: #0d1413d0; Text { text: "?"; color: T.ink; font-family: T.data; font-size: 15px; } }
-        if root.card.watched > 0: Rectangle { y: parent.height - 4px; height: 4px; background: #00000090; Rectangle { x: 0; width: parent.width * root.card.watched; background: root.card.color; } }
+        if root.card.done: Tick { x: parent.width - self.width - 8px; y: 8px; }
+        if root.card.review: Rectangle { x: 7px; y: 7px; width: 24px; height: 24px; border-radius: 12px; background: #0d1413d0; Text { text: "?"; color: T.ink; font-family: T.data; font-size: 15px; } }
     }
+    if root.card.watched > 0 && !root.card.done: Filament { y: root.w * 1.5 + 2px; part: root.card.watched; light: root.card.color; }
     Text { y: root.w * 1.5 + 14px; width: root.w; text: root.card.title; overflow: elide; font-family: T.text; font-size: 14px; font-weight: 600; color: T.ink; }
     Data { y: root.w * 1.5 + 34px; width: root.w; text: root.card.sub; overflow: elide; }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.opened(); } changed has-hover => { if (self.has-hover) { root.hovered(); } } }
@@ -49,20 +66,21 @@ component Spine inherits Rectangle {
     width: card.spine; height: 330px;
     opacity: dimmed ? 0.16 : 1;
     animate opacity { duration: 260ms; }
-    accessible-role: button; accessible-label: card.title + " " + card.year;
+    accessible-role: button; accessible-label: card.title + " " + card.year + (card.done ? ", watched" : "");
     accessible-action-default => { root.opened(); }
     Rectangle {
-        y: root.lit ? 0px : 12px; height: 318px; width: parent.width - 3px; border-radius: 3px; clip: true;
+        y: root.lit ? 0px : 10px; height: 312px; width: parent.width - 3px; border-radius: 3px; clip: true;
         background: @linear-gradient(90deg, root.card.color.darker(230%) 0%, root.card.color.darker(root.lit ? 40% : 95%) 22%, root.card.color.darker(root.lit ? 70% : 135%) 80%, root.card.color.darker(280%) 100%);
         animate y { duration: 170ms; easing: ease-out; }
-        Rectangle { y: 16px; height: 2px; background: #ffffff40; }
+        if !root.card.done: Rectangle { y: 16px; height: 2px; background: #ffffff40; }
         Rectangle { y: parent.height - 40px; height: 2px; background: #ffffff40; }
-        Text { text: root.card.title; width: 246px; height: 26px; x: (parent.width - self.width) / 2; y: 28px + (246px - self.height) / 2; overflow: elide; vertical-alignment: center;
+        Text { text: root.card.title; width: 240px; height: 26px; x: (parent.width - self.width) / 2; y: 34px + (240px - self.height) / 2; overflow: elide; vertical-alignment: center;
             font-family: T.display; font-size: min(19px, max(13px, root.width * 0.5)); color: T.ink; transform-rotation: 90deg; }
         Text { y: parent.height - 30px; width: 100%; horizontal-alignment: center; text: root.width > 40px ? root.card.year : ""; font-family: T.data; font-size: 12px; color: T.ink; }
         if root.card.offline: Rectangle { background: #a9c4bbb0; }
-        if root.card.watched > 0: Rectangle { y: parent.height - 4px; height: 4px; background: #00000070; Rectangle { x: 0; width: parent.width * root.card.watched; background: T.ink; } }
+        if root.card.done: Tick { x: (parent.width - self.width) / 2; y: 5px; transform-scale-x: 0.72; transform-scale-y: 0.72; }
     }
+    if root.card.watched > 0 && !root.card.done: Filament { x: 0; width: parent.width - 3px; y: 325px; part: root.card.watched; light: root.card.color; }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.opened(); } changed has-hover => { if (self.has-hover) { root.hovered(); } } }
 }
 

@@ -47,7 +47,7 @@ pub struct Entry {
     pub status: String, pub rating: Option<f64>, pub poster: String, pub backdrop: String, pub color: u32, pub alang: String, pub slang: String,
     // totals over the entry's present files
     pub size: i64, pub duration: f64, pub count: i64, pub watched: i64, pub started: bool, pub added: i64, pub modified: i64, pub last_watched: i64,
-    pub online: bool, pub drives: String, pub shortest_left: f64, pub seasons: i64,
+    pub online: bool, pub drives: String, pub shortest_left: f64, /** Unfinished files, added up as fractions of one. */ pub partly: f64, pub seasons: i64,
 }
 #[derive(Debug, Clone, Default)]
 pub struct MediaFile {
@@ -64,7 +64,8 @@ pub struct LogRow { pub id: i64, pub ts: i64, pub kind: String, pub summary: Str
 const ENTRY_SQL: &str = "SELECT e.id,e.tab_id,e.title,e.sort_title,e.year,e.kind,e.match,e.provider,e.provider_id,e.tvdb,e.tmdb,e.plot,e.genres,e.people,e.status,e.rating,e.poster,e.backdrop,e.color,e.alang,e.slang,
  SUM(f.size),SUM(f.duration),SUM(f.kind!='extra'),SUM(f.watched AND f.kind!='extra'),MAX(f.position>0 OR f.watched),MAX(f.added),MAX(f.mtime),MAX(f.last_watched),
  MAX(d.online),GROUP_CONCAT(DISTINCT substr(d.path,1,2)||CASE WHEN d.label!='' THEN ' '||d.label ELSE '' END),
- COALESCE(MIN(CASE WHEN f.watched=0 AND f.kind!='extra' AND f.duration>0 THEN f.duration-f.position END),MIN(f.duration)),COUNT(DISTINCT CASE WHEN f.season>0 THEN f.season END)
+ COALESCE(MIN(CASE WHEN f.watched=0 AND f.kind!='extra' AND f.duration>0 THEN f.duration-f.position END),MIN(f.duration)),COUNT(DISTINCT CASE WHEN f.season>0 THEN f.season END),
+ COALESCE(SUM(CASE WHEN f.watched=0 AND f.kind!='extra' AND f.duration>0 THEN MIN(1.0,f.position/f.duration) END),0.0)
  FROM entries e JOIN files f ON f.entry_id=e.id AND f.missing=0 JOIN folders d ON d.id=f.folder_id ";
 
 fn entry(r: &Row) -> rusqlite::Result<Entry> {
@@ -78,7 +79,7 @@ fn entry(r: &Row) -> rusqlite::Result<Entry> {
 fn totals(e: &mut Entry, r: &Row) -> rusqlite::Result<()> {
     e.size = r.get(21)?; e.duration = r.get(22)?; e.count = r.get(23)?; e.watched = r.get(24)?; e.started = r.get(25)?; e.added = r.get(26)?;
     e.modified = r.get(27)?; e.last_watched = r.get(28)?; e.online = r.get(29)?; e.drives = r.get(30)?;
-    e.shortest_left = r.get::<_, Option<f64>>(31)?.unwrap_or(0.0); e.seasons = r.get(32)?;
+    e.shortest_left = r.get::<_, Option<f64>>(31)?.unwrap_or(0.0); e.seasons = r.get(32)?; e.partly = r.get(33)?;
     Ok(())
 }
 const FILE_SQL: &str = "SELECT f.id,f.entry_id,f.folder_id,d.path,f.rel,f.size,f.mtime,f.added,f.kind,f.season,f.episode,f.episode_end,
@@ -210,7 +211,7 @@ impl Db {
 /// Every setting's default lives here.
 pub fn default(k: &str) -> &'static str {
     match k {
-        "threshold" => "90", "autoplay" => "1", "skip_specials" => "1", "hide_spoilers" => "1", "scan_on_start" => "1", "glow" => "1", "upnext" => "10",
+        "threshold" => "90", "autoplay" => "1", "skip_specials" => "1", "hide_spoilers" => "1", "scan_on_start" => "1", "glow" => "1", "fullscreen" => "1", "upnext" => "10",
         "arr_delete" => "0", "sonarr_url" => "http://localhost:8989", "radarr_url" => "http://localhost:7878", "check_updates" => "1", "covers" => "176", "volume" => "100", _ => "",
     }
 }
