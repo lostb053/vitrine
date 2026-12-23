@@ -12,6 +12,7 @@ local mx, my, inside = -1, -1, false
 local visible, last_move, hot, dirty = 0, 0, {}, true
 local menu, scroll, dragging, thumb, last_ask = nil, 0, nil, nil, -1
 local skipped_card, sub_base = nil, nil
+local note = nil -- the note about a scene in the credits, while they run
 local p = { pos = 0, dur = 0, pause = false, vol = 100, mute = false, speed = 1, idx = 0, fs = false, chapters = {}, tracks = {}, cache = 0 }
 local data = { queue = {}, upnext = 10, autoplay = true }
 
@@ -85,7 +86,29 @@ local function chapter_kind(c)
   if t:find('intro') or t:find('opening') or t == 'op' or t:find('recap') then return 'intro' end
   if t:find('credit') or t:find('ending') or t == 'ed' or t:find('outro') then return 'credits' end
 end
+-- A film with a scene in the credits: where they begin, and where the scene is if the file has a chapter for it.
+local function credits()
+  for i = #p.chapters, 1, -1 do
+    local c, after = p.chapters[i], p.chapters[i + 1]
+    if chapter_kind(c) == 'credits' and c.time > p.dur * .4 then return c.time, after and after.time end
+  end
+  return p.dur - math.max(60, math.min(360, p.dur * .045))
+end
+local NOTE = { during = "There's a scene during the credits", after = "There's a scene after the credits", both = 'There are scenes during and after the credits' }
+-- Opens the note when the credits begin, folds it into its light after a while, and lets it go once the scene has come.
+local function mind_note()
+  local q = item(); local what = q and NOTE[q.sting or '']
+  local from, scene; if what and p.dur > 60 then from, scene = credits() end
+  if not from or p.pos < from or p.pos > p.dur - 3 or (scene and p.pos >= scene - .5) then if note then note = nil; dirty = true end; return end
+  if not note then note = { k = data.motion and 0 or 1, since = mp.get_time() }; dirty = true end
+  note.what, note.scene = what, scene
+  local want = (visible > 0 or mp.get_time() - note.since < 10) and 1 or 0
+  if note.k ~= want then
+    note.k = not data.motion and want or want > note.k and math.min(1, note.k + .09) or math.max(0, note.k - .07); dirty = true
+  end
+end
 local function do_skip()
+  if note and note.scene then mp.commandv('seek', note.scene, 'absolute+exact'); return end
   local c, e = current_chapter()
   if chapter_kind(c) == 'intro' then mp.commandv('seek', e, 'absolute+exact') elseif chapter_kind(c) == 'credits' and item(p.idx + 1) then mp.commandv('playlist-next') end
 end
@@ -159,6 +182,21 @@ local thumb_on = false
 local function hide_thumb() if thumb_on then mp.commandv('overlay-remove', 40); thumb_on = false end end
 local function bar_time(x) return math.max(0, math.min(1, (x - bar[1]) / (bar[3] - bar[1]))) * p.dur end
 
+-- A card that says what's coming. It folds up into one small light, which stays on until the scene.
+local function draw_note(lift)
+  local k = note.k * note.k * (3 - 2 * note.k)
+  local wide, h = note.what == NOTE.both and 424 or 344, note.scene and 66 or 48
+  local x2 = W - 28; local x1 = x2 - 24 - (wide - 24) * k; local mid = H - lift - 24 - (h / 2 - 24) * k
+  local top, bottom = mid - 12 - (h / 2 - 12) * k, mid + 12 + (h / 2 - 12) * k
+  local o = note.scene and k > .5 and add({ x1, top, x2, bottom }, do_skip)
+  box(x1, top, x2, bottom, WALL, .88 * k, 14)
+  local lx = x1 + 12 + 14 * k
+  box(lx - 9, mid - 9, lx + 9, mid + 9, accent, .3 + .25 * k, 9, 7)
+  box(lx - 3.5, mid - 3.5, lx + 3.5, mid + 3.5, accent, .7 + .3 * k, 3.5)
+  local a = math.max(0, k * 3 - 2); if a <= 0 then return end
+  text(x1 + 46, note.scene and mid - 10 or mid, 4, 19, note.what, INK, a)
+  if note.scene then text(x1 + 46, mid + 13, 4, 15, 'Go to it', o and accent or DIM, a) end
+end
 local function draw()
   dirty = false
   hot = {}
@@ -171,11 +209,13 @@ local function draw()
   local ch, ch_end = current_chapter(); local kind = chapter_kind(ch)
   local lift = real > 0 and 128 or 40
   local left = p.dur - p.pos
+  local carded = false
   if kind == 'intro' and p.dur > 0 and not menu then
     local b = { W - 188, H - lift - 44, W - 28, H - lift }
     local o = add(b, do_skip); box(b[1], b[2], b[3], b[4], o and accent or WALL, o and 1 or .85, 22)
     text((b[1] + b[3]) / 2, (b[2] + b[4]) / 2, 5, 19, 'Skip ' .. ((ch.title or ''):lower():find('recap') and 'recap' or 'intro'), o and WALL or INK)
   elseif nxt and data.autoplay and not menu and p.dur > 60 and (left <= data.upnext or kind == 'credits') and left > 0 and skipped_card ~= p.idx then
+    carded = true
     local b = { W - 388, H - lift - 84, W - 28, H - lift }
     local o = add(b, function() mp.commandv('playlist-next') end)
     box(b[1], b[2], b[3], b[4], WALL, .92, 14)
@@ -185,6 +225,7 @@ local function draw()
     if add({ b[3] - 34, b[2] + 4, b[3] - 6, b[2] + 32 }, function() skipped_card = p.idx end) then box(b[3] - 34, b[2] + 4, b[3] - 6, b[2] + 32, INK, .14, 14) end
     text(b[3] - 20, b[2] + 17, 5, 20, '×', INK)
   end
+  if note and not menu then draw_note(lift + (carded and 96 or 0)) end
   visible = real
   if visible <= 0 then hide_thumb(); ov.res_x, ov.res_y, ov.data = W, H, ass.text; ov:update(); return end
 
@@ -289,6 +330,7 @@ mp.add_periodic_timer(1 / 30, function()
       sub_base = mp.get_property_number('sub-pos', 100); mp.set_property_number('sub-pos', math.min(sub_base, 82))
     elseif visible == 0 and sub_base then mp.set_property_number('sub-pos', sub_base); sub_base = nil end
   end
+  mind_note()
   if dirty then draw() end
 end)
 
@@ -366,4 +408,4 @@ mp.add_key_binding(nil, 'audio', function() open('audio') end)
 mp.add_key_binding(nil, 'subs', function() open('sub') end)
 mp.add_key_binding(nil, 'episodes', function() open('episodes') end)
 mp.add_key_binding(nil, 'skip', do_skip)
-mp.register_event('file-loaded', function() skipped_card = nil; last_move = mp.get_time(); dirty = true end)
+mp.register_event('file-loaded', function() skipped_card = nil; note = nil; last_move = mp.get_time(); dirty = true end)

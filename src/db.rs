@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS places(entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE, item TEXT NOT NULL, file INTEGER REFERENCES files(id) ON DELETE SET NULL,
   season INTEGER NOT NULL, episode INTEGER NOT NULL, rank REAL NOT NULL DEFAULT 0, PRIMARY KEY(entry_id, item));
 CREATE TABLE IF NOT EXISTS drives(id TEXT PRIMARY KEY, letter TEXT NOT NULL, label TEXT NOT NULL, total INTEGER NOT NULL, free INTEGER NOT NULL, seen INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS stings(entry_id INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE, tmdb INTEGER NOT NULL, during INTEGER NOT NULL, after INTEGER NOT NULL, asked INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS moves(id INTEGER PRIMARY KEY, state TEXT NOT NULL, plan TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS airs(entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE, season INTEGER NOT NULL, episode INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(entry_id, season, episode));
 "#;
@@ -260,7 +261,7 @@ impl Db {
 /// Every setting's default lives here.
 pub fn default(k: &str) -> &'static str {
     match k {
-        "threshold" => "90", "autoplay" => "1", "skip_specials" => "1", "hide_spoilers" => "1", "scan_on_start" => "1", "sources" => "arr,tmdb,anilist,tvmaze", "glow" | "motion" | "lines" => "1", "fullscreen" => "1", "upnext" => "10",
+        "threshold" => "90", "autoplay" => "1", "skip_specials" => "1", "hide_spoilers" => "1", "scan_on_start" => "1", "sources" => "arr,tmdb,anilist,tvmaze", "glow" | "motion" | "lines" | "stings" => "1", "fullscreen" => "1", "upnext" => "10",
         "arr_delete" => "0", "sonarr_url" => "http://localhost:8989", "radarr_url" => "http://localhost:7878", "covers" => "176", "volume" => "100", _ => "",
     }
 }

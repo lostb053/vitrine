@@ -44,6 +44,7 @@ fn pass(cx: &Cx, rematch: bool, tell: &(dyn Fn(News) + Send + Sync)) -> Result<(
     if rematch || !NOTED.swap(true, Ordering::Relaxed) { arr::Session::new(&cx.db).note(&cx.db)?; }
     if let Err(e) = refresh_lists(cx, rematch, tell) { crate::note(&format!("episode lists: {e:#}")); }
     if let Err(e) = meta::release_dates(&cx.db, rematch) { crate::note(&format!("release dates: {e:#}")); }
+    if let Err(e) = crate::stings::ask(&cx.db) { crate::note(&format!("scenes in the credits: {e:#}")); }
     probe_all(cx, tell)
 }
 

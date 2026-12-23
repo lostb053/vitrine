@@ -110,8 +110,9 @@ fn overlay(db: &Db, entry: &Entry, files: &[MediaFile], q: &[MediaFile], full: b
     let c = entry.color; let bgr = format!("{:02X}{:02X}{:02X}", c & 255, (c >> 8) & 255, (c >> 16) & 255);
     let gaps = crate::next::gaps(files, &db.listing(entry.id)?, !db.on("skip_specials"), q);
     let left = |g: &Option<crate::next::Gap>| match g { Some(crate::next::Gap::Missing(c, _)) => format!("{c} missing"), Some(crate::next::Gap::Away(c, _)) => format!("{c} unplugged"), None => String::default() };
-    let items: Vec<Value> = q.iter().zip(&gaps).map(|(f, g)| json!({"gap": left(g), "label": label(f), "title": if f.title.is_empty() && f.kind != "episode" { stem(f) } else { f.title.clone() }, "show": entry.title, "season": f.season.unwrap_or(-1), "dur": f.duration, "watched": f.watched})).collect();
-    Ok(json!({"queue": items, "accent": if c == 0 { "BFD68F".into() } else { bgr }, "upnext": db.num("upnext"), "autoplay": db.on("autoplay"), "full": full}))
+    let sting = |f: &MediaFile| if f.kind == "movie" && entry.kind == "movie" { crate::stings::of(db, entry.id) } else { "" };
+    let items: Vec<Value> = q.iter().zip(&gaps).map(|(f, g)| json!({"gap": left(g), "sting": sting(f), "label": label(f), "title": if f.title.is_empty() && f.kind != "episode" { stem(f) } else { f.title.clone() }, "show": entry.title, "season": f.season.unwrap_or(-1), "dur": f.duration, "watched": f.watched})).collect();
+    Ok(json!({"queue": items, "accent": if c == 0 { "BFD68F".into() } else { bgr }, "upnext": db.num("upnext"), "autoplay": db.on("autoplay"), "motion": db.on("motion") && crate::win::animations(), "full": full}))
 }
 /// Lines the files up in mpv and starts at one of them.
 fn load(mpv: &Mpv, entry: &Entry, q: &[MediaFile], at: usize, from: From) -> Result<()> {

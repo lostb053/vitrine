@@ -69,7 +69,7 @@ pub const MAYBE: f64 = 0.55;
 
 // ---- TMDB
 const TMDB: &str = "https://api.themoviedb.org/3";
-fn tmdb(db: &Db, path: &str, q: &[(&str, &str)]) -> Result<Value> {
+pub fn tmdb(db: &Db, path: &str, q: &[(&str, &str)]) -> Result<Value> {
     let base = crate::address(TMDB, "VITRINE_TMDB");
     let k = db.get("tmdb_key");
     if k.is_empty() { bail!("no TMDB key"); }
