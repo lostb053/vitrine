@@ -224,28 +224,19 @@ impl Ui {
         let (q, at) = player::queue(&files, None, !d.on("skip_specials"));
         let next = q.get(at).cloned();
         let begun = files.iter().any(|f| f.watched || f.position > 0.0);
-        let play = match &next { Some(n) if n.kind == "episode" => format!("{} {}", if n.position > 5.0 { "Resume" } else if begun { "Continue" } else { "Play" }, player::label(n)), Some(n) if n.position > 5.0 => format!("Resume at {}", clock(n.position)), _ => "Play".into() };
-        let play = if !begun { "Play".to_string() } else { play };
+        let play = play_label(next.as_ref(), begun);
         let info: serde_json::Value = files.iter().find(|f| !f.info.is_empty()).and_then(|f| serde_json::from_str(&f.info).ok()).unwrap_or_default();
-        let list = |k: &str, code: bool| { let mut v: Vec<String> = info[k].as_array().into_iter().flatten().map(|a| { let l = a["lang"].as_str().unwrap_or(""); let l = if l.is_empty() || l == "und" { "Unknown".into() } else { l.to_uppercase() }; if code { format!("{l} {} {}", codec(a), a["ch"].as_str().unwrap_or("").replace("(side)", "")).trim().to_string() } else { l } }).collect(); v.dedup(); let n = v.len(); v.truncate(if code { 1 } else { 3 }); let mut s = v.join(", "); if n > v.len() { s += &format!(" +{}", n - v.len()); } s };
-        let v = &info["video"];
-        let video = if v.is_null() { String::default() } else { [res(v), v["codec"].as_str().unwrap_or("").to_uppercase().replace("H264", "H.264"), v["hdr"].as_str().unwrap_or("").to_string()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ") };
-        let seasons: Vec<i32> = { let mut s: Vec<i32> = files.iter().filter(|f| f.kind == "episode").filter_map(|f| f.season).collect(); s.sort(); s.dedup(); if s.first() == Some(&0) { s.rotate_left(1); } s };
+        let seasons = season_numbers(&files);
         if !seasons.contains(&self.season) { self.season = next.as_ref().and_then(|n| n.season).filter(|s| seasons.contains(s)).or(seasons.first().copied()).unwrap_or(-1); }
-        let films = files.iter().filter(|f| f.kind == "movie").count();
-        let contents = if !seasons.is_empty() { let mut s = format!("{}, {}", plural(seasons.iter().filter(|s| **s > 0).count().max(1) as i64, "season"), plural(files.iter().filter(|f| f.kind == "episode").count() as i64, "episode")); if films > 0 { s += &format!(", {}", plural(films as i64, "movie")); } s } else { plural(e.count, "file") };
+        let contents = contents(&files, &seasons, e.count);
         let art = self.cx.paths.art(); let load = |n: &str| (!n.is_empty()).then(|| Image::load_from_path(&art.join(n)).ok()).flatten();
         let old = self.app.get_info(); let same = old.id as i64 == e.id;
         let back = if same && old.has_backdrop { Some(old.backdrop.clone()) } else if e.backdrop.is_empty() { None } else { faded(&art.join(&e.backdrop)) };
-        let mut m: Vec<String> = vec![]; if let Some(y) = e.year { m.push(y.to_string()); } if let Some(r) = e.rating { m.push(format!("Rated {r:.1}")); } for x in [&e.genres, &e.status] { if !x.is_empty() { m.push(x.clone()); } }
-        self.app.set_info(Info { id: e.id as i32, title: e.title.as_str().into(), meta: m.join("  ·  ").into(), plot: e.plot.as_str().into(), genres: e.genres.as_str().into(), people: e.people.as_str().into(), source: e.provider.as_str().into(), size: size(e.size).into(), runtime: time(e.duration).into(), count: contents.into(),
-            video: video.into(), audio: list("audio", true).into(), subs: list("subs", false).into(), drive: e.drives.as_str().into(), poster: self.images.get(&e.id).map(|i| i.1.clone()).unwrap_or_default(), has_backdrop: back.is_some(), backdrop: back.unwrap_or_default(),
+        self.app.set_info(Info { id: e.id as i32, title: e.title.as_str().into(), meta: facts(&e).into(), plot: e.plot.as_str().into(), genres: e.genres.as_str().into(), people: e.people.as_str().into(), source: e.provider.as_str().into(), size: size(e.size).into(), runtime: time(e.duration).into(), count: contents.into(),
+            video: video_label(&info["video"]).into(), audio: tracks(&info["audio"], true).into(), subs: tracks(&info["subs"], false).into(), drive: e.drives.as_str().into(), poster: self.images.get(&e.id).map(|i| i.1.clone()).unwrap_or_default(), has_backdrop: back.is_some(), backdrop: back.unwrap_or_default(),
             glow: if e.poster.is_empty() { Image::default() } else { load(&meta::glow_name(&e.poster)).unwrap_or_default() }, color: rgb(e.color), play: play.into(), offline: !e.online, watched_all: e.count > 0 && e.watched == e.count, matched: e.matched.as_str().into() });
         let hide = d.on("hide_spoilers"); let now = next.map_or(0, |n| n.id);
-        let conv = |f: &MediaFile| { let i: serde_json::Value = serde_json::from_str(&f.info).unwrap_or_default(); let stem = std::path::Path::new(&f.rel).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-            let mut det = vec![res(&i["video"]), i["video"]["codec"].as_str().unwrap_or("").to_uppercase(), i["audio"].as_array().and_then(|a| a.first()).map(codec).unwrap_or_default(), f.source.clone(), f.aired.clone()]; det.retain(|s| !s.is_empty());
-            FileInfo { id: f.id as i32, code: if f.kind == "episode" { player::label(f) } else if f.kind == "extra" { "Extra".into() } else { f.year.map_or_else(|| "File".into(), |y| y.to_string()) }.into(), title: if !f.title.is_empty() { f.title.clone() } else if f.kind == "episode" { format!("Episode {}", f.episode.unwrap_or(0)) } else { stem }.into(),
-                plot: if hide && !f.watched { String::default() } else { f.plot.replace('\n', " ") }.into(), detail: det.join("  ·  ").into(), runtime: time(f.duration).into(), size: size(f.size).into(), weight: (f.duration as f32).max(60.0), progress: if f.duration > 0.0 { (f.position / f.duration) as f32 } else { 0.0 }, watched: f.watched, offline: !f.online, now: f.id == now && begun, season: f.season.unwrap_or(-1) } };
+        let conv = |f: &MediaFile| file_info(f, hide && !f.watched, f.id == now && begun);
         self.app.set_seasons(model(seasons.iter().map(|s| { let v: Vec<_> = files.iter().filter(|f| f.kind == "episode" && f.season == Some(*s)).collect();
             SeasonInfo { name: if *s == 0 { "Specials".into() } else { format!("Season {s}").into() }, number: *s, watched: v.iter().filter(|f| f.watched).count() as i32, total: v.len() as i32, runtime: time(v.iter().map(|f| f.duration).sum()).into(), size: size(v.iter().map(|f| f.size).sum()).into() } }).collect()));
         self.app.set_ribbon(model(files.iter().filter(|f| f.kind == "episode" && f.season == Some(self.season)).map(conv).collect()));
@@ -404,6 +395,47 @@ impl Ui {
     fn load_file(&mut self, i: i32) { let f = self.conf_files(); self.app.set_files(strs(&f)); let i = i.clamp(0, f.len() as i32 - 1); self.app.set_file(i); self.app.set_body(std::fs::read_to_string(self.cx.paths.config().join(&f[i as usize])).unwrap_or_default().into()); self.app.set_body_dirty(false); }
 }
 
+fn play_label(next: Option<&MediaFile>, begun: bool) -> String {
+    match next {
+        Some(_) if !begun => "Play".into(),
+        Some(n) if n.kind == "episode" => format!("{} {}", if n.position > 5.0 { "Resume" } else { "Continue" }, player::label(n)),
+        Some(n) if n.position > 5.0 => format!("Resume at {}", clock(n.position)),
+        _ => "Play".into(),
+    }
+}
+fn video_label(v: &serde_json::Value) -> String {
+    if v.is_null() { return String::default(); }
+    let parts = [res(v), v["codec"].as_str().unwrap_or("").to_uppercase().replace("H264", "H.264"), v["hdr"].as_str().unwrap_or("").to_string()];
+    parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
+}
+/// Languages of the audio or subtitle tracks; `code` adds the format of the first one.
+fn tracks(list: &serde_json::Value, code: bool) -> String {
+    let mut v: Vec<String> = list.as_array().into_iter().flatten().map(|a| { let l = a["lang"].as_str().unwrap_or(""); let l = if l.is_empty() || l == "und" { "Unknown".into() } else { l.to_uppercase() }; if code { format!("{l} {} {}", codec(a), a["ch"].as_str().unwrap_or("").replace("(side)", "")).trim().to_string() } else { l } }).collect(); v.dedup(); let n = v.len(); v.truncate(if code { 1 } else { 3 }); let mut s = v.join(", "); if n > v.len() { s += &format!(" +{}", n - v.len()); } s
+}
+/// Season numbers in order, with specials (season 0) last.
+fn season_numbers(files: &[MediaFile]) -> Vec<i32> {
+    let mut s: Vec<i32> = files.iter().filter(|f| f.kind == "episode").filter_map(|f| f.season).collect(); s.sort_unstable(); s.dedup();
+    if s.first() == Some(&0) { s.rotate_left(1); }
+    s
+}
+fn contents(files: &[MediaFile], seasons: &[i32], count: i64) -> String {
+    if seasons.is_empty() { return plural(count, "file"); }
+    let of = |k: &str| files.iter().filter(|f| f.kind == k).count() as i64;
+    let mut s = format!("{}, {}", plural(seasons.iter().filter(|s| **s > 0).count().max(1) as i64, "season"), plural(of("episode"), "episode"));
+    if of("movie") > 0 { s += &format!(", {}", plural(of("movie"), "movie")); }
+    s
+}
+fn facts(e: &Entry) -> String {
+    let mut m: Vec<String> = vec![]; if let Some(y) = e.year { m.push(y.to_string()); } if let Some(r) = e.rating { m.push(format!("Rated {r:.1}")); } for x in [&e.genres, &e.status] { if !x.is_empty() { m.push(x.clone()); } }
+    m.join("  ·  ")
+}
+fn file_info(f: &MediaFile, hide: bool, now: bool) -> FileInfo {
+    let i: serde_json::Value = serde_json::from_str(&f.info).unwrap_or_default(); let stem = std::path::Path::new(&f.rel).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            let mut det = vec![res(&i["video"]), i["video"]["codec"].as_str().unwrap_or("").to_uppercase(), i["audio"].as_array().and_then(|a| a.first()).map(codec).unwrap_or_default(), f.source.clone(), f.aired.clone()]; det.retain(|s| !s.is_empty());
+            FileInfo { id: f.id as i32, code: if f.kind == "episode" { player::label(f) } else if f.kind == "extra" { "Extra".into() } else { f.year.map_or_else(|| "File".into(), |y| y.to_string()) }.into(), title: if !f.title.is_empty() { f.title.clone() } else if f.kind == "episode" { format!("Episode {}", f.episode.unwrap_or(0)) } else { stem }.into(),
+                plot: if hide { String::default() } else { f.plot.replace('\n', " ") }.into(), detail: det.join("  ·  ").into(), runtime: time(f.duration).into(), size: size(f.size).into(), weight: (f.duration as f32).max(60.0), progress: if f.duration > 0.0 { (f.position / f.duration) as f32 } else { 0.0 }, watched: f.watched, offline: !f.online, now: now, season: f.season.unwrap_or(-1) }
+}
+
 fn test_arr(d: &Db) -> String {
     let mut o = vec![]; for b in [true, false] { match meta::Arr::new(d, b) { None => o.push(format!("{} has no key", if b { "Sonarr" } else { "Radarr" })), Some(a) => o.push(match a.test() { Ok(v) => format!("{} {v} connected", a.name()), Err(e) => { note(&format!("{e:#}")); format!("{} did not answer", a.name()) } }) } } format!("{}.", o.join(", "))
 }
@@ -521,14 +553,26 @@ fn drive() {
         if g(0) == "sleep" { std::thread::sleep(Duration::from_millis(n as u64)); continue; }
         if g(0) == "mpv" { let (t, r) = std::sync::mpsc::channel(); later(move |u| { let _ = t.send(u.player.clone()); }); if let Ok(Some(p)) = r.recv() { println!("mpv {} -> {:?}", &l[4..], serde_json::from_str(&l[4..]).map(|c| p.mpv().cmd(c))); } else { println!("mpv: no player"); } continue; }
         let app = std::sync::mpsc::channel(); later(move |u| { let _ = app.0.send(u.app.as_weak()); }); let Ok(w) = app.1.recv() else { continue };
-        let _ = w.upgrade_in_event_loop(move |x| match g(0).as_str() {
-            "shot" => match x.window().take_snapshot() { Ok(b) => { let _ = image::save_buffer(g(1), b.as_bytes(), b.width(), b.height(), image::ColorType::Rgba8); println!("shot {}", g(1)); } Err(e) => println!("shot failed {e}") },
-            "size" => x.window().set_size(slint::LogicalSize::new(n as f32, g(2).parse().unwrap_or(800.0))), "pos" => x.window().set_position(slint::PhysicalPosition::new(n, 40)),
-            "tab" => x.invoke_pick_tab(n), "open" => { ui(|u| if let Some(i) = u.entries.iter().find(|e| e.title.starts_with(&l[5..])).map(|e| e.id) { u.open(i); }); }
-            "hover" => x.invoke_hover(n), "act0" => x.invoke_empty_act(), "play" => x.invoke_play(n), "season" => x.invoke_pick_season(n), "page" => x.set_page(g(1).into()), "settings" => { x.set_section(n); x.invoke_open_settings(); } "log" => x.invoke_open_log(), "view" => x.invoke_set_view(n == 1), "have" => x.set_have(n as f32),
-            "sort" => x.invoke_set_sort(n), "search" => { x.set_query(g(1).into()); x.invoke_searched(g(1).into()); } "key" => { x.invoke_key(g(1).into()); } "set" => x.invoke_change(g(1).into(), g(2).into()), "act" => x.invoke_act(g(1).into()), "fix" => x.invoke_fix_match(), "delete" => x.invoke_remove_entry(), "accept" => x.invoke_dlg_accept(), "choose" => x.invoke_dlg_choose(n), "cancel" => x.set_dialog("".into()), "undo" => x.invoke_undo(n),
-            "say" => println!("{} | page {} | toast {} | status {} | plate {} {} | total {}", g(1), x.get_page(), x.get_toast(), x.get_status(), x.get_plate_title(), x.get_plate_line(), x.get_total()), "files" => { ui(|u| for f in u.files_of(None) { println!("{} {} pos {:.0} played {:.0} watched {}", f.id, player::label(&f), f.position, f.played, f.watched); }); }
-            "quit" => { ui(|u| if let Some(p) = u.player.take() { p.close(); }); let _ = slint::quit_event_loop(); } _ => println!("? {l}"),
-        });
+        let _ = w.upgrade_in_event_loop(move |x| if !drive_view(&x, &g, n, &l) && !drive_act(&x, &g, n) { println!("? {l}"); });
     });
+}
+#[cfg(debug_assertions)]
+fn drive_view(x: &App, g: &dyn Fn(usize) -> String, n: i32, l: &str) -> bool {
+    match g(0).as_str() {
+        "shot" => match x.window().take_snapshot() { Ok(b) => { let _ = image::save_buffer(g(1), b.as_bytes(), b.width(), b.height(), image::ColorType::Rgba8); println!("shot {}", g(1)); } Err(e) => println!("shot failed {e}") },
+        "size" => x.window().set_size(slint::LogicalSize::new(n as f32, g(2).parse().unwrap_or(800.0))), "pos" => x.window().set_position(slint::PhysicalPosition::new(n, 40)),
+        "tab" => x.invoke_pick_tab(n), "open" => { ui(|u| if let Some(i) = u.entries.iter().find(|e| e.title.starts_with(&l[5..])).map(|e| e.id) { u.open(i); }); }
+        "hover" => x.invoke_hover(n), "act0" => x.invoke_empty_act(), "play" => x.invoke_play(n), "season" => x.invoke_pick_season(n), "page" => x.set_page(g(1).into()), "settings" => { x.set_section(n); x.invoke_open_settings(); } "log" => x.invoke_open_log(), "view" => x.invoke_set_view(n == 1), "have" => x.set_have(n as f32),
+        _ => return false,
+    }
+    true
+}
+#[cfg(debug_assertions)]
+fn drive_act(x: &App, g: &dyn Fn(usize) -> String, n: i32) -> bool {
+    match g(0).as_str() {
+        "sort" => x.invoke_set_sort(n), "search" => { x.set_query(g(1).into()); x.invoke_searched(g(1).into()); } "key" => { x.invoke_key(g(1).into()); } "set" => x.invoke_change(g(1).into(), g(2).into()), "act" => x.invoke_act(g(1).into()), "fix" => x.invoke_fix_match(), "delete" => x.invoke_remove_entry(), "accept" => x.invoke_dlg_accept(), "choose" => x.invoke_dlg_choose(n), "cancel" => x.set_dialog("".into()), "undo" => x.invoke_undo(n),
+        "say" => println!("{} | page {} | toast {} | status {} | plate {} {} | total {}", g(1), x.get_page(), x.get_toast(), x.get_status(), x.get_plate_title(), x.get_plate_line(), x.get_total()), "files" => { ui(|u| for f in u.files_of(None) { println!("{} {} pos {:.0} played {:.0} watched {}", f.id, player::label(&f), f.position, f.played, f.watched); }); }
+        "quit" => { ui(|u| if let Some(p) = u.player.take() { p.close(); }); let _ = slint::quit_event_loop(); } _ => return false,
+    }
+    true
 }

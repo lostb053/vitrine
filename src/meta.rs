@@ -160,7 +160,7 @@ impl Arr {
     }
     pub fn rescan(&self, id: i64) -> Result<()> {
         let command: Value = if self.sonarr { json!({"name": "RescanSeries", "seriesId": id}) } else { json!({"name": "RescanMovie", "movieId": id}) };
-        HTTP.post(format!("{}/api/v3/command", self.url)).header("X-Api-Key", &self.key).send_json(&command)?; Ok(())
+        HTTP.post(format!("{}/api/v3/command", self.url)).header("X-Api-Key", &self.key).header("Content-Type", "application/json").send(command.to_string())?; Ok(())
     }
 }
 
@@ -303,6 +303,20 @@ fn accent(img: &image::RgbImage) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A one-request stand-in server checks what Sonarr would receive.
+    #[test] fn rescan_sends_json() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let port = l.local_addr().unwrap().port();
+        let t = std::thread::spawn(move || { let (mut c, _) = l.accept().unwrap(); let mut got = String::default(); let mut b = [0u8; 2048];
+            while !got.contains("seriesId\":7") { let n = c.read(&mut b).unwrap(); if n == 0 { break; } got += &String::from_utf8_lossy(&b[..n]); }
+            c.write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap(); got });
+        let d = std::env::temp_dir().join(format!("vitrine-arr-{}", std::process::id())); let db = Db::open(&d.join("v.db")).unwrap();
+        db.put("sonarr_url", &format!("http://127.0.0.1:{port}")).unwrap(); db.put("sonarr_key", "k").unwrap();
+        Arr::new(&db, true).unwrap().rescan(7).unwrap();
+        let got = t.join().unwrap(); let low = got.to_lowercase();
+        assert!(got.starts_with("POST /api/v3/command") && got.contains("RescanSeries") && low.contains("content-type: application/json") && low.contains("x-api-key: k"), "{got}");
+        drop(db); let _ = std::fs::remove_dir_all(d);
+    }
     fn c(t: &str, y: i32) -> Candidate { Candidate { title: t.into(), year: Some(y), ..Default::default() } }
     #[test] fn scoring() {
         assert!(score("Dark Matter", Some(2024), &c("Dark Matter", 2024)) >= SURE);

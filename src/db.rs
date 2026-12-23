@@ -68,11 +68,18 @@ const ENTRY_SQL: &str = "SELECT e.id,e.tab_id,e.title,e.sort_title,e.year,e.kind
  FROM entries e JOIN files f ON f.entry_id=e.id AND f.missing=0 JOIN folders d ON d.id=f.folder_id ";
 
 fn entry(r: &Row) -> rusqlite::Result<Entry> {
-    Ok(Entry { id: r.get(0)?, tab_id: r.get(1)?, title: r.get(2)?, sort_title: r.get(3)?, year: r.get(4)?, kind: r.get(5)?, matched: r.get(6)?, provider: r.get(7)?,
+    let mut e = Entry { id: r.get(0)?, tab_id: r.get(1)?, title: r.get(2)?, sort_title: r.get(3)?, year: r.get(4)?, kind: r.get(5)?, matched: r.get(6)?, provider: r.get(7)?,
         provider_id: r.get(8)?, tvdb: r.get(9)?, tmdb: r.get(10)?, plot: r.get(11)?, genres: r.get(12)?, people: r.get(13)?, status: r.get(14)?, rating: r.get(15)?,
-        poster: r.get(16)?, backdrop: r.get(17)?, color: r.get(18)?, alang: r.get(19)?, slang: r.get(20)?, size: r.get(21)?, duration: r.get(22)?, count: r.get(23)?,
-        watched: r.get(24)?, started: r.get(25)?, added: r.get(26)?, modified: r.get(27)?, last_watched: r.get(28)?, online: r.get(29)?, drives: r.get(30)?,
-        shortest_left: r.get::<_, Option<f64>>(31)?.unwrap_or(0.0), seasons: r.get(32)? })
+        poster: r.get(16)?, backdrop: r.get(17)?, color: r.get(18)?, alang: r.get(19)?, slang: r.get(20)?, ..Default::default() };
+    totals(&mut e, r)?;
+    Ok(e)
+}
+/// The columns added up over an entry's files.
+fn totals(e: &mut Entry, r: &Row) -> rusqlite::Result<()> {
+    e.size = r.get(21)?; e.duration = r.get(22)?; e.count = r.get(23)?; e.watched = r.get(24)?; e.started = r.get(25)?; e.added = r.get(26)?;
+    e.modified = r.get(27)?; e.last_watched = r.get(28)?; e.online = r.get(29)?; e.drives = r.get(30)?;
+    e.shortest_left = r.get::<_, Option<f64>>(31)?.unwrap_or(0.0); e.seasons = r.get(32)?;
+    Ok(())
 }
 const FILE_SQL: &str = "SELECT f.id,f.entry_id,f.folder_id,d.path,f.rel,f.size,f.mtime,f.added,f.kind,f.season,f.episode,f.episode_end,
  COALESCE(NULLIF(p.title,''),f.title),f.year,f.source,f.duration,f.info,f.position,f.played,f.watched,f.last_watched,d.online,COALESCE(p.plot,''),COALESCE(p.aired,'')
