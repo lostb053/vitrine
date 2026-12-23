@@ -13,7 +13,7 @@ struct Stand { disk: disks::Shown, x: f32, case: cabinet::Case }
 pub struct State { stands: Vec<Stand>, cases: Rc<VecModel<DriveCase>>, spines: Vec<(String, Rc<VecModel<DriveSpine>>)>, w: f32, h: f32, /** The title that is lit, and which cabinet it's in. */ hot: (i64, usize), held: Option<(i64, usize)>, aim: Option<usize>, tick: Timer }
 
 /// Changes a list in place, matched by key, so what stays can glide to where it belongs.
-fn sync<T: Clone + PartialEq + 'static>(m: &VecModel<T>, new: Vec<T>, key: impl Fn(&T) -> SharedString) {
+pub(super) fn sync<T: Clone + PartialEq + 'static>(m: &VecModel<T>, new: Vec<T>, key: impl Fn(&T) -> SharedString) {
     let keys: HashSet<SharedString> = new.iter().map(&key).collect();
     for i in (0..m.row_count()).rev() { if m.row_data(i).is_none_or(|o| !keys.contains(&key(&o))) { m.remove(i); } }
     for (i, n) in new.into_iter().enumerate() {

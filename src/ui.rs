@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 mod drives;
 mod row;
+mod week;
 
 const KINDS: [&str; 5] = ["movies", "shows", "anime", "mixed", "plain"];
 const SORTS: [&str; 8] = ["title", "year", "added", "modified", "watched", "runtime", "size", "rating"];
@@ -28,7 +29,7 @@ enum Pending { None, Delete(Vec<Doomed>, String), Rename(i64), Place(i64), Tab(i
 struct Ui {
     app: App, cx: Cx, tabs: Vec<Tab>, tab: i64, query: String, entries: Vec<Entry>, order: Vec<i64>, rows: Vec<Rc<VecModel<Card>>>, at: HashMap<i64, (usize, usize)>, cols: usize, sig: u64,
     images: HashMap<i64, (String, Image)>, lru: VecDeque<i64>, asked: HashSet<i64>, decode: crossbeam_channel::Sender<(i64, String)>, wants: Vec<i64>, selected: i64, glow: String,
-    entry: i64, season: i32, row: row::Row, drives: drives::State, pending: Pending, found: Vec<meta::Candidate>, search_no: u64, have_seen: bool, host: Option<isize>, player: Option<Arc<Player>>, toast_no: u64, seed: u64, picked: HashSet<i64>, anchor: i64, /** Opened full screen and never been a window yet. */ unsized_yet: bool,
+    entry: i64, season: i32, row: row::Row, drives: drives::State, week: week::State, pending: Pending, found: Vec<meta::Candidate>, search_no: u64, have_seen: bool, host: Option<isize>, player: Option<Arc<Player>>, toast_no: u64, seed: u64, picked: HashSet<i64>, anchor: i64, /** Opened full screen and never been a window yet. */ unsized_yet: bool,
 }
 thread_local! { static UI: RefCell<Option<Ui>> = const { RefCell::new(None) }; }
 fn ui<R>(f: impl FnOnce(&mut Ui) -> R) -> Option<R> { UI.with(|u| match u.try_borrow_mut() { Ok(mut g) => g.as_mut().map(f), Err(_) => { note("interface was busy"); None } }) }
@@ -62,7 +63,7 @@ pub fn run(paths: Paths) -> Result<()> {
     let last: i64 = db.get("tab").parse().unwrap_or(1);
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64);
     let mut u = Ui { app: app.clone_strong(), cx: cx.clone(), tabs: vec![], tab: last, query: String::default(), entries: vec![], order: vec![], rows: vec![], at: HashMap::new(), cols: 0, sig: 0, images: HashMap::new(), lru: VecDeque::new(), asked: HashSet::new(), decode: dtx, wants: vec![],
-        selected: 0, glow: String::default(), entry: 0, season: -1, row: row::Row::default(), drives: drives::State::default(), pending: Pending::None, found: vec![], search_no: 0, have_seen: false, host: None, player: None, toast_no: 0, seed, picked: HashSet::new(), anchor: 0, unsized_yet: db.on("fullscreen") };
+        selected: 0, glow: String::default(), entry: 0, season: -1, row: row::Row::default(), drives: drives::State::default(), week: week::State::default(), pending: Pending::None, found: vec![], search_no: 0, have_seen: false, host: None, player: None, toast_no: 0, seed, picked: HashSet::new(), anchor: 0, unsized_yet: db.on("fullscreen") };
     u.look(); u.reload();
     UI.with(|c| *c.borrow_mut() = Some(u));
     wire(&app);
@@ -120,7 +121,7 @@ impl Ui {
     /// New data arrived in the background: refresh in place without losing the scroll position.
     fn changed(&mut self) {
         self.reload();
-        match self.app.get_page().as_str() { "info" => self.show_info(), "drives" => self.show_drives(), "settings" if self.app.get_section() == 0 => self.tab_edits(), _ => {} }
+        match self.app.get_page().as_str() { "info" => self.show_info(), "drives" => self.show_drives(), "week" => self.show_week(), "settings" if self.app.get_section() == 0 => self.tab_edits(), _ => {} }
     }
     fn cur_tab(&self) -> Option<Tab> { self.tabs.iter().find(|t| t.id == self.tab).cloned() }
     fn arrange(&mut self) {
@@ -191,7 +192,7 @@ impl Ui {
     }
     fn got_poster(&mut self, id: i64, name: String, img: Image) {
         self.asked.remove(&id); self.images.insert(id, (name, img)); self.lru.retain(|x| *x != id); self.lru.push_back(id);
-        self.touch(id);
+        self.touch(id); if self.app.get_page() == "week" { self.show_week(); }
         while self.lru.len() > KEEP { let Some(old) = self.lru.pop_front() else { break }; self.images.remove(&old); self.touch(old); }
         if self.app.get_page() == "info" && id == self.entry { let mut i = self.app.get_info(); i.poster.clone_from(&self.images[&id].1); self.app.set_info(i); }
     }
@@ -228,7 +229,7 @@ impl Ui {
     }
 
     // ---- info page
-    fn open(&mut self, id: i64) { self.entry = id; self.season = -1; self.selected = id; self.need(id); self.show_info(); if self.entry != 0 { self.app.set_page("info".into()); } self.placard(); }
+    fn open(&mut self, id: i64) { self.entry = id; self.season = -1; self.selected = id; self.need(id); self.show_info(); if self.entry != 0 { self.app.set_page("info".into()); self.app.invoke_focus_shelf(); } self.placard(); }
     fn show_info(&mut self) {
         let d = self.db();
         let Ok(Some(e)) = d.entry(self.entry) else { self.entry = 0; if self.app.get_page() == "info" { self.app.set_page("shelf".into()); self.app.invoke_focus_shelf(); } return };
@@ -398,7 +399,7 @@ impl Ui {
             let begun = e.started && e.watched < e.count; let done = e.count > 0 && e.watched == e.count;
             let mut v = vec![];
             if e.online { v.push(item("play", if begun { "Continue" } else { "Play" })); if begun { v.push(item("restart", "Play from start")); } }
-            v.push(item("open", "Details")); v.push(item("select", "Select"));
+            v.push(item("open", "Details")); if self.app.get_page() == "shelf" { v.push(item("select", "Select")); }
             v.push(if done { item("unwatched", "Mark unwatched") } else { item("watched", "Mark watched") });
             v.push(item("fix", "Fix match")); if e.kind != "movie" && !e.provider_id.is_empty() { v.push(item("list", "Refresh episode list")); } if e.online { v.push(item("moves", "Move to another drive")); v.push(item("reveal", "Open folder")); v.push(item("delete", "Delete")); }
             v
@@ -639,7 +640,7 @@ fn usual_folders(places: &[std::path::PathBuf]) -> Vec<(String, &'static str, Ve
     out.sort_by_key(|x| KINDS.iter().position(|k| *k == x.1)); out
 }
 
-fn wire(app: &App) { row::wire(app); drives::wire(app); wire_shelf(app); wire_info(app); wire_settings(app); wire_log(app); }
+fn wire(app: &App) { row::wire(app); drives::wire(app); week::wire(app); wire_shelf(app); wire_info(app); wire_settings(app); wire_log(app); }
 fn wire_shelf(app: &App) {
     app.on_pick_tab(|i| { ui(|u| { u.tab = i as i64; let _ = u.cx.db.put("tab", &i.to_string()); u.query.clear(); u.app.set_query("".into()); u.app.invoke_scroll_to(0.0); u.reload(); u.app.invoke_focus_shelf(); }); });
     app.on_open(|i| { ui(|u| u.open(i as i64)); });
@@ -667,7 +668,7 @@ fn wire_shelf(app: &App) {
     let weak = app.as_weak();
     app.on_menu_act(move |k| if let Some(a) = weak.upgrade() { menu_act(&a, &k); });
     app.on_win_act(|a| { later(move |u| u.window(&a)); });
-    app.on_resized(|| { let _ = slint::invoke_from_event_loop(|| { ui(|u| { u.fill(); if u.app.get_page() == "info" { u.lay_order(); } u.show_drives(); }); }); });
+    app.on_resized(|| { let _ = slint::invoke_from_event_loop(|| { ui(|u| { u.fill(); if u.app.get_page() == "info" { u.lay_order(); } u.show_drives(); u.show_week(); }); }); });
 }
 fn menu_act(a: &App, k: &str) {
     let id = i64::from(a.get_menu_for());
@@ -753,7 +754,7 @@ fn drive_view(x: &App, g: &dyn Fn(usize) -> String, n: i32, l: &str) -> bool {
         "size" => x.window().set_size(slint::LogicalSize::new(n as f32, g(2).parse().unwrap_or(800.0))), "pos" => x.window().set_position(slint::PhysicalPosition::new(n, 40)),
         "win" => x.invoke_win_act(g(1).into()), "deep" => { x.set_deep(n == 1); x.invoke_deepen(); }
         "tab" => x.invoke_pick_tab(n), "open" => { ui(|u| if let Some(i) = u.entries.iter().find(|e| e.title.starts_with(&l[5..])).map(|e| e.id) { u.open(i); }); }
-        "hover" => x.invoke_hover(n), "act0" => x.invoke_empty_act(), "play" => x.invoke_play(n), "season" => x.invoke_pick_season(n), "page" => x.set_page(g(1).into()), "settings" => { x.set_section(n); x.invoke_open_settings(); } "log" => x.invoke_open_log(), "drives" => x.invoke_open_drives(), "view" => x.invoke_set_view(n == 1), "have" => x.set_have(n as f32),
+        "hover" => x.invoke_hover(n), "act0" => x.invoke_empty_act(), "play" => x.invoke_play(n), "season" => x.invoke_pick_season(n), "page" => x.set_page(g(1).into()), "settings" => { x.set_section(n); x.invoke_open_settings(); } "log" => x.invoke_open_log(), "drives" => x.invoke_open_drives(), "week" => x.invoke_open_week(), "view" => x.invoke_set_view(n == 1), "have" => x.set_have(n as f32),
         _ => return false,
     }
     true
@@ -767,7 +768,7 @@ fn drive_input(x: &App, g: &dyn Fn(usize) -> String, l: &str) -> bool {
         // "press x y", "move x y" and "release x y" drag things about, step by step.
         "press" | "move" | "release" => { let p: Vec<f32> = l.split(' ').skip(1).filter_map(|v| v.parse().ok()).collect(); let position = slint::LogicalPosition::new(p[0], p[1]); let button = slint::platform::PointerEventButton::Left;
             x.window().dispatch_event(match g(0).as_str() { "press" => slint::platform::WindowEvent::PointerPressed { position, button }, "move" => slint::platform::WindowEvent::PointerMoved { position }, _ => slint::platform::WindowEvent::PointerReleased { position, button } }); }
-        "down" | "up" => { let text: SharedString = match g(1).as_str() { "ctrl" => slint::platform::Key::Control.into(), "shift" => slint::platform::Key::Shift.into(), "del" => slint::platform::Key::Delete.into(), "tab" => slint::platform::Key::Tab.into(), "enter" => slint::platform::Key::Return.into(), "left" => slint::platform::Key::LeftArrow.into(), "right" => slint::platform::Key::RightArrow.into(), "esc" => slint::platform::Key::Escape.into(), k => k.into() };
+        "down" | "up" => { let text: SharedString = match g(1).as_str() { "ctrl" => slint::platform::Key::Control.into(), "shift" => slint::platform::Key::Shift.into(), "del" => slint::platform::Key::Delete.into(), "tab" => slint::platform::Key::Tab.into(), "enter" => slint::platform::Key::Return.into(), "left" => slint::platform::Key::LeftArrow.into(), "right" => slint::platform::Key::RightArrow.into(), "esc" => slint::platform::Key::Escape.into(), "above" => slint::platform::Key::UpArrow.into(), "below" => slint::platform::Key::DownArrow.into(), "next" => slint::platform::Key::PageDown.into(), k => k.into() };
             x.window().dispatch_event(if g(0) == "down" { slint::platform::WindowEvent::KeyPressed { text } } else { slint::platform::WindowEvent::KeyReleased { text } }); }
         _ => return false,
     }

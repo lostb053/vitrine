@@ -3,8 +3,9 @@ import { Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, 
 import { ShelfView } from "shelf.slint";
 import { InfoView } from "info.slint";
 import { DrivesView, Drives, DriveCase, DriveSpine } from "drives.slint";
+import { WeekView, Week, WeekDay, WeekSpace } from "week.slint";
 import { SettingsView, LogView, LicencesView, Dialog } from "pages.slint";
-export { T, Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine, MenuItem, OrderPiece, OrderTick, Drives, DriveCase, DriveSpine }
+export { T, Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine, MenuItem, OrderPiece, OrderTick, Drives, DriveCase, DriveSpine, Week, WeekDay, WeekSpace }
 
 component Menu inherits Rectangle {
     in property <[string]> options; in property <int> current;
@@ -36,9 +37,9 @@ export component App inherits Window {
     background: T.wall;
     default-font-family: T.text;
 
-    in-out property <string> page: "shelf"; // shelf | info | drives | settings | log | licences
+    in-out property <string> page: "shelf"; // shelf | info | drives | week | settings | log | licences
     in-out property <string> home: "shelf"; // where a title's page goes back to
-    function go-back() { if (root.page == "info") { root.page = root.home; root.home = "shelf"; } else if (root.page == "licences") { root.page = "settings"; } else if (root.page == "drives") { root.page = "shelf"; } else { root.page = root.before; } if (root.page == "shelf") { root.focus-shelf(); } }
+    function go-back() { if (root.page == "info") { root.page = root.home; root.home = "shelf"; } else if (root.page == "licences") { root.page = "settings"; } else if (root.page == "drives" || root.page == "week") { root.page = "shelf"; } else { root.page = root.before; } if (root.page == "shelf") { root.focus-shelf(); } }
     in-out property <string> before: "shelf";
     in property <bool> playing; in property <bool> full;
     in-out property <[MenuItem]> menu; property <length> menu-x; property <length> menu-y; in property <int> menu-for;
@@ -77,7 +78,7 @@ export component App inherits Window {
     callback open-settings(); callback pick-section(int); callback change(string, string); callback act(string);
     callback add-tab(); callback name-tab(int, string); callback kind-tab(int, int); callback move-tab(int, int); callback remove-tab(int); callback add-folder(int); callback remove-folder(int);
     callback pick-file(int); callback save-file();
-    callback open-log(); callback open-drives(); callback undo(int); callback open-errors();
+    callback open-log(); callback open-drives(); callback open-week(); callback undo(int); callback open-errors();
     callback dlg-accept(); callback dlg-search(); callback dlg-choose(int); callback dlg-cancel(); callback resized();
     public function focus-shelf() { keys.focus(); }
     public function scroll-to(y: length) { shelf.scroll = y; }
@@ -124,6 +125,7 @@ export component App inherits Window {
                     Grip { horizontal-stretch: 1; min-width: 12px; act(a) => { root.win-act(a); } }
                     VerticalLayout { alignment: center; search := Field { width: root.width < 1160px ? 120px : 210px; placeholder: root.width < 1160px ? "Search" : "Search everything"; edited(t) => { root.searched(t); } accepted => { } } }
                     Rectangle { width: 6px; }
+                    VerticalLayout { alignment: center; Quiet { text: "This week"; clicked => { root.open-week(); } } }
                     VerticalLayout { alignment: center; Quiet { text: "Drives"; clicked => { root.open-drives(); } } }
                     VerticalLayout { alignment: center; Quiet { text: "Activity"; clicked => { root.open-log(); } } }
                     VerticalLayout { alignment: center; Quiet { text: "Settings"; clicked => { root.open-settings(); } } }
@@ -188,6 +190,7 @@ export component App inherits Window {
             add-tab => { root.add-tab(); } name-tab(i, n) => { root.name-tab(i, n); } kind-tab(i, k) => { root.kind-tab(i, k); } move-tab(i, d) => { root.move-tab(i, d); } remove-tab(i) => { root.remove-tab(i); } add-folder(i) => { root.add-folder(i); } remove-folder(i) => { root.remove-folder(i); }
             pick-file(i) => { root.pick-file(i); } save-file => { root.save-file(); } edited => { root.body-dirty = true; } }
         if root.page == "drives": dv := DrivesView { back => { root.go-back(); } tapped(x, y, ax, ay, menu) => { root.menu-x = ax; root.menu-y = ay; Drives.tap(x, y, menu); } property <bool> free: root.menu.length == 0 && root.dialog == ""; changed free => { if (self.free) { self.grab-focus(); } } }
+        if root.page == "week": WeekView { back => { root.go-back(); } menu(x, y) => { root.menu-x = x; root.menu-y = y; } property <bool> free: root.menu.length == 0 && root.dialog == ""; changed free => { if (self.free) { self.grab-focus(); } } }
         if root.page == "licences": LicencesView { lines: root.licences; back => { root.page = "settings"; } }
         if root.page == "log": LogView { lines: root.lines; back => { root.page = root.before; root.focus-shelf(); } undo(i) => { root.undo(i); } errors => { root.open-errors(); } }
         if root.menu.length > 0: TouchArea { pointer-event(e) => { if (e.kind == PointerEventKind.down) { root.menu = []; } } scroll-event(e) => { root.menu = []; accept } }

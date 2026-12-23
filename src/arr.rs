@@ -53,7 +53,7 @@ impl Arr {
     }
     fn alike(&self, v: &Value, e: &Entry) -> bool { let id = if self.sonarr { e.tvdb.is_some() && v["tvdbId"].as_i64() == e.tvdb } else { e.tmdb.is_some() && v["tmdbId"].as_i64() == e.tmdb }; id || crate::parse::key(v["title"].as_str().unwrap_or("")) == crate::parse::key(&e.title) }
     pub fn episodes(&self, id: &str) -> Result<Vec<Ep>> {
-        Ok(self.get("episode", &[("seriesId", id)])?.as_array().into_iter().flatten().map(|e| Ep { season: e["seasonNumber"].as_i64().unwrap_or(0) as i32, episode: e["episodeNumber"].as_i64().unwrap_or(0) as i32, title: s(&e["title"]), plot: s(&e["overview"]), aired: s(&e["airDate"]) }).collect())
+        Ok(self.get("episode", &[("seriesId", id)])?.as_array().into_iter().flatten().map(|e| Ep { season: e["seasonNumber"].as_i64().unwrap_or(0) as i32, episode: e["episodeNumber"].as_i64().unwrap_or(0) as i32, title: s(&e["title"]), plot: s(&e["overview"]), aired: s(&e["airDate"]), at: crate::meta::moment(&e["airDateUtc"]) }).collect())
     }
     pub fn meta(&self, v: &Value) -> Result<Meta> {
         let img = |t: &str| v["images"].as_array().into_iter().flatten().find(|i| i["coverType"] == t).map(|i| s(&i["remoteUrl"])).unwrap_or_default();

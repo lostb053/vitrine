@@ -1,0 +1,110 @@
+import { ScrollView } from "std-widgets.slint";
+import { T, Curve, Btn, Quiet, Label, Data, Title } from "kit.slint";
+
+/// One title on one day. `got` of its `n` episodes are here and `seen` are watched; with none here it's an empty space.
+export struct WeekSpace { key: string, entry: int, file: int, title: string, code: string, note: string, label: string, poster: image, ready: bool, color: color, n: int, got: int, seen: int, late: bool, offline: bool }
+export struct WeekDay { name: string, date: string, today: bool, past: bool, more: string, spaces: [WeekSpace] }
+
+export global Week {
+    in property <[WeekDay]> days; in property <string> range; in property <bool> away; in property <string> empty;
+    in property <length> bay: 171px; in property <length> row: 280px; in property <int> rows: 1;
+    /// Set just after the page opens or turns to another week, so that the light goes through once.
+    in-out property <bool> arrived;
+    in property <string> hot; in property <string> name; in property <string> facts; in property <length> hot-y;
+    callback opened(); callback turn(int); callback hover(string); callback open(string); callback play(int); callback menu(string); callback key(string) -> bool;
+}
+
+component Space inherits Rectangle {
+    in property <WeekSpace> s;
+    in property <int> nth; in property <bool> today;
+    callback menu(length, length);
+    property <length> pw: Week.bay - 24px; property <length> ph: pw * 1.5;
+    property <bool> hot: Week.hot == s.key;
+    property <float> lit: s.got > 0 && Week.arrived ? 1 : 0;
+    animate lit { duration: T.slow * 1.4; delay: T.motion ? root.nth * 55ms : 0ms; easing: Curve.soft; }
+    width: Week.bay; height: Week.row;
+    accessible-role: button; accessible-label: s.label; accessible-action-default => { Week.open(s.key); }
+    // light spilling onto the shelf
+    Rectangle { x: 4px; width: parent.width - 8px; y: root.ph + 2px; height: 30px; opacity: root.lit * (root.hot ? 0.8 : 0.28); background: @radial-gradient(circle, s.color.with-alpha(0.75) 0%, transparent 70%); animate opacity { duration: T.glide; easing: Curve.soft; } }
+    plate := Rectangle { x: 12px; y: 14px - (root.hot ? 6px : 0px); width: root.pw; height: root.ph; border-radius: 5px; clip: true; background: T.panel.with-alpha(root.lit);
+        animate y { duration: T.quick; easing: Curve.soft; }
+        // an empty space only hints at what belongs there
+        Rectangle { opacity: 1 - root.lit; background: @linear-gradient(170deg, s.color.with-alpha(root.hot ? 0.20 : 0.10) 0%, transparent 70%); }
+        if !s.ready: Rectangle { opacity: 0.35 + 0.65 * root.lit; background: @linear-gradient(160deg, s.color.darker(120%).with-alpha(0.2 + 0.8 * root.lit) 0%, T.panel.with-alpha(root.lit) 100%);
+            Text { x: 10px; y: 12px; width: parent.width - 20px; text: s.title; wrap: word-wrap; font-family: T.display; font-size: 17px; color: T.ink; } }
+        if s.ready: Image { width: 100%; height: 100%; source: s.poster; image-fit: cover; image-rendering: smooth; opacity: 0.10 + (s.offline ? 0.35 : 0.90) * root.lit; }
+        // the light that comes up through a space when its episode arrives
+        if root.lit > 0 && root.lit < 1: Rectangle { y: parent.height * (1 - root.lit * 1.4); height: parent.height * 0.4; opacity: 1 - root.lit; background: @linear-gradient(0deg, transparent 0%, #ffffff 50%, transparent 100%); }
+        if s.seen > 0 && s.seen == s.n: Rectangle { x: parent.width - 30px; y: 6px; width: 24px; height: 24px; border-radius: 12px; background: s.got > 0 ? T.light : T.line;
+            Path { width: 11px; height: 8px; viewbox-width: 12; viewbox-height: 9; stroke: s.got > 0 ? T.wall : T.dim; stroke-width: 2.4px; commands: "M 1 4.6 L 4.4 8 L 11 1"; } }
+        Rectangle { border-radius: 5px; border-width: 1px; border-color: s.late ? T.warn.with-alpha(root.hot ? 0.9 : 0.55) : (root.today ? #f3d9a8 : T.glass).with-alpha(root.hot ? 0.8 : 0.34); opacity: 1 - root.lit; }
+        if s.file != 0 && root.hot: Rectangle { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: 46px; height: 46px; border-radius: 23px; background: pt.has-hover ? T.ink : #0d1413c8;
+            accessible-role: button; accessible-label: "Play " + s.code; accessible-action-default => { Week.play(s.file); }
+            Path { x: 17px; y: 14px; width: 15px; height: 18px; viewbox-width: 15; viewbox-height: 18; fill: pt.has-hover ? T.wall : T.ink; commands: "M 0 0 L 15 9 L 0 18 Z"; } }
+    }
+    // one mark for each episode when several are shown on one day
+    if s.n > 1 && s.n <= 16: HorizontalLayout { x: 12px; y: root.ph + 9px - (root.hot ? 6px : 0px); width: root.pw; height: 3px; spacing: 2px; for i in s.n: Rectangle { border-radius: 1px; background: i < s.seen ? T.light : i < s.got ? T.ink.with-alpha(0.75) : #ffffff26; } }
+    Text { x: 12px; y: root.ph + 24px; width: root.pw; text: s.title; overflow: elide; font-family: T.text; font-size: 13px; font-weight: 600; color: T.ink.with-alpha(0.62 + 0.38 * root.lit); }
+    Data { x: 12px; y: root.ph + 42px; width: root.pw; text: s.code; overflow: elide; font-size: 12.5px; }
+    Data { x: 12px; y: root.ph + 58px; width: root.pw; text: s.note; overflow: elide; font-size: 12.5px; color: s.late ? T.warn : s.got == 0 && root.today ? #f3d9a8 : T.dim; }
+    ta := TouchArea { height: root.ph + 76px; mouse-cursor: pointer;
+        changed has-hover => { if (self.has-hover) { Week.hover(s.key); } }
+        clicked => { Week.open(s.key); }
+        pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) { Week.hover(s.key); Week.menu(s.key); root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } } }
+    pt := TouchArea { x: 12px + (root.pw - 46px) / 2; y: 14px + (root.ph - 46px) / 2; width: root.hot && s.file != 0 ? 46px : 0px; height: 46px; mouse-cursor: pointer; clicked => { Week.play(s.file); } }
+}
+
+export component WeekView inherits Rectangle {
+    callback back(); callback menu(length, length);
+    background: T.wall;
+    public function grab-focus() { fs.focus(); }
+    init => { fs.focus(); Week.opened(); }
+    property <length> wide: Week.bay * 7;
+    /// Brings the lit space into view when the keyboard moved there.
+    function follow() { if (sv.content-height > sv.height) { if (Week.hot-y < -sv.content-y) { sv.content-y = -Week.hot-y; } else if (Week.hot-y + Week.row > sv.height - sv.content-y) { sv.content-y = max(sv.height - sv.content-height, sv.height - Week.hot-y - Week.row); } } }
+    fs := FocusScope { width: 100%; height: 100%;
+        function go(k: string) -> bool { if (Week.key(k)) { root.follow(); return true; } false }
+        key-pressed(e) => {
+            if (e.text == Key.LeftArrow) { return self.go("left") ? accept : reject; }
+            if (e.text == Key.RightArrow) { return self.go("right") ? accept : reject; }
+            if (e.text == Key.UpArrow) { return self.go("up") ? accept : reject; }
+            if (e.text == Key.DownArrow) { return self.go("down") ? accept : reject; }
+            if (e.text == Key.PageUp) { Week.turn(-1); return accept; }
+            if (e.text == Key.PageDown) { Week.turn(1); return accept; }
+            if (e.text == Key.Home) { Week.turn(0); return accept; }
+            if (e.text == Key.Return) { if (Week.hot != "") { Week.open(Week.hot); } return accept; }
+            reject
+        } }
+    HorizontalLayout { x: 24px; y: 16px; width: 300px; height: 32px; alignment: start; Quiet { text: "‹  Back"; clicked => { root.back(); } } }
+    HorizontalLayout { x: 34px; y: 52px; height: 44px; width: parent.width - 74px; spacing: 6px;
+        Title { text: Week.away ? "Week" : "This week"; font-size: 32px; vertical-alignment: center; }
+        Rectangle { width: 10px; }
+        VerticalLayout { alignment: center; Quiet { text: "‹"; size: 18px; accessible-label: "Week before"; clicked => { Week.turn(-1); fs.focus(); } } }
+        Data { text: Week.range; vertical-alignment: center; font-size: 14px; color: T.ink; }
+        VerticalLayout { alignment: center; Quiet { text: "›"; size: 18px; accessible-label: "Week after"; clicked => { Week.turn(1); fs.focus(); } } }
+        if Week.away: VerticalLayout { alignment: center; Quiet { text: "Back to this week"; on: true; clicked => { Week.turn(0); fs.focus(); } } }
+        Rectangle { horizontal-stretch: 1; } }
+    glass := Rectangle { x: (parent.width - self.width) / 2; y: 108px; width: root.wide; height: parent.height - self.y - 74px; border-radius: 12px; clip: true; background: @linear-gradient(180deg, #17221f 0%, #0b1110 100%);
+        // each day has its own lamp; today's is on, and warmer
+        for d[i] in Week.days: Rectangle { x: i * Week.bay; y: 0; width: Week.bay; height: 100%;
+            Rectangle { opacity: d.today ? 1 : 0; animate opacity { duration: T.slow; easing: Curve.soft; } background: @linear-gradient(180deg, #f6cf8a3a 0%, #f6cf8a16 34%, #f6cf8a06 100%); }
+            Rectangle { height: 40%; y: 0; opacity: d.today ? 0 : d.past ? 1 : 0.35; background: @linear-gradient(180deg, #e9f4ee1c 0%, transparent 100%); }
+            Rectangle { x: 14px; width: parent.width - 28px; y: 6px; height: 2px; border-radius: 1px; background: d.today ? #ffeac4 : #f3fbf6; opacity: d.today ? 0.95 : d.past ? 0.42 : 0.14; drop-shadow-blur: d.today ? 16px : 0px; drop-shadow-color: #ffd999; }
+            if i > 0: Rectangle { x: 0; y: 14px; width: 1px; height: parent.height - 28px; background: @linear-gradient(180deg, #ffffff14 0%, #ffffff0a 100%); }
+            Text { x: 14px; y: 17px; width: parent.width - 28px; text: d.name; font-family: T.display; font-size: 19px; overflow: elide; color: d.today ? #ffe9c0 : d.past ? T.ink.with-alpha(0.8) : T.ink.with-alpha(0.62); }
+            Data { x: 14px; y: 42px; width: parent.width - 28px; text: d.more != "" ? d.date + "  ·  " + d.more : d.date; overflow: elide; font-size: 12.5px; } }
+        sv := ScrollView { x: 0; y: 66px; width: parent.width; height: parent.height - 67px; content-width: self.width; content-height: max(self.height, Week.rows * Week.row); horizontal-scrollbar-policy: always-off; vertical-scrollbar-policy: Week.rows * Week.row > self.height ? as-needed : always-off;
+            Rectangle { width: root.wide; height: max(sv.height, Week.rows * Week.row);
+                for r in max(Week.rows, floor(self.height / Week.row)): Rectangle { x: 5px; y: r * Week.row + (Week.bay - 24px) * 1.5 + 17px; width: parent.width - 10px; height: 5px; background: @linear-gradient(180deg, T.glass.with-alpha(0.34) 0%, T.glass.with-alpha(0.04) 45%, transparent 100%); }
+                for d[i] in Week.days: Rectangle { x: i * Week.bay; y: 0; width: Week.bay; height: 100%;
+                    for s[k] in d.spaces: Space { y: k * Week.row; s: s; nth: i; today: d.today; menu(x, y) => { root.menu(x, y); } } } } }
+        if Week.empty != "": Label { x: 40px; width: parent.width - 80px; y: parent.height * 0.24; height: 60px; text: Week.empty; horizontal-alignment: center; wrap: word-wrap; color: T.dim; font-size: 15px; }
+        Rectangle { background: @linear-gradient(116deg, #ffffff0a 0%, transparent 22%, transparent 64%, #ffffff06 80%, transparent 100%); }
+        Rectangle { border-radius: 12px; border-width: 1px; border-color: #ffffff24; }
+    }
+    // the placard
+    Rectangle { y: parent.height - 58px; height: 58px; background: #0d1413b8; Rectangle { y: 0; height: 1px; background: T.glass.with-alpha(0.22); }
+        HorizontalLayout { padding-left: 40px; padding-right: 32px; spacing: 18px;
+            if Week.name != "": Text { text: Week.name; vertical-alignment: center; font-family: T.display; font-size: 20px; color: T.ink; overflow: elide; max-width: 420px; }
+            Data { text: Week.name == "" ? "Outlined spaces are episodes that aren't here yet." : Week.facts; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; } } }
+}
