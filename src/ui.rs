@@ -512,10 +512,7 @@ impl Ui {
         let (d, p) = (self.db(), self.cx.paths.clone());
         match k {
             "rematch" => { let _ = self.cx.jobs.send(Job::Rematch); self.say("Looking titles up again."); }
-            "arr-detect" => self.find_keys(),
-            "arr-add sonarr" | "arr-add radarr" => { let r = arr::add(&d, &k[8..]); self.ok(r); self.section(7); }
-            k if k.starts_with("arr-remove ") => { let id = k[11..].to_string(); let n = arr::name(&d, &id); self.ask("confirm", &format!("Remove {n}?"), "Vitrine forgets its address and key. Nothing changes in Sonarr or Radarr, and your titles keep their details.", "", "Remove", Pending::Arr(id)); }
-            "arr-test" => self.background("Testing…", move || Ok(test_arr(&d))),
+            k if k.starts_with("arr-") => self.act_arr(k),
             "mpv-update" => { if self.player.is_some() { return; } self.background("Checking mpv…", move || match update::mpv_check(&d)? { None => Ok("mpv is already up to date.".into()), Some(_) => update::mpv_update(&d, &p) }) }
             "mpv-rollback" => self.background("Switching…", move || update::mpv_rollback(&d, &p)),
             "app-update" => self.find_update(),
@@ -526,6 +523,17 @@ impl Ui {
             "restore" => { let dir = p.backups(); std::thread::spawn(move || if let Some(f) = rfd::FileDialog::new().set_directory(dir).add_filter("Vitrine backup", &["db"]).pick_file() { later(move |u| u.ask("confirm", "Restore this backup?", &format!("{} replaces the current library, watch history and settings. Today's state is backed up first.", f.file_name().unwrap_or_default().to_string_lossy()), "", "Restore", Pending::Restore(f.clone()))); }); }
             "open-data" => explore(&p.data, false), "open-config" => explore(&p.config(), false),
             "reset-config" => self.ask("confirm", "Reset the player?", "Player files and the player options in Settings go back to their defaults. Your current files are kept in the backups folder.", "", "Reset player", Pending::Reset),
+            _ => {}
+        }
+    }
+    /// The buttons of the Sonarr and Radarr settings.
+    fn act_arr(&mut self, k: &str) {
+        let d = self.db();
+        match k {
+            "arr-detect" => self.find_keys(),
+            "arr-add sonarr" | "arr-add radarr" => { let r = arr::add(&d, &k[8..]); self.ok(r); self.section(7); }
+            k if k.starts_with("arr-remove ") => { let id = k[11..].to_string(); let n = arr::name(&d, &id); self.ask("confirm", &format!("Remove {n}?"), "Vitrine forgets its address and key. Nothing changes in Sonarr or Radarr, and your titles keep their details.", "", "Remove", Pending::Arr(id)); }
+            "arr-test" => self.background("Testing…", move || Ok(test_arr(&d))),
             _ => {}
         }
     }
