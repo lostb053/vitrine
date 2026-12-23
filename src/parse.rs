@@ -73,7 +73,7 @@ pub fn clean_title(raw: &str) -> String {
         }
     }
     let t = tidy(&t);
-    // "AX jade dynasty": a short uploader tag in front of an otherwise lowercase name.
+    // "AX paper moon": a short uploader tag in front of an otherwise lowercase name.
     if let Some((a, b)) = t.split_once(' ') {
         if (2..=4).contains(&a.len()) && a.chars().all(|c| c.is_ascii_uppercase()) && b.chars().any(|c| c.is_alphabetic()) && b == b.to_lowercase() {
             return title_case(b);
@@ -179,31 +179,31 @@ mod tests {
     fn t(e: &str, y: i32, s: i32, n: i32, x: &str) -> (String, Option<i32>, Option<i32>, Option<i32>, String) { (e.into(), (y > 0).then_some(y), Some(s), Some(n), x.into()) }
 
     #[test] fn sonarr_names() {
-        assert_eq!(ep(r"Dark Matter (2024) (2024)\Season 02\Dark Matter (2024) - S02E03 - Everything Beautiful Everything Terrible [ATVP WEBDL-1080p][EAC3 Atmos 5.1][h264]-FLUX.mkv", Kind::Shows), t("Dark Matter", 2024, 2, 3, "Everything Beautiful Everything Terrible"));
-        assert_eq!(ep(r"The Office (US) (2005)\Season 03\The Office (US) (2005) - S03E06 - Diwali [Bluray-1080p][AC3 5.1][x264]-FLX.mkv", Kind::Shows), t("The Office (US)", 2005, 3, 6, "Diwali"));
-        assert_eq!(ep(r"3 Body Problem (2024)\Season 01\3 Body Problem (2024) - S01E03 - Destroyer of Worlds [NF WEBDL-1080p][EAC3 5.1][x264]-ZeroTwo.mkv", Kind::Shows), t("3 Body Problem", 2024, 1, 3, "Destroyer of Worlds"));
-        assert_eq!(ep(r"61st Street (2022)\Season 01\61st Street (2022) - S01E08 - Man on Fire [x].mkv", Kind::Shows), t("61st Street", 2022, 1, 8, "Man on Fire"));
-        assert_eq!(ep(r"Panchayat (2020)\Season 05\Panchayat (2020) - S05E02 - TBA [WEBDL-1080p].mkv", Kind::Shows), t("Panchayat", 2020, 5, 2, ""));
-        assert_eq!(ep(r"Mr. Robot (2015)\Season 04\Mr. Robot (2015) - S04E12 - whoami [AMZN WEBDL-1080p].mkv", Kind::Shows), t("Mr. Robot", 2015, 4, 12, "whoami"));
-        assert_eq!(ep(r"Bose - Dead+Alive (2017)\Season 01\Bose - Dead+Alive (2017) - S01E01 - Dead or Alive [x].mkv", Kind::Shows).0, "Bose - Dead+Alive");
+        assert_eq!(ep(r"Glass Orchard (2024) (2024)\Season 02\Glass Orchard (2024) - S02E03 - Every Window Every Door [ATVP WEBDL-1080p][EAC3 Atmos 5.1][h264]-GRP.mkv", Kind::Shows), t("Glass Orchard", 2024, 2, 3, "Every Window Every Door"));
+        assert_eq!(ep(r"The Lighthouse (UK) (2005)\Season 03\The Lighthouse (UK) (2005) - S03E06 - Low Tide [Bluray-1080p][AC3 5.1][x264]-GRP.mkv", Kind::Shows), t("The Lighthouse (UK)", 2005, 3, 6, "Low Tide"));
+        assert_eq!(ep(r"4 Quiet Rooms (2024)\Season 01\4 Quiet Rooms (2024) - S01E03 - The Long Hallway [NF WEBDL-1080p][EAC3 5.1][x264]-GRP.mkv", Kind::Shows), t("4 Quiet Rooms", 2024, 1, 3, "The Long Hallway"));
+        assert_eq!(ep(r"82nd Avenue (2022)\Season 01\82nd Avenue (2022) - S01E08 - Red Light [x].mkv", Kind::Shows), t("82nd Avenue", 2022, 1, 8, "Red Light"));
+        assert_eq!(ep(r"Millbrook (2020)\Season 05\Millbrook (2020) - S05E02 - TBA [WEBDL-1080p].mkv", Kind::Shows), t("Millbrook", 2020, 5, 2, ""));
+        assert_eq!(ep(r"Mr. Lantern (2015)\Season 04\Mr. Lantern (2015) - S04E12 - hello [AMZN WEBDL-1080p].mkv", Kind::Shows), t("Mr. Lantern", 2015, 4, 12, "hello"));
+        assert_eq!(ep(r"Finch - Lost+Found (2017)\Season 01\Finch - Lost+Found (2017) - S01E01 - Lost or Found [x].mkv", Kind::Shows).0, "Finch - Lost+Found");
     }
-    #[test] fn double_episode() { let p = parse(r"Friends (1994)\Season 10\Friends (1994) - S10E17-E18 - The Last One [x].mkv", Kind::Shows); assert_eq!((p.episode, p.episode_end), (Some(17), Some(18))); }
+    #[test] fn double_episode() { let p = parse(r"Neighbours Below (1994)\Season 10\Neighbours Below (1994) - S10E17-E18 - The Last Key [x].mkv", Kind::Shows); assert_eq!((p.episode, p.episode_end), (Some(17), Some(18))); }
     #[test] fn film_inside_show() {
-        let p = parse(r"The Last Kingdom (2015)\The Last Kingdom Seven Kings Must Die (2023) - [Remux-1080p][DTS-HD MA 5.1][AVC]-playBD.mkv", Kind::Shows);
-        assert_eq!((p.entry.as_str(), p.entry_kind, p.file_kind, p.file_year, p.title.as_str()), ("The Last Kingdom", "show", "movie", Some(2023), "The Last Kingdom Seven Kings Must Die"));
+        let p = parse(r"The Old Harbour (2015)\The Old Harbour Nine Ships Must Sail (2023) - [Remux-1080p][DTS-HD MA 5.1][AVC]-GRP.mkv", Kind::Shows);
+        assert_eq!((p.entry.as_str(), p.entry_kind, p.file_kind, p.file_year, p.title.as_str()), ("The Old Harbour", "show", "movie", Some(2023), "The Old Harbour Nine Ships Must Sail"));
     }
-    #[test] fn seasonal_wild_west() {
-        assert_eq!(ep("AX jade dynasty s4 ep 24 eng.mp4", Kind::Mixed), t("Jade Dynasty", 0, 4, 24, ""));
-        assert_eq!(ep("AX shrouding ep 195 eng.mp4", Kind::Mixed), t("Shrouding", 0, 1, 195, ""));
-        assert_eq!(ep("[SubsPlease] Sousou no Frieren - 28 (1080p) [ABCD1234].mkv", Kind::Mixed), t("Sousou no Frieren", 0, 1, 28, ""));
+    #[test] fn loose_names() {
+        assert_eq!(ep("AX paper moon s4 ep 24 eng.mp4", Kind::Mixed), t("Paper Moon", 0, 4, 24, ""));
+        assert_eq!(ep("AX lanterns ep 195 eng.mp4", Kind::Mixed), t("Lanterns", 0, 1, 195, ""));
+        assert_eq!(ep("[SomeGroup] Hoshi no Tomari - 28 (1080p) [ABCD1234].mkv", Kind::Mixed), t("Hoshi no Tomari", 0, 1, 28, ""));
         assert_eq!(ep("Some.Show.S01E02.1080p.WEB-DL.x264.mkv", Kind::Mixed), t("Some Show", 0, 1, 2, ""));
-        assert_eq!(ep("Nia Liston - The Merciless Maiden (2026) - S01E12 - An Adventuring Debut [ADN WEBDL-1080p].mkv", Kind::Mixed), t("Nia Liston - The Merciless Maiden", 2026, 1, 12, "An Adventuring Debut"));
+        assert_eq!(ep("Ada Finch - The Patient Gardener (2026) - S01E12 - A First Harvest [ADN WEBDL-1080p].mkv", Kind::Mixed), t("Ada Finch - The Patient Gardener", 2026, 1, 12, "A First Harvest"));
     }
     #[test] fn movies() {
-        let p = parse(r"The Green Mile (1999)\The Green Mile (1999) - [v2][Remux-1080p Proper][TrueHD Atmos 7.1][x264]-FraMeSToR.mkv", Kind::Movies);
-        assert_eq!((p.entry.as_str(), p.year, p.entry_kind, p.title.as_str(), p.source.as_str()), ("The Green Mile", Some(1999), "movie", "The Green Mile", "Remux-1080p"));
-        let p = parse("Blade.Runner.2049.2017.1080p.BluRay.x264.mkv", Kind::Movies); assert_eq!((p.entry.as_str(), p.year), ("Blade Runner 2049", Some(2017)));
-        let p = parse(r"Insidious The Bleeding World (2026)\Insidious Out of the Further (2026) - [x].mkv", Kind::Movies); assert_eq!(p.entry, "Insidious The Bleeding World");
+        let p = parse(r"The Amber Road (1999)\The Amber Road (1999) - [v2][Remux-1080p Proper][TrueHD Atmos 7.1][x264]-GRP.mkv", Kind::Movies);
+        assert_eq!((p.entry.as_str(), p.year, p.entry_kind, p.title.as_str(), p.source.as_str()), ("The Amber Road", Some(1999), "movie", "The Amber Road", "Remux-1080p"));
+        let p = parse("Copper.Runner.2049.2017.1080p.BluRay.x264.mkv", Kind::Movies); assert_eq!((p.entry.as_str(), p.year), ("Copper Runner 2049", Some(2017)));
+        let p = parse(r"Hollow The Silent House (2026)\Hollow Out of the Dark (2026) - [x].mkv", Kind::Movies); assert_eq!(p.entry, "Hollow The Silent House");
     }
-    #[test] fn keys() { assert_eq!(key("The Mandalorian & Grogu"), key("The Mandalorian and Grogu")); assert_eq!(key("Look Who's Back"), key("Look Whos Back")); assert_eq!(sort_key("The Bear"), "bear"); }
+    #[test] fn keys() { assert_eq!(key("The Tinker & Moss"), key("The Tinker and Moss")); assert_eq!(key("Look Who's Here"), key("Look Whos Here")); assert_eq!(sort_key("The Heron"), "heron"); }
 }

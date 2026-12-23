@@ -1,0 +1,4 @@
+Microsoft Visual C++ runtime, beside Vitrine in the installer | Microsoft software licence | https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist | 
+
+Copyright (c) Microsoft Corporation. All rights reserved.
+msvcp140.dll, vcruntime140.dll and vcruntime140_1.dll are Microsoft's own unmodified files, passed on under the redistribution terms of Visual Studio.

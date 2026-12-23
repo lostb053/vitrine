@@ -1,9 +1,9 @@
 import { T, Btn, Quiet, Label, Data, Title, Segments, Field, Toggle, WinBtns, Grip } from "kit.slint";
-import { Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine } from "types.slint";
+import { Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine, MenuItem } from "types.slint";
 import { ShelfView } from "shelf.slint";
 import { InfoView } from "info.slint";
-import { SettingsView, LogView, Dialog } from "pages.slint";
-export { T, Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine }
+import { SettingsView, LogView, LicencesView, Dialog } from "pages.slint";
+export { T, Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine, MenuItem }
 
 component Menu inherits Rectangle {
     in property <[string]> options; in property <int> current;
@@ -15,6 +15,19 @@ component Menu inherits Rectangle {
             t := TouchArea { mouse-cursor: pointer; clicked => { root.picked(i); } } } }
 }
 
+component CardMenu inherits Rectangle {
+    in property <[MenuItem]> items;
+    callback act(string);
+    width: 208px; height: items.length * 34px + 12px; border-radius: 10px; background: T.raised; border-width: 1px; border-color: T.line;
+    drop-shadow-blur: 22px; drop-shadow-color: #000000a0; drop-shadow-offset-y: 6px;
+    TouchArea { }
+    VerticalLayout { padding: 6px;
+        for m in root.items: Rectangle { height: 34px; border-radius: 6px; background: mt.has-hover ? T.line : transparent;
+            accessible-role: button; accessible-label: m.label; accessible-action-default => { root.act(m.key); }
+            Label { x: 12px; height: 100%; vertical-alignment: center; text: m.label; color: m.danger ? T.danger : T.ink; }
+            mt := TouchArea { mouse-cursor: pointer; clicked => { root.act(m.key); } } } }
+}
+
 export component App inherits Window {
     title: "Vitrine";
     icon: @image-url("../assets/icon.png");
@@ -22,9 +35,12 @@ export component App inherits Window {
     background: T.wall;
     default-font-family: T.text;
 
-    in-out property <string> page: "shelf"; // shelf | info | settings | log
+    in-out property <string> page: "shelf"; // shelf | info | settings | log | licences
     in-out property <string> before: "shelf";
     in property <bool> playing; in property <bool> full;
+    in-out property <[MenuItem]> menu; property <length> menu-x; property <length> menu-y; in property <int> menu-for;
+    in property <int> picks; in property <string> picks-size; in property <bool> picks-all;
+    callback pick(int, bool); callback open-menu(int); callback menu-act(string); callback bulk(string);
     in-out property <bool> deep; in property <[Spec]> specs; in property <[PathLine]> paths;
     callback win-act(string); callback deepen(); callback show-file(int);
     in property <[TabInfo]> tabs; in property <int> tab;
@@ -43,7 +59,7 @@ export component App inherits Window {
     in property <Info> info; in property <[SeasonInfo]> seasons; in property <[FileInfo]> films; in property <[FileInfo]> ribbon; in property <int> season;
     in property <[string]> sections; in-out property <int> section; in property <[Setting]> settings; in property <[TabEdit]> tab-edits;
     in property <[string]> files; in-out property <int> file; in-out property <string> body; in-out property <bool> body-dirty;
-    in property <[LogLine]> lines;
+    in property <[LogLine]> lines; in property <[string]> licences;
     in-out property <string> dialog; in property <string> dlg-heading; in property <string> dlg-message; in property <string> dlg-warning; in property <string> dlg-action; in property <bool> dlg-arr-offer;
     in-out property <bool> dlg-arr; in-out property <string> dlg-input; in-out property <string> dlg-input2; in property <[Found]> found; in property <bool> searching;
     in-out property <string> query <=> search.text;
@@ -67,8 +83,13 @@ export component App inherits Window {
         key-pressed(e) => {
             if (e.text == Key.F11) { root.win-act("full"); return accept; }
             if (e.modifiers.control && e.text == "f") { search.grab(); return accept; }
-            if (e.text == Key.Escape && root.page != "shelf") { root.page = root.page == "info" ? "shelf" : root.before; return accept; }
+            if (e.text == Key.Escape && root.page != "shelf") { root.page = root.page == "info" ? "shelf" : root.page == "licences" ? "settings" : root.before; return accept; }
+            if (e.text == Key.Escape && root.menu.length > 0) { root.menu = []; return accept; }
             if (root.page == "shelf" && root.dialog == "") {
+                if (e.text == Key.Escape && root.picks > 0) { root.bulk("none"); return accept; }
+                if (e.text == Key.Delete) { root.bulk("delete"); return accept; }
+                if (e.modifiers.control && e.text == "a") { root.bulk("all"); return accept; }
+                if (e.text == Key.Space) { root.bulk("toggle"); return accept; }
                 if (e.text == Key.LeftArrow) { return root.key("left") ? accept : reject; }
                 if (e.text == Key.RightArrow) { return root.key("right") ? accept : reject; }
                 if (e.text == Key.UpArrow) { return root.key("up") ? accept : reject; }
@@ -119,10 +140,19 @@ export component App inherits Window {
                     VerticalLayout { alignment: center; Segments { options: ["Covers", "Spines"]; current: root.spines ? 1 : 0; picked(i) => { root.set-view(i == 1); } } }
                 }
                 shelf := ShelfView { vertical-stretch: 1; shelves: root.shelves; spines: root.spines; cover-width: root.cover-width; have-minutes: root.have < 5 ? 0 : round(root.have);
+                    picking: root.picks > 0; pick(i, r) => { root.pick(i, r); } menu(i, x, y) => { root.menu-x = x; root.menu-y = y; root.open-menu(i); }
                     open(i) => { root.open(i); } hover(i) => { root.hover(i); } need(i) => { root.need(i); } }
                 // the placard
                 Rectangle { height: 58px; background: #0d1413b8; Rectangle { y: 0; height: 1px; background: T.glass.with-alpha(0.22); }
-                    HorizontalLayout { padding-left: 40px; padding-right: 32px; spacing: 18px;
+                    if root.picks > 0: HorizontalLayout { padding-left: 40px; padding-right: 32px; spacing: 10px;
+                        Text { text: root.picks == 1 ? "1 title selected" : root.picks + " titles selected"; vertical-alignment: center; font-family: T.display; font-size: 20px; color: T.ink; }
+                        Data { text: root.picks-size; vertical-alignment: center; horizontal-stretch: 1; }
+                        VerticalLayout { alignment: center; Quiet { text: root.picks-all ? "Select none" : "Select all"; clicked => { root.bulk(root.picks-all ? "none" : "all"); } } }
+                        VerticalLayout { alignment: center; Quiet { text: "Mark watched"; clicked => { root.bulk("watched"); } } }
+                        VerticalLayout { alignment: center; Quiet { text: "Mark unwatched"; clicked => { root.bulk("unwatched"); } } }
+                        VerticalLayout { alignment: center; Btn { text: "Delete"; danger: true; clicked => { root.bulk("delete"); } } }
+                        VerticalLayout { alignment: center; Btn { text: "Done"; clicked => { root.bulk("none"); } } } }
+                    if root.picks == 0: HorizontalLayout { padding-left: 40px; padding-right: 32px; spacing: 18px;
                         Text { text: root.plate-title; vertical-alignment: center; font-family: T.display; font-size: 20px; color: T.ink; overflow: elide; max-width: 420px; }
                         Label { text: root.plate-line; vertical-alignment: center; color: T.ink; }
                         Data { text: root.plate-more; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
@@ -146,7 +176,10 @@ export component App inherits Window {
             back => { root.page = root.before; root.focus-shelf(); } pick(i) => { root.pick-section(i); } change(k, v) => { root.change(k, v); } act(k) => { root.act(k); }
             add-tab => { root.add-tab(); } name-tab(i, n) => { root.name-tab(i, n); } kind-tab(i, k) => { root.kind-tab(i, k); } move-tab(i, d) => { root.move-tab(i, d); } remove-tab(i) => { root.remove-tab(i); } add-folder(i) => { root.add-folder(i); } remove-folder(i) => { root.remove-folder(i); }
             pick-file(i) => { root.pick-file(i); } save-file => { root.save-file(); } edited => { root.body-dirty = true; } }
+        if root.page == "licences": LicencesView { lines: root.licences; back => { root.page = "settings"; } }
         if root.page == "log": LogView { lines: root.lines; back => { root.page = root.before; root.focus-shelf(); } undo(i) => { root.undo(i); } errors => { root.open-errors(); } }
+        if root.menu.length > 0: TouchArea { pointer-event(e) => { if (e.kind == PointerEventKind.down) { root.menu = []; } } scroll-event(e) => { root.menu = []; accept } }
+        if root.menu.length > 0: CardMenu { x: min(root.menu-x, root.width - self.width - 8px); y: min(root.menu-y, root.height - self.height - 8px); items: root.menu; act(k) => { root.menu = []; root.menu-act(k); } }
         if root.dialog != "": Dialog { kind: root.dialog; heading: root.dlg-heading; message: root.dlg-message; warning: root.dlg-warning; action: root.dlg-action; offer-arr: root.dlg-arr-offer; arr <=> root.dlg-arr; input <=> root.dlg-input; input2 <=> root.dlg-input2; found: root.found; searching: root.searching;
             cancel => { root.dlg-cancel(); root.dialog = ""; root.focus-shelf(); } confirm => { root.dlg-accept(); } search => { root.dlg-search(); } choose(i) => { root.dlg-choose(i); } }
         if root.page != "shelf": Grip { x: 130px; y: 0; width: parent.width - 280px; height: 28px; act(a) => { root.win-act(a); } }

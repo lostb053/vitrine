@@ -2,6 +2,10 @@
 name = "vitrine"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
+description = "A lit cabinet for the films and shows on your own drives"
+repository = "https://github.com/lostb053/vitrine"
+publish = false
 
 [dependencies]
 anyhow = "1.0.105"

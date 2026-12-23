@@ -1,10 +1,21 @@
 <p align="center"><img src="assets/icon.png" width="128" alt="Vitrine icon: a lit glass cabinet with a play button inside"></p>
 <h1 align="center">Vitrine</h1>
 <p align="center">A lit cabinet for the films and shows on your own drives.</p>
+<p align="center">
+  <a href="https://github.com/lostb053/vitrine/actions/workflows/build.yml"><img src="https://github.com/lostb053/vitrine/actions/workflows/build.yml/badge.svg" alt="Build"></a>
+  <a href="https://github.com/lostb053/vitrine/releases/latest"><img src="https://img.shields.io/github/v/release/lostb053/vitrine" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+</p>
 
 Vitrine is a Windows app that turns folders of video files into browsable shelves and plays them with [mpv](https://mpv.io) inside the same window. It has no server, account or streaming, and no browser engine.
 
 > **Status:** early. It works, but expect rough edges.
+
+## Download
+
+Run `Vitrine-Setup-<version>.exe` from the [latest release](https://github.com/lostb053/vitrine/releases/latest). It needs no administrator. The program isn't signed, so Windows may warn about it: choose **More info > Run anyway**.
+
+To update, open **Settings > Updates and backup** and choose **Check for updates**. Vitrine only looks when you ask, and asks again before it installs anything.
 
 ## What it does
 
@@ -15,16 +26,17 @@ Vitrine is a Windows app that turns folders of video files into browsable shelve
 - Unplugged drives stay on the shelf behind frosted glass. Drives are recognised by volume, not letter.
 
 **Matching**
-- Titles come from Sonarr and Radarr if you use them, then TMDB, AniList and TVmaze.
+- Titles come from Sonarr and Radarr if you use them, then TMDB, AniList and TVmaze. You can change that order in **Settings > Library**.
 - Uncertain matches are marked for you to check. A match made by hand is never replaced.
 
 **Playing**
 - Play queues the whole show from where you left off, with films in their place between seasons.
 - Every episode is tracked separately. Skipping to the end doesn't count as watching.
+- `[` and `]` change the speed in steps of 0.1.
 - Seek thumbnails, chapters, skip intro (when the file's chapters mark it), and audio and subtitle languages remembered per show.
 
 **Looking after files**
-- Delete and rename from the app. Deletes go to the Recycle Bin, and you are warned when Windows can't keep a file there.
+- Delete and rename from the app, one title or many: Ctrl-click or Shift-click to select, or right-click for a menu. Deletes go to the Recycle Bin, and you are warned when Windows can't keep a file there.
 - An activity log records each change, with undo where possible.
 
 ## Requirements
@@ -66,6 +78,18 @@ ISCC.exe /DExe="<full path to vitrine.exe>" /DOut="<output folder>" installer.is
 | `src/ops.rs` | Delete, rename and undo |
 | `ui/` | Interface, written in Slint |
 | `assets/mpv/` | Default player config and overlay |
+
+After changing dependencies, bring the third-party licence list up to date. The tests fail if it is behind.
+
+```powershell
+$env:UPDATE_LICENCES=1; cargo test --test licences
+```
+
+## Licence
+
+Vitrine is under the [MIT licence](LICENSE). The libraries built into it keep their own, listed in [assets/third-party.txt](assets/third-party.txt) and in **Settings > About**.
+
+[mpv](https://github.com/mpv-player/mpv) and [FFmpeg](https://ffmpeg.org) are separate programs under the GPL and LGPL. They aren't included: Vitrine copies your own mpv, or downloads [zhongfly's build](https://github.com/zhongfly/mpv-winbuild) when you ask.
 
 ## Credits
 
