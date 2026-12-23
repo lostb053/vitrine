@@ -139,7 +139,7 @@ impl Db {
     pub fn add_folder(&self, tab: i64, path: &str, volume: i64, label: &str) -> Result<()> {
         self.lock().execute("INSERT OR IGNORE INTO folders(tab_id,path,volume,label) VALUES(?1,?2,?3,?4)", params![tab, path.trim_end_matches('\\'), volume, label])?; Ok(())
     }
-    pub fn remove_folder(&self, id: i64) -> Result<()> { let c = self.lock(); c.execute("DELETE FROM folders WHERE id=?1", [id])?; drop(c); self.prune() }
+    pub fn remove_folder(&self, id: i64) -> Result<()> { self.lock().execute("DELETE FROM folders WHERE id=?1", [id])?; self.prune() }
     pub fn set_folder(&self, f: &Folder) -> Result<()> {
         self.lock().execute("UPDATE OR IGNORE folders SET path=?2,volume=?3,label=?4,online=?5 WHERE id=?1", params![f.id, f.path, f.volume, f.label, f.online])?; Ok(())
     }

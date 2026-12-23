@@ -5,11 +5,11 @@ use slint::{ModelRc, SharedString, VecModel};
 pub const SECTIONS: &[&str] = &["Shelves", "Library", "Look", "Playback", "Video", "Audio", "Subtitles", "Sonarr and Radarr", "Player files", "Updates and backup"];
 
 fn row(k: &str, label: &str, help: &str, kind: &str, value: String, unit: &str) -> crate::Setting {
-    crate::Setting { key: k.into(), label: label.into(), help: help.into(), kind: kind.into(), value: value.into(), unit: unit.into(), current: 0, options: Default::default(), values: Default::default() }
+    crate::Setting { key: k.into(), label: label.into(), help: help.into(), kind: kind.into(), value: value.into(), unit: unit.into(), current: 0, options: slint::ModelRc::default(), values: slint::ModelRc::default() }
 }
 fn choice(k: &str, label: &str, help: &str, value: String, opts: &[(&str, &str)]) -> crate::Setting {
     let m = |f: fn(&(&str, &str)) -> SharedString| ModelRc::new(VecModel::from(opts.iter().map(f).collect::<Vec<_>>()));
-    crate::Setting { options: m(|o| o.0.into()), values: m(|o| o.1.into()), current: opts.iter().position(|o| o.1 == value).map(|i| i as i32).unwrap_or(-1), ..row(k, label, help, "choice", value.clone(), "") }
+    crate::Setting { options: m(|o| o.0.into()), values: m(|o| o.1.into()), current: opts.iter().position(|o| o.1 == value).map_or(-1, |i| i as i32), ..row(k, label, help, "choice", value.clone(), "") }
 }
 
 pub fn rows(db: &Db, section: i32, mpv: &str) -> Vec<crate::Setting> {
@@ -18,7 +18,7 @@ pub fn rows(db: &Db, section: i32, mpv: &str) -> Vec<crate::Setting> {
     let txt = |k: &str, l: &str, h: &str, ph: &str| row(k, l, h, "text", g(k), ph);
     let num = |k: &str, l: &str, h: &str, u: &str| row(k, l, h, "number", g(k), u);
     let sec = |k: &str, l: &str, h: &str| row(k, l, h, "secret", g(k), "Paste it here");
-    let btn = |k: &str, l: &str, h: &str, b: &str| row(k, l, h, "button", String::new(), b);
+    let btn = |k: &str, l: &str, h: &str, b: &str| row(k, l, h, "button", String::default(), b);
     match SECTIONS.get(section as usize).copied().unwrap_or("") {
         "Library" => vec![
             sec("tmdb_key", "TMDB key", "Free from themoviedb.org, under Settings, API. Used for movies and TV shows."),

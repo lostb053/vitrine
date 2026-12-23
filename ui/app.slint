@@ -83,7 +83,7 @@ export component App inherits Window {
             if root.glow-on: Image { width: 100%; height: 100%; source: root.glow; image-fit: fill; image-rendering: smooth; opacity: root.glow-flip ? 0.42 : 0; animate opacity { duration: 520ms; } }
             Rectangle { background: @linear-gradient(180deg, T.wall.with-alpha(0.55) 0%, T.wall.with-alpha(0) 40%, T.wall.with-alpha(0.75) 100%); }
 
-            VerticalLayout {
+            VerticalLayout { x: 0; y: 0; width: 100%; height: 100%;
                 HorizontalLayout { height: 66px; padding-left: 32px; padding-right: 24px; spacing: 4px;
                     Flickable { horizontal-stretch: 1; min-width: 200px; content-width: max(self.width, tab-row.preferred-width); content-height: self.height;
                         tab-row := HorizontalLayout { x: 0; width: self.preferred-width; height: 66px; spacing: 4px;

@@ -29,7 +29,7 @@ pub fn queue(files: &[MediaFile], start: Option<i64>, specials: bool) -> (Vec<Me
         if special && !specials && !chosen.is_some_and(|c| c.season == Some(0)) { continue; }
         if f.kind == "episode" {
             if let Some(i) = q.iter().position(|x| x.kind == "episode" && x.season == f.season && x.episode == f.episode) {
-                if Some(f.id) == start { q[i] = f.clone(); }
+                if Some(f.id) == start { q[i].clone_from(f); }
                 continue;
             }
         }
@@ -73,7 +73,7 @@ impl Player {
         if q.is_empty() { bail!("Nothing to play. The drive may not be connected."); }
         let state = Arc::new(Mutex::new(State { track: Tracker::new(db.num("threshold") / 100.0), queue: q.clone(), speed: 1.0, loaded: false, seen_any: false, entry: entry.id, error: None }));
         let closing = Arc::new(AtomicBool::new(false));
-        let thumbs: Arc<Mutex<Option<Thumbs>>> = Default::default();
+        let thumbs: Arc<Mutex<Option<Thumbs>>> = Arc::default();
         let (tx, rx) = crossbeam_channel::unbounded::<f64>();
         let signal = Arc::new(signal);
 
@@ -124,33 +124,21 @@ impl Player {
 fn stem(f: &MediaFile) -> String { Path::new(&f.rel).file_stem().map(|s| s.to_string_lossy().into()).unwrap_or_default() }
 
 fn on_event(e: Event, st: &Mutex<State>, db: &Db, signal: &dyn Fn(Signal), closing: &AtomicBool, thumb: &crossbeam_channel::Sender<f64>) {
-    let mut s = st.lock();
-    let save = |p: Option<crate::track::Progress>| if let Some(p) = p { if let Err(e) = db.progress(&p) { crate::note(&format!("saving progress: {e:#}")); } };
+    // The lock ends with this statement, so the receiver of the signal is free to use the player.
+    let out = react(e, &mut st.lock(), db, closing, thumb);
+    if let Some(x) = out { signal(x); }
+}
+fn save(db: &Db, p: Option<crate::track::Progress>) { if let Some(p) = p { if let Err(e) = db.progress(&p) { crate::note(&format!("saving progress: {e:#}")); } } }
+/// True for the first caller only, so the player is closed once.
+fn first_close(closing: &AtomicBool) -> bool { !closing.swap(true, Ordering::SeqCst) }
+
+fn react(e: Event, s: &mut State, db: &Db, closing: &AtomicBool, thumb: &crossbeam_channel::Sender<f64>) -> Option<Signal> {
     match e {
-        Event::Prop(n, v) => match n.as_str() {
-            "path" => {
-                let p = s.track.close(); save(p);
-                s.loaded = false;
-                if let Some(path) = v.as_str() {
-                    let want = path.replace('/', "\\").to_lowercase();
-                    if let Some(i) = s.queue.iter().position(|f| f.path().to_string_lossy().to_lowercase() == want) {
-                        // Fresh numbers: the same episode may have been played earlier in this session.
-                        let f = db.file(s.queue[i].id).ok().flatten().unwrap_or_else(|| s.queue[i].clone());
-                        s.track.open(f.id, f.duration, f.position, f.played);
-                    }
-                }
-            }
-            "duration" => if let Some(d) = v.as_f64() { s.track.duration(d); },
-            "speed" => s.speed = v.as_f64().unwrap_or(1.0),
-            "time-pos" => if let (true, Some(t)) = (s.loaded, v.as_f64()) { let sp = s.speed; let p = s.track.tick(t, sp); save(p); },
-            "fullscreen" => if let Some(b) = v.as_bool() { drop(s); signal(Signal::Fullscreen(b)); },
-            "idle-active" => if v == json!(true) && s.seen_any && !closing.swap(true, Ordering::SeqCst) { let e = s.error.take(); drop(s); signal(Signal::Closed(e)); },
-            _ => {}
-        },
-        Event::FileLoaded => { s.loaded = true; s.seen_any = true; s.error = None; drop(s); signal(Signal::Playing); }
+        Event::Prop(n, v) => return react_prop(&n, &v, s, db, closing),
+        Event::FileLoaded => { s.loaded = true; s.seen_any = true; s.error = None; return Some(Signal::Playing); }
         Event::EndFile(r) => if r == "error" { s.seen_any = true; s.error = Some("mpv could not open this file. It may be damaged or still downloading.".into()); },
         Event::Message(a) => match a.first().map(|x| x.as_str()) {
-            Some("vitrine-close") => if !closing.swap(true, Ordering::SeqCst) { drop(s); signal(Signal::Closed(None)); },
+            Some("vitrine-close") => return first_close(closing).then_some(Signal::Closed(None)),
             Some("vitrine-thumb") => if let Some(t) = a.get(1).and_then(|t| t.parse().ok()) { let _ = thumb.send(t); },
             Some("vitrine-lang") => if let (Some(k), Some(l)) = (a.get(1), a.get(2)) {
                 let col = if k == "audio" { "alang" } else { "slang" };
@@ -158,8 +146,29 @@ fn on_event(e: Event, st: &Mutex<State>, db: &Db, signal: &dyn Fn(Signal), closi
             },
             _ => {}
         },
-        Event::Gone => { let p = s.track.close(); save(p); if !closing.swap(true, Ordering::SeqCst) { drop(s); signal(Signal::Closed(None)); } }
+        Event::Gone => { save(db, s.track.close()); return first_close(closing).then_some(Signal::Closed(None)); }
         Event::StartFile => {}
+    }
+    None
+}
+fn react_prop(name: &str, v: &serde_json::Value, s: &mut State, db: &Db, closing: &AtomicBool) -> Option<Signal> {
+    match name {
+        "path" => { save(db, s.track.close()); s.loaded = false; if let Some(p) = v.as_str() { opened(p, s, db); } }
+        "duration" => if let Some(d) = v.as_f64() { s.track.duration(d); },
+        "speed" => s.speed = v.as_f64().unwrap_or(1.0),
+        "time-pos" => if let (true, Some(t)) = (s.loaded, v.as_f64()) { let sp = s.speed; save(db, s.track.tick(t, sp)); },
+        "fullscreen" => return v.as_bool().map(Signal::Fullscreen),
+        "idle-active" => if *v == json!(true) && s.seen_any && first_close(closing) { return Some(Signal::Closed(s.error.take())); },
+        _ => {}
+    }
+    None
+}
+fn opened(path: &str, s: &mut State, db: &Db) {
+    let want = path.replace('/', "\\").to_lowercase();
+    if let Some(i) = s.queue.iter().position(|f| f.path().to_string_lossy().to_lowercase() == want) {
+        // Fresh numbers: the same episode may have been played earlier in this session.
+        let f = db.file(s.queue[i].id).ok().flatten().unwrap_or_else(|| s.queue[i].clone());
+        s.track.open(f.id, f.duration, f.position, f.played);
     }
 }
 

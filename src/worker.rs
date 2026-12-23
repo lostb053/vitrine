@@ -23,7 +23,7 @@ pub fn start(cx: Cx, rx: Receiver<Job>, tell: impl Fn(News) + Send + Sync + 'sta
             let mut rematch = matches!(j, Job::Rematch);
             while let Ok(n) = rx.try_recv() { rematch |= matches!(n, Job::Rematch); }
             if let Err(e) = pass(&c, rematch, &*t) { crate::note(&format!("scan: {e:#}")); t(News::Say(format!("Scanning stopped: {e}"))); }
-            t(News::Status(String::new())); t(News::Changed);
+            t(News::Status(String::default())); t(News::Changed);
         }
     });
     std::thread::spawn(move || watch(cx));
@@ -31,7 +31,7 @@ pub fn start(cx: Cx, rx: Receiver<Job>, tell: impl Fn(News) + Send + Sync + 'sta
 
 fn pass(cx: &Cx, rematch: bool, tell: &(dyn Fn(News) + Send + Sync)) -> Result<()> {
     let r = scan::scan(&cx.db, None, |s| tell(News::Status(format!("{s}…"))))?;
-    if r != Default::default() { tell(News::Changed); }
+    if r != scan::Report::default() { tell(News::Changed); }
     identify(cx, rematch, tell)?;
     probe_all(cx, tell)
 }

@@ -34,8 +34,8 @@ fn model<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> { ModelRc::new(VecModel::f
 fn strs<S: AsRef<str>>(v: &[S]) -> ModelRc<SharedString> { model(v.iter().map(|s| s.as_ref().into()).collect()) }
 fn rgb(c: u32) -> slint::Color { if c == 0 { slint::Color::from_rgb_u8(0x5f, 0x9c, 0x89) } else { slint::Color::from_rgb_u8((c >> 16) as u8, (c >> 8) as u8, c as u8) } }
 
-pub fn size(b: i64) -> String { let g = b as f64 / 1_073_741_824.0; if b <= 0 { String::new() } else if g >= 1000.0 { format!("{:.2} TB", g / 1024.0) } else if g >= 10.0 { format!("{g:.0} GB") } else if g >= 1.0 { format!("{g:.1} GB") } else { format!("{:.0} MB", (g * 1024.0).max(1.0)) } }
-pub fn time(s: f64) -> String { let m = (s / 60.0).round() as i64; if m <= 0 { String::new() } else if m < 60 { format!("{m}m") } else if m < 48 * 60 { format!("{}h {:02}m", m / 60, m % 60) } else { format!("{}d {}h", m / 1440, m % 1440 / 60) } }
+pub fn size(b: i64) -> String { let g = b as f64 / 1_073_741_824.0; if b <= 0 { String::default() } else if g >= 1000.0 { format!("{:.2} TB", g / 1024.0) } else if g >= 10.0 { format!("{g:.0} GB") } else if g >= 1.0 { format!("{g:.1} GB") } else { format!("{:.0} MB", (g * 1024.0).max(1.0)) } }
+pub fn time(s: f64) -> String { let m = (s / 60.0).round() as i64; if m <= 0 { String::default() } else if m < 60 { format!("{m}m") } else if m < 48 * 60 { format!("{}h {:02}m", m / 60, m % 60) } else { format!("{}d {}h", m / 1440, m % 1440 / 60) } }
 fn plural(n: i64, w: &str) -> String { format!("{n} {w}{}", if n == 1 { "" } else { "s" }) }
 fn day(t: i64) -> String { chrono::DateTime::from_timestamp(t, 0).map(|d| d.with_timezone(&chrono::Local).format("%-d %b %Y").to_string()).unwrap_or_default() }
 
@@ -54,9 +54,9 @@ pub fn run(paths: Paths) -> Result<()> {
 
     app.set_sections(strs(settings::SECTIONS));
     let last: i64 = db.get("tab").parse().unwrap_or(1);
-    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7);
-    let mut u = Ui { app: app.clone_strong(), cx: cx.clone(), tabs: vec![], tab: last, query: String::new(), entries: vec![], order: vec![], rows: vec![], at: HashMap::new(), cols: 0, sig: 0, images: HashMap::new(), lru: VecDeque::new(), asked: HashSet::new(), decode: dtx, wants: vec![],
-        selected: 0, glow: String::new(), entry: 0, season: -1, pending: Pending::None, found: vec![], search_no: 0, have_seen: false, host: None, player: None, toast_no: 0, seed };
+    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64);
+    let mut u = Ui { app: app.clone_strong(), cx: cx.clone(), tabs: vec![], tab: last, query: String::default(), entries: vec![], order: vec![], rows: vec![], at: HashMap::new(), cols: 0, sig: 0, images: HashMap::new(), lru: VecDeque::new(), asked: HashSet::new(), decode: dtx, wants: vec![],
+        selected: 0, glow: String::default(), entry: 0, season: -1, pending: Pending::None, found: vec![], search_no: 0, have_seen: false, host: None, player: None, toast_no: 0, seed };
     u.look(); u.reload();
     UI.with(|c| *c.borrow_mut() = Some(u));
     wire(&app);
@@ -96,7 +96,7 @@ impl Ui {
         self.tabs = d.tabs().unwrap_or_default();
         self.entries = d.entries(None).unwrap_or_default();
         let going = self.entries.iter().any(|e| e.started && e.watched < e.count);
-        if !(self.tabs.iter().any(|t| t.id == self.tab) || (self.tab == CONTINUE && going) || self.tab == REVIEW) { self.tab = self.tabs.first().map(|t| t.id).unwrap_or(1); }
+        if !(self.tabs.iter().any(|t| t.id == self.tab) || (self.tab == CONTINUE && going) || self.tab == REVIEW) { self.tab = self.tabs.first().map_or(1, |t| t.id); }
         let mut t: Vec<TabInfo> = vec![];
         if going { t.push(TabInfo { id: 0, name: "Continue".into(), kind: 0 }); }
         t.extend(self.tabs.iter().map(|x| TabInfo { id: x.id as i32, name: x.name.as_str().into(), kind: 0 }));
@@ -130,8 +130,8 @@ impl Ui {
             let s = suggest();
             if s.is_empty() { ("Set up your first shelf".into(), "A shelf is a tab, such as Movies, filled from as many folders as you like.".to_string(), "Add a shelf") }
             else { ("Your media is already sorted".into(), format!("Vitrine found folders for {}. Each becomes a shelf that pools the matching folders from every drive.", s.iter().map(|x| x.0.as_str()).collect::<Vec<_>>().join(", ")), "Set up these shelves") }
-        } else if self.order.is_empty() { if !q.is_empty() { ("Nothing matches".to_string(), format!("No title, genre or name contains \"{}\".", self.query), "") } else if self.tab == REVIEW { ("All matches checked".into(), String::new(), "") }
-            else { ("This shelf is empty".into(), "Titles appear here as soon as videos are added to its folders.".into(), "Choose folders") } } else { (String::new(), String::new(), "") };
+        } else if self.order.is_empty() { if !q.is_empty() { ("Nothing matches".to_string(), format!("No title, genre or name contains \"{}\".", self.query), "") } else if self.tab == REVIEW { ("All matches checked".into(), String::default(), "") }
+            else { ("This shelf is empty".into(), "Titles appear here as soon as videos are added to its folders.".into(), "Choose folders") } } else { (String::default(), String::default(), "") };
         self.app.set_empty_title(a.into()); self.app.set_empty_text(b.into()); self.app.set_empty_action(c.into());
         self.fill();
     }
@@ -181,7 +181,7 @@ impl Ui {
         self.asked.remove(&id); self.images.insert(id, (name, img)); self.lru.retain(|x| *x != id); self.lru.push_back(id);
         self.touch(id);
         while self.lru.len() > KEEP { let Some(old) = self.lru.pop_front() else { break }; self.images.remove(&old); self.touch(old); }
-        if self.app.get_page() == "info" && id == self.entry { let mut i = self.app.get_info(); i.poster = self.images[&id].1.clone(); self.app.set_info(i); }
+        if self.app.get_page() == "info" && id == self.entry { let mut i = self.app.get_info(); i.poster.clone_from(&self.images[&id].1); self.app.set_info(i); }
     }
     fn touch(&mut self, id: i64) { if let (Some((r, i)), Some(e)) = (self.at.get(&id).copied(), self.entries.iter().find(|e| e.id == id)) { let c = self.card(e); self.rows[r].set_row_data(i, c); } }
     fn select(&mut self, id: i64, scroll: bool) {
@@ -202,7 +202,7 @@ impl Ui {
         self.app.set_plate_more(if e.genres.is_empty() { m } else { format!("{m}   {}", e.genres) }.into());
         self.app.global::<T>().set_light(if e.color == 0 { slint::Color::from_rgb_u8(0x8f, 0xd6, 0xbf) } else { rgb(e.color) });
         if self.app.get_glow_on() && self.glow != e.poster {
-            self.glow = e.poster.clone();
+            self.glow.clone_from(&e.poster);
             if let Some(i) = if e.poster.is_empty() { Some(Image::default()) } else { Image::load_from_path(&self.cx.paths.art().join(meta::glow_name(&e.poster))).ok() } { let f = !self.app.get_glow_flip(); if f { self.app.set_glow(i); } else { self.app.set_glow_old(i); } self.app.set_glow_flip(f); }
         }
     }
@@ -229,7 +229,7 @@ impl Ui {
         let info: serde_json::Value = files.iter().find(|f| !f.info.is_empty()).and_then(|f| serde_json::from_str(&f.info).ok()).unwrap_or_default();
         let list = |k: &str, code: bool| { let mut v: Vec<String> = info[k].as_array().into_iter().flatten().map(|a| { let l = a["lang"].as_str().unwrap_or(""); let l = if l.is_empty() || l == "und" { "Unknown".into() } else { l.to_uppercase() }; if code { format!("{l} {} {}", codec(a), a["ch"].as_str().unwrap_or("").replace("(side)", "")).trim().to_string() } else { l } }).collect(); v.dedup(); let n = v.len(); v.truncate(if code { 1 } else { 3 }); let mut s = v.join(", "); if n > v.len() { s += &format!(" +{}", n - v.len()); } s };
         let v = &info["video"];
-        let video = if v.is_null() { String::new() } else { [res(v), v["codec"].as_str().unwrap_or("").to_uppercase().replace("H264", "H.264"), v["hdr"].as_str().unwrap_or("").to_string()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ") };
+        let video = if v.is_null() { String::default() } else { [res(v), v["codec"].as_str().unwrap_or("").to_uppercase().replace("H264", "H.264"), v["hdr"].as_str().unwrap_or("").to_string()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ") };
         let seasons: Vec<i32> = { let mut s: Vec<i32> = files.iter().filter(|f| f.kind == "episode").filter_map(|f| f.season).collect(); s.sort(); s.dedup(); if s.first() == Some(&0) { s.rotate_left(1); } s };
         if !seasons.contains(&self.season) { self.season = next.as_ref().and_then(|n| n.season).filter(|s| seasons.contains(s)).or(seasons.first().copied()).unwrap_or(-1); }
         let films = files.iter().filter(|f| f.kind == "movie").count();
@@ -241,11 +241,11 @@ impl Ui {
         self.app.set_info(Info { id: e.id as i32, title: e.title.as_str().into(), meta: m.join("  ·  ").into(), plot: e.plot.as_str().into(), genres: e.genres.as_str().into(), people: e.people.as_str().into(), source: e.provider.as_str().into(), size: size(e.size).into(), runtime: time(e.duration).into(), count: contents.into(),
             video: video.into(), audio: list("audio", true).into(), subs: list("subs", false).into(), drive: e.drives.as_str().into(), poster: self.images.get(&e.id).map(|i| i.1.clone()).unwrap_or_default(), has_backdrop: back.is_some(), backdrop: back.unwrap_or_default(),
             glow: if e.poster.is_empty() { Image::default() } else { load(&meta::glow_name(&e.poster)).unwrap_or_default() }, color: rgb(e.color), play: play.into(), offline: !e.online, watched_all: e.count > 0 && e.watched == e.count, matched: e.matched.as_str().into() });
-        let hide = d.on("hide_spoilers"); let now = next.map(|n| n.id).unwrap_or(0);
+        let hide = d.on("hide_spoilers"); let now = next.map_or(0, |n| n.id);
         let conv = |f: &MediaFile| { let i: serde_json::Value = serde_json::from_str(&f.info).unwrap_or_default(); let stem = std::path::Path::new(&f.rel).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
             let mut det = vec![res(&i["video"]), i["video"]["codec"].as_str().unwrap_or("").to_uppercase(), i["audio"].as_array().and_then(|a| a.first()).map(codec).unwrap_or_default(), f.source.clone(), f.aired.clone()]; det.retain(|s| !s.is_empty());
-            FileInfo { id: f.id as i32, code: if f.kind == "episode" { player::label(f) } else if f.kind == "extra" { "Extra".into() } else { f.year.map(|y| y.to_string()).unwrap_or("File".into()) }.into(), title: if !f.title.is_empty() { f.title.clone() } else if f.kind == "episode" { format!("Episode {}", f.episode.unwrap_or(0)) } else { stem }.into(),
-                plot: if hide && !f.watched { String::new() } else { f.plot.replace('\n', " ") }.into(), detail: det.join("  ·  ").into(), runtime: time(f.duration).into(), size: size(f.size).into(), weight: (f.duration as f32).max(60.0), progress: if f.duration > 0.0 { (f.position / f.duration) as f32 } else { 0.0 }, watched: f.watched, offline: !f.online, now: f.id == now && begun, season: f.season.unwrap_or(-1) } };
+            FileInfo { id: f.id as i32, code: if f.kind == "episode" { player::label(f) } else if f.kind == "extra" { "Extra".into() } else { f.year.map_or_else(|| "File".into(), |y| y.to_string()) }.into(), title: if !f.title.is_empty() { f.title.clone() } else if f.kind == "episode" { format!("Episode {}", f.episode.unwrap_or(0)) } else { stem }.into(),
+                plot: if hide && !f.watched { String::default() } else { f.plot.replace('\n', " ") }.into(), detail: det.join("  ·  ").into(), runtime: time(f.duration).into(), size: size(f.size).into(), weight: (f.duration as f32).max(60.0), progress: if f.duration > 0.0 { (f.position / f.duration) as f32 } else { 0.0 }, watched: f.watched, offline: !f.online, now: f.id == now && begun, season: f.season.unwrap_or(-1) } };
         self.app.set_seasons(model(seasons.iter().map(|s| { let v: Vec<_> = files.iter().filter(|f| f.kind == "episode" && f.season == Some(*s)).collect();
             SeasonInfo { name: if *s == 0 { "Specials".into() } else { format!("Season {s}").into() }, number: *s, watched: v.iter().filter(|f| f.watched).count() as i32, total: v.len() as i32, runtime: time(v.iter().map(|f| f.duration).sum()).into(), size: size(v.iter().map(|f| f.size).sum()).into() } }).collect()));
         self.app.set_ribbon(model(files.iter().filter(|f| f.kind == "episode" && f.season == Some(self.season)).map(conv).collect()));
@@ -321,10 +321,10 @@ impl Ui {
     fn search_match(&mut self) {
         let Ok(Some(e)) = self.db().entry(self.entry) else { return };
         let (t, y) = (self.app.get_dlg_input().trim().to_string(), self.app.get_dlg_input2().trim().parse().ok()); if t.is_empty() { return; }
-        self.search_no += 1; let n = self.search_no; self.app.set_searching(true); self.app.set_found(Default::default()); let d = self.db();
+        self.search_no += 1; let n = self.search_no; self.app.set_searching(true); self.app.set_found(ModelRc::default()); let d = self.db();
         std::thread::spawn(move || {
             let mut v = meta::search(&d, &t, y, &e.kind, true); v.truncate(20);
-            later(move |u| { if u.search_no == n { u.app.set_searching(false); u.found = v.clone(); u.show_found(HashMap::new()); } });
+            later(move |u| { if u.search_no == n { u.app.set_searching(false); u.found.clone_from(&v); u.show_found(HashMap::new()); } });
         });
     }
     fn show_found(&mut self, img: HashMap<usize, Image>) {
@@ -349,7 +349,7 @@ impl Ui {
     fn page(&mut self, p: &str) { let now = self.app.get_page(); if now != "settings" && now != "log" { self.app.set_before(now); } self.app.set_page(p.into()); }
     fn section(&mut self, i: i32) {
         self.app.set_section(i); let d = self.db();
-        let v = if i == 9 { update::mpv_exe(&d, &self.cx.paths).ok().and_then(|e| update::version(&e)).unwrap_or("not installed".into()) } else { String::new() };
+        let v = if i == 9 { update::mpv_exe(&d, &self.cx.paths).ok().and_then(|e| update::version(&e)).unwrap_or_else(|| "not installed".into()) } else { String::default() };
         self.app.set_settings(model(settings::rows(&d, i, &v)));
         if i == 0 { self.tab_edits(); }
         if i == 8 { self.load_file(0); }
@@ -373,15 +373,20 @@ impl Ui {
     fn background(&mut self, busy: &str, f: impl FnOnce() -> Result<String> + Send + 'static) {
         self.say(busy); std::thread::spawn(move || { let r = f(); later(move |u| { if let Some(s) = u.ok(r) { u.say(&s); } if u.app.get_page() == "settings" { let i = u.app.get_section(); if i != 8 { u.section(i); } } }); });
     }
+    /// Reads the API keys from Sonarr's and Radarr's own config files.
+    fn find_keys(&mut self) {
+        let d = self.db();
+        let mut got = vec![]; for n in ["Sonarr", "Radarr"] {
+                let f = std::path::Path::new(&std::env::var_os("ProgramData").unwrap_or_default()).join(n).join("config.xml");
+                if let Some(x) = std::fs::read_to_string(f).ok().and_then(|t| Some(t.split("<ApiKey>").nth(1)?.split("</ApiKey>").next()?.to_string())) { if d.put(&format!("{}_key", n.to_lowercase()), &x).is_ok() { got.push(n); } } }
+                if got.is_empty() { self.say("No keys found. Copy them from Settings, General in each app."); } else { self.say(&format!("Found {}.", got.join(" and "))); let _ = self.cx.jobs.send(Job::Rematch); } self.section(7); 
+    }
     fn act(&mut self, k: &str) {
         let (d, p) = (self.db(), self.cx.paths.clone());
         match k {
             "rematch" => { let _ = self.cx.jobs.send(Job::Rematch); self.say("Looking titles up again."); }
-            "arr-detect" => { let mut got = vec![]; for n in ["Sonarr", "Radarr"] {
-                let f = std::path::Path::new(&std::env::var_os("ProgramData").unwrap_or_default()).join(n).join("config.xml");
-                if let Some(x) = std::fs::read_to_string(f).ok().and_then(|t| Some(t.split("<ApiKey>").nth(1)?.split("</ApiKey>").next()?.to_string())) { if d.put(&format!("{}_key", n.to_lowercase()), &x).is_ok() { got.push(n); } } }
-                if got.is_empty() { self.say("No keys found. Copy them from Settings, General in each app."); } else { self.say(&format!("Found {}.", got.join(" and "))); let _ = self.cx.jobs.send(Job::Rematch); } self.section(7); }
-            "arr-test" => self.background("Testing…", move || { let mut o = vec![]; for b in [true, false] { match meta::Arr::new(&d, b) { None => o.push(format!("{} has no key", if b { "Sonarr" } else { "Radarr" })), Some(a) => o.push(match a.test() { Ok(v) => format!("{} {v} connected", a.name()), Err(e) => { note(&format!("{e:#}")); format!("{} did not answer", a.name()) } }) } } Ok(format!("{}.", o.join(", "))) }),
+            "arr-detect" => self.find_keys(),
+            "arr-test" => self.background("Testing…", move || Ok(test_arr(&d))),
             "mpv-update" => { if self.player.is_some() { return; } self.background("Checking mpv…", move || match update::mpv_check(&d)? { None => Ok("mpv is already up to date.".into()), Some(_) => update::mpv_update(&d, &p) }) }
             "mpv-rollback" => self.background("Switching…", move || update::mpv_rollback(&d, &p)),
             "app-update" => self.background("Checking…", move || match update::app_check()? { None => Ok("Vitrine is up to date.".into()), Some(v) => { update::app_update(&p)?; let _ = slint::invoke_from_event_loop(|| { let _ = slint::quit_event_loop(); }); Ok(format!("Installing {v}.")) } }),
@@ -397,6 +402,10 @@ impl Ui {
         for (d, x) in [("scripts", "lua"), ("script-opts", "conf")] { let mut l: Vec<_> = std::fs::read_dir(c.join(d)).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.ends_with(&format!(".{x}"))).map(|n| format!("{d}/{n}")).collect(); l.sort(); v.extend(l); } v.truncate(9); v
     }
     fn load_file(&mut self, i: i32) { let f = self.conf_files(); self.app.set_files(strs(&f)); let i = i.clamp(0, f.len() as i32 - 1); self.app.set_file(i); self.app.set_body(std::fs::read_to_string(self.cx.paths.config().join(&f[i as usize])).unwrap_or_default().into()); self.app.set_body_dirty(false); }
+}
+
+fn test_arr(d: &Db) -> String {
+    let mut o = vec![]; for b in [true, false] { match meta::Arr::new(d, b) { None => o.push(format!("{} has no key", if b { "Sonarr" } else { "Radarr" })), Some(a) => o.push(match a.test() { Ok(v) => format!("{} {v} connected", a.name()), Err(e) => { note(&format!("{e:#}")); format!("{} did not answer", a.name()) } }) } } format!("{}.", o.join(", "))
 }
 
 /// Backdrop with its left and lower edges dissolved, so it melts into the room instead of ending in a line.
@@ -436,7 +445,8 @@ pub fn suggest() -> Vec<(String, &'static str, Vec<String>)> {
     out.sort_by_key(|x| ["anime", "movies", "shows", "mixed"].iter().position(|k| *k == x.1)); out
 }
 
-fn wire(app: &App) {
+fn wire(app: &App) { wire_shelf(app); wire_info(app); wire_settings(app); wire_log(app); }
+fn wire_shelf(app: &App) {
     app.on_pick_tab(|i| { ui(|u| { u.tab = i as i64; let _ = u.cx.db.put("tab", &i.to_string()); u.query.clear(); u.app.set_query("".into()); u.app.invoke_scroll_to(0.0); u.reload(); u.app.invoke_focus_shelf(); }); });
     app.on_open(|i| { ui(|u| u.open(i as i64)); });
     app.on_hover(|i| { ui(|u| u.select(i as i64, false)); });
@@ -458,7 +468,8 @@ fn wire(app: &App) {
         else { u.page("settings"); u.section(0); } }); });
     app.on_key(|k| ui(|u| u.key(&k)).unwrap_or(false));
     app.on_resized(|| { let _ = slint::invoke_from_event_loop(|| { ui(|u| u.fill()); }); });
-
+}
+fn wire_info(app: &App) {
     app.on_play(|i| { ui(|u| u.play((i != 0).then_some(i as i64), false)); });
     app.on_play_start(|| { ui(|u| u.play(None, true)); });
     app.on_pick_season(|s| { ui(|u| { u.season = s; u.show_info(); }); });
@@ -472,7 +483,8 @@ fn wire(app: &App) {
     app.on_remove_file(|i| { ui(|u| if let Ok(Some(f)) = u.db().file(i as i64) { let t = u.app.get_info().title.to_string(); let n = if f.kind == "episode" { format!("{t} {}", player::label(&f)) } else if f.title.is_empty() { t } else { f.title.clone() }; u.ask_delete(vec![f], n); }); });
     app.on_remove_season(|s| { ui(|u| { let n = format!("{} season {s}", u.app.get_info().title); let f = u.files_of(Some(s)); u.ask_delete(f, n); }); });
     app.on_remove_entry(|| { ui(|u| { let n = u.app.get_info().title.to_string(); let f = u.files_of(None); u.ask_delete(f, n); }); });
-
+}
+fn wire_settings(app: &App) {
     app.on_open_settings(|| { ui(|u| { u.page("settings"); let s = u.app.get_section(); u.section(s); }); });
     app.on_pick_section(|i| { ui(|u| u.section(i)); });
     app.on_change(|k, v| { ui(|u| u.change(&k, &v)); });
@@ -486,6 +498,8 @@ fn wire(app: &App) {
     app.on_remove_folder(|i| { ui(|u| { let n = u.db().folders(None).unwrap_or_default().into_iter().find(|f| f.id == i as i64).map(|f| f.path).unwrap_or_default(); u.ask("confirm", "Remove this folder from the shelf?", &format!("{n} and its files stay on the drive. The watch history of those files is removed."), "", "Remove folder", Pending::Folder(i as i64)); }); });
     app.on_pick_file(|i| { ui(|u| u.load_file(i)); });
     app.on_save_file(|| { ui(|u| { let f = u.conf_files(); if let Some(n) = f.get(u.app.get_file() as usize) { let r = std::fs::write(u.cx.paths.config().join(n), u.app.get_body().as_str()).map_err(anyhow::Error::from); if u.ok(r).is_some() { u.app.set_body_dirty(false); let n = n.clone(); u.say(&format!("Saved {n}.")); } } }); });
+}
+fn wire_log(app: &App) {
     app.on_open_log(|| { ui(|u| { u.page("log"); show_log(u); }); });
     app.on_undo(|i| { ui(|u| { let d = u.db(); u.say("Undoing…"); std::thread::spawn(move || { let r = ops::undo(&d, i as i64); later(move |u| { if let Some(s) = u.ok(r) { u.say(&s); } show_log(u); u.changed(); }); }); }); });
     app.on_open_errors(|| { ui(|u| { let p = u.cx.paths.errors(); if p.exists() { explore(&p, false); } else { u.say("No errors recorded."); } }); });

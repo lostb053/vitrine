@@ -17,11 +17,11 @@ const FILES: &[(&str, &str)] = &[("mpv.conf", include_str!("../assets/mpv/mpv.co
 pub struct Paths { pub data: PathBuf }
 impl Paths {
     pub fn new() -> Self {
-        let data = std::env::var_os("VITRINE_DATA").map(PathBuf::from).unwrap_or_else(|| {
+        let data = std::env::var_os("VITRINE_DATA").map_or_else(|| {
             let near = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("data")));
             // A "data" folder next to the program makes it portable.
             near.filter(|d| d.is_dir()).unwrap_or_else(|| PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Vitrine"))
-        });
+        }, PathBuf::from);
         Self { data }
     }
     pub fn db(&self) -> PathBuf { self.data.join("vitrine.db") }
@@ -59,7 +59,7 @@ pub fn reset_config(db: &Db, p: &Paths) -> Result<PathBuf> {
 pub fn mpv_default(k: &str) -> &'static str {
     match k { "mpv.quality" => "balanced", "mpv.hwdec" => "auto-copy-safe", "mpv.deband" => "1", "mpv.smooth" => "0", "mpv.volmax" => "200", "mpv.night" => "0", "mpv.alang" => "", "mpv.slang" => "eng,en", "mpv.subfont" => "Segoe UI Semibold", "mpv.subsize" => "40", "mpv.subpos" => "100", "mpv.subback" => "outline", "mpv.subson" => "1", "mpv.speed" => "1", "mpv.exact" => "0", _ => "" }
 }
-pub fn mpv_get(db: &Db, k: &str) -> String { let v = db.get(k); if v.is_empty() { mpv_default(k).into() } else if v == "-" { String::new() } else { v } }
+pub fn mpv_get(db: &Db, k: &str) -> String { let v = db.get(k); if v.is_empty() { mpv_default(k).into() } else if v == "-" { String::default() } else { v } }
 pub fn write_managed(db: &Db, p: &Paths) -> Result<()> {
     let g = |k: &str| mpv_get(db, k); let on = |k: &str| g(k) == "1";
     let clean = |s: String| s.replace(['\r', '\n', '"'], "");

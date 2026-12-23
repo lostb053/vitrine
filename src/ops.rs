@@ -44,6 +44,12 @@ pub fn recyclable(path: &Path, size: i64) -> bool {
 
 pub struct Outcome { pub done: usize, pub size: i64, pub failed: Vec<String> }
 
+fn discard(p: &Path, permanent: bool) -> Result<()> { if permanent { std::fs::remove_file(p)?; } else { trash::delete(p)?; } Ok(()) }
+/// Removes `d` and its parents while they are empty, stopping at `root`.
+fn clear_empty(mut d: PathBuf, root: &Path) {
+    while d.starts_with(root) && d != root { if std::fs::remove_dir(&d).is_err() || !d.pop() { break; } }
+}
+
 /// Recycles (or, only when the person agreed to it, permanently deletes) the given library files.
 pub fn delete(db: &Db, e: &Entry, files: &[MediaFile], what: &str, permanent: bool, arr: bool) -> Result<Outcome> {
     if files.is_empty() { bail!("There are no files to delete."); }
@@ -53,12 +59,12 @@ pub fn delete(db: &Db, e: &Entry, files: &[MediaFile], what: &str, permanent: bo
         let p = f.path();
         if !f.online || !p.is_file() { out.failed.push(format!("{} was not found", p.display())); continue; }
         let side = sidecars(&p);
-        let r = if permanent { std::fs::remove_file(&p).map_err(anyhow::Error::from) } else { trash::delete(&p).map_err(anyhow::Error::from) };
+        let r = discard(&p, permanent);
         // Trust the disk, not the return value.
         if let Err(x) = r { if p.exists() { out.failed.push(format!("{}: {x}", p.display())); continue; } }
         if p.exists() { out.failed.push(format!("{} is still there", p.display())); continue; }
         gone.push(p.clone()); ids.push(f.id); out.done += 1; out.size += f.size;
-        for s in side { if (if permanent { std::fs::remove_file(&s).is_ok() } else { trash::delete(&s).is_ok() }) { gone.push(s); } }
+        for s in side { if discard(&s, permanent).is_ok() { gone.push(s); } }
         dirs.insert((p.parent().map(Path::to_path_buf).unwrap_or_default(), PathBuf::from(&f.root)));
     }
     {
@@ -66,9 +72,9 @@ pub fn delete(db: &Db, e: &Entry, files: &[MediaFile], what: &str, permanent: bo
         for i in &ids { c.execute("UPDATE files SET missing=1 WHERE id=?1", [i])?; }
     }
     // Remove folders this emptied, never the shelf folder itself.
-    for (mut d, root) in dirs { while d.starts_with(&root) && d != root { if std::fs::remove_dir(&d).is_err() { break; } d = match d.parent() { Some(p) => p.into(), None => break }; } }
+    for (d, root) in dirs { clear_empty(d, &root); }
     if out.done > 0 {
-        let undo = if permanent { String::new() } else { json!({"op": "restore", "paths": gone}).to_string() };
+        let undo = if permanent { String::default() } else { json!({"op": "restore", "paths": gone}).to_string() };
         let list = gone.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n");
         db.log("Deleted", &format!("{what}{}", if permanent { " (permanently)" } else { " (to Recycle Bin)" }), &list, out.size, &undo)?;
     }
@@ -130,36 +136,40 @@ fn do_moves(m: &[(PathBuf, PathBuf)]) -> Result<()> {
     Ok(())
 }
 
+fn undo_restore(v: &serde_json::Value) -> Result<String> {
+    let want: Vec<PathBuf> = serde_json::from_value(v["paths"].clone())?;
+    // Newest copy wins if the same path was deleted more than once.
+    let mut bin = trash::os_limited::list()?; bin.sort_by_key(|i| -i.time_deleted);
+    let mut seen = HashSet::new();
+    let low = |p: &Path| p.to_string_lossy().to_lowercase();
+    let set: HashSet<String> = want.iter().map(|p| low(p)).collect();
+    let items: Vec<_> = bin.into_iter().filter(|i| { let p = low(&i.original_path()); set.contains(&p) && seen.insert(p) && !i.original_path().exists() }).collect();
+    if items.is_empty() { bail!("The files are no longer in the Recycle Bin."); }
+    for i in &items { std::fs::create_dir_all(&i.original_parent)?; }
+    let n = items.len(); trash::os_limited::restore_all(items)?;
+    Ok(if n < want.len() { format!("Restored {n} of {} files. The rest are no longer in the Recycle Bin.", want.len()) } else { "Files restored.".into() })
+}
+fn undo_rename(db: &Db, v: &serde_json::Value) -> Result<String> {
+    let m: Vec<(PathBuf, PathBuf)> = serde_json::from_value(v["moves"].clone())?;
+    do_moves(&m.iter().rev().map(|(a, b)| (b.clone(), a.clone())).collect::<Vec<_>>())?;
+    if let Some(f) = db.file(v["id"].as_i64().unwrap_or(0))? { if let Ok(r) = m[0].0.strip_prefix(&f.root) { db.lock().execute("UPDATE files SET rel=?2 WHERE id=?1", rusqlite::params![f.id, r.to_string_lossy()])?; } }
+    Ok("Old name restored.".into())
+}
+fn undo_mark(db: &Db, v: &serde_json::Value) -> Result<String> {
+    for r in v["was"].as_array().into_iter().flatten() {
+        db.lock().execute("UPDATE files SET watched=?2,position=?3,played=?4 WHERE id=?1", rusqlite::params![r[0].as_i64(), r[1].as_bool(), r[2].as_f64(), r[3].as_f64()])?;
+    }
+    Ok("Watched marks restored.".into())
+}
+
 pub fn undo(db: &Db, id: i64) -> Result<String> {
     let row = db.logs(100_000)?.into_iter().find(|r| r.id == id).ok_or_else(|| anyhow!("That entry is gone."))?;
     if row.undone || row.undo.is_empty() { bail!("This can't be undone."); }
     let v: serde_json::Value = serde_json::from_str(&row.undo)?;
     let msg = match v["op"].as_str() {
-        Some("restore") => {
-            let want: Vec<PathBuf> = serde_json::from_value(v["paths"].clone())?;
-            // Newest copy wins if the same path was deleted more than once.
-            let mut bin = trash::os_limited::list()?; bin.sort_by_key(|i| -i.time_deleted);
-            let mut seen = HashSet::new();
-            let low = |p: &Path| p.to_string_lossy().to_lowercase();
-            let set: HashSet<String> = want.iter().map(|p| low(p)).collect();
-            let items: Vec<_> = bin.into_iter().filter(|i| { let p = low(&i.original_path()); set.contains(&p) && seen.insert(p) && !i.original_path().exists() }).collect();
-            if items.is_empty() { bail!("The files are no longer in the Recycle Bin."); }
-            for i in &items { std::fs::create_dir_all(&i.original_parent)?; }
-            let n = items.len(); trash::os_limited::restore_all(items)?;
-            if n < want.len() { format!("Restored {n} of {} files. The rest are no longer in the Recycle Bin.", want.len()) } else { "Files restored.".into() }
-        }
-        Some("rename") => {
-            let m: Vec<(PathBuf, PathBuf)> = serde_json::from_value(v["moves"].clone())?;
-            do_moves(&m.iter().rev().map(|(a, b)| (b.clone(), a.clone())).collect::<Vec<_>>())?;
-            if let Some(f) = db.file(v["id"].as_i64().unwrap_or(0))? { if let Ok(r) = m[0].0.strip_prefix(&f.root) { db.lock().execute("UPDATE files SET rel=?2 WHERE id=?1", rusqlite::params![f.id, r.to_string_lossy()])?; } }
-            "Old name restored.".into()
-        }
-        Some("mark") => {
-            for r in v["was"].as_array().into_iter().flatten() {
-                db.lock().execute("UPDATE files SET watched=?2,position=?3,played=?4 WHERE id=?1", rusqlite::params![r[0].as_i64(), r[1].as_bool(), r[2].as_f64(), r[3].as_f64()])?;
-            }
-            "Watched marks restored.".into()
-        }
+        Some("restore") => undo_restore(&v)?,
+        Some("rename") => undo_rename(db, &v)?,
+        Some("mark") => undo_mark(db, &v)?,
         _ => bail!("This can't be undone."),
     };
     db.set_undone(id)?;

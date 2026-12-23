@@ -159,8 +159,8 @@ impl Arr {
         HTTP.delete(format!("{}/api/v3/{}/{id}", self.url, if self.sonarr { "series" } else { "movie" })).query("deleteFiles", "false").header("X-Api-Key", &self.key).call()?; Ok(())
     }
     pub fn rescan(&self, id: i64) -> Result<()> {
-        let b = if self.sonarr { json!({"name": "RescanSeries", "seriesId": id}) } else { json!({"name": "RescanMovie", "movieId": id}) };
-        HTTP.post(format!("{}/api/v3/command", self.url)).header("X-Api-Key", &self.key).send_json(b)?; Ok(())
+        let command: Value = if self.sonarr { json!({"name": "RescanSeries", "seriesId": id}) } else { json!({"name": "RescanMovie", "movieId": id}) };
+        HTTP.post(format!("{}/api/v3/command", self.url)).header("X-Api-Key", &self.key).send_json(&command)?; Ok(())
     }
 }
 
@@ -223,7 +223,7 @@ pub fn identify(db: &Db, ses: &Session, art: &Path, e: &Entry, tab_kind: &str) -
         let b = &c[0];
         let mut m = details(db, &b.provider, &b.id, &b.kind, &seasons)?;
         // AniList lists every season as its own title; the shelf keeps one entry per show.
-        if b.provider == "AniList" { m.title = e.title.clone(); }
+        if b.provider == "AniList" { m.title.clone_from(&e.title); }
         apply(db, art, e, &m, state, &files.first().map(|f| f.path()))?;
     } else {
         db.lock().execute("UPDATE entries SET tried=?2 WHERE id=?1 AND match!='manual'", params![e.id, now()])?;

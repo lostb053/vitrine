@@ -54,7 +54,7 @@ fn walk(root: &str) -> (Vec<Seen>, bool) {
         let ext = e.path().extension().and_then(|x| x.to_str()).unwrap_or("").to_lowercase();
         if !VIDEO.contains(&ext.as_str()) { continue; }
         let Ok(m) = e.metadata() else { complete = false; continue };
-        let secs = |t: std::io::Result<std::time::SystemTime>| t.ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
+        let secs = |t: std::io::Result<std::time::SystemTime>| t.ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
         let Ok(rel) = e.path().strip_prefix(root) else { continue };
         out.push(Seen { rel: rel.to_string_lossy().into(), size: m.len() as i64, mtime: secs(m.modified()), added: secs(m.created()) });
     }
@@ -77,45 +77,51 @@ pub fn scan(db: &Db, only_tab: Option<i64>, mut progress: impl FnMut(&str)) -> R
     let mut c = db.lock();
     let tx = c.transaction()?;
     let mut fresh: Vec<(&Folder, &Seen)> = vec![];
-    for (f, seen, complete) in &walked {
-        let mut known: HashMap<String, (i64, i64, i64, bool)> = HashMap::new();
-        {
-            let mut s = tx.prepare("SELECT id,rel,size,mtime,missing FROM files WHERE folder_id=?1")?;
-            let mut q = s.query([f.id])?;
-            while let Some(r) = q.next()? { known.insert(r.get(1)?, (r.get(0)?, r.get(2)?, r.get(3)?, r.get(4)?)); }
-        }
-        for x in seen {
-            match known.remove(&x.rel) {
-                Some((id, size, mtime, missing)) => {
-                    if size != x.size || mtime != x.mtime { tx.execute("UPDATE files SET size=?2,mtime=?3,probed=0,missing=0 WHERE id=?1", params![id, x.size, x.mtime])?; }
-                    else if missing { tx.execute("UPDATE files SET missing=0 WHERE id=?1", [id])?; }
-                }
-                None => fresh.push((f, x)),
-            }
-        }
-        if *complete { for (id, _, _, missing) in known.into_values() { if !missing { tx.execute("UPDATE files SET missing=1 WHERE id=?1", [id])?; rep.gone += 1; } } }
-    }
-    for (f, x) in fresh {
-        let kind = kinds.get(&f.tab_id).copied().unwrap_or(Kind::Mixed);
-        let p = parse(&x.rel, kind);
-        let entry = upsert_entry(&tx, f.tab_id, &p)?;
-        // Same size and modified time as a file that just vanished: it was moved or renamed, so keep its history.
-        let old: Option<i64> = tx.query_row("SELECT id FROM files WHERE missing=1 AND size=?1 AND ABS(mtime-?2)<=2 ORDER BY id DESC LIMIT 1", params![x.size, x.mtime], |r| r.get(0)).optional()?;
-        if let Some(id) = old {
-            tx.execute("UPDATE files SET entry_id=?2,folder_id=?3,rel=?4,kind=?5,season=?6,episode=?7,episode_end=?8,title=?9,year=?10,source=?11,missing=0 WHERE id=?1",
-                params![id, entry, f.id, x.rel, p.file_kind, p.season, p.episode, p.episode_end, p.title, p.file_year, p.source])?;
-            rep.moved += 1; rep.gone = rep.gone.saturating_sub(1);
-        } else {
-            let added = if x.added > 0 { x.added.min(now()) } else { now() };
-            tx.execute("INSERT INTO files(entry_id,folder_id,rel,size,mtime,added,kind,season,episode,episode_end,title,year,source) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
-                params![entry, f.id, x.rel, x.size, x.mtime, added, p.file_kind, p.season, p.episode, p.episode_end, p.title, p.file_year, p.source])?;
-            rep.new += 1;
-        }
-    }
+    for (f, seen, complete) in &walked { fresh.extend(compare(&tx, f, seen, *complete, &mut rep)?.into_iter().map(|x| (f, x))); }
+    for (f, x) in fresh { store(&tx, f, x, kinds.get(&f.tab_id).copied().unwrap_or(Kind::Mixed), &mut rep)?; }
     tx.commit()?;
     drop(c);
     db.prune()?;
     Ok(rep)
+}
+
+/// Updates the files already known in this folder and returns the ones that are new to it.
+fn compare<'a>(c: &rusqlite::Connection, f: &Folder, seen: &'a [Seen], complete: bool, rep: &mut Report) -> Result<Vec<&'a Seen>> {
+    let mut fresh = vec![];
+    let mut known: HashMap<String, (i64, i64, i64, bool)> = HashMap::new();
+    {
+        let mut s = c.prepare("SELECT id,rel,size,mtime,missing FROM files WHERE folder_id=?1")?;
+        let mut q = s.query([f.id])?;
+        while let Some(r) = q.next()? { known.insert(r.get(1)?, (r.get(0)?, r.get(2)?, r.get(3)?, r.get(4)?)); }
+    }
+    for x in seen {
+        match known.remove(&x.rel) {
+            Some((id, size, mtime, missing)) => {
+                if size != x.size || mtime != x.mtime { c.execute("UPDATE files SET size=?2,mtime=?3,probed=0,missing=0 WHERE id=?1", params![id, x.size, x.mtime])?; }
+                else if missing { c.execute("UPDATE files SET missing=0 WHERE id=?1", [id])?; }
+            }
+            None => fresh.push(x),
+        }
+    }
+    if complete { for (id, _, _, missing) in known.into_values() { if !missing { c.execute("UPDATE files SET missing=1 WHERE id=?1", [id])?; rep.gone += 1; } } }
+    Ok(fresh)
+}
+fn store(c: &rusqlite::Connection, f: &Folder, x: &Seen, kind: Kind, rep: &mut Report) -> Result<()> {
+    let p = parse(&x.rel, kind);
+    let entry = upsert_entry(c, f.tab_id, &p)?;
+    // Same size and modified time as a file that just vanished: it was moved or renamed, so keep its history.
+    let old: Option<i64> = c.query_row("SELECT id FROM files WHERE missing=1 AND size=?1 AND ABS(mtime-?2)<=2 ORDER BY id DESC LIMIT 1", params![x.size, x.mtime], |r| r.get(0)).optional()?;
+    if let Some(id) = old {
+        c.execute("UPDATE files SET entry_id=?2,folder_id=?3,rel=?4,kind=?5,season=?6,episode=?7,episode_end=?8,title=?9,year=?10,source=?11,missing=0 WHERE id=?1",
+            params![id, entry, f.id, x.rel, p.file_kind, p.season, p.episode, p.episode_end, p.title, p.file_year, p.source])?;
+        rep.moved += 1; rep.gone = rep.gone.saturating_sub(1);
+    } else {
+        let added = if x.added > 0 { x.added.min(now()) } else { now() };
+        c.execute("INSERT INTO files(entry_id,folder_id,rel,size,mtime,added,kind,season,episode,episode_end,title,year,source) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+            params![entry, f.id, x.rel, x.size, x.mtime, added, p.file_kind, p.season, p.episode, p.episode_end, p.title, p.file_year, p.source])?;
+        rep.new += 1;
+    }
+    Ok(())
 }
 
 fn upsert_entry(c: &rusqlite::Connection, tab: i64, p: &crate::parse::Parsed) -> Result<i64> {

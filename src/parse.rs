@@ -67,7 +67,7 @@ pub fn clean_title(raw: &str) -> String {
     if !raw.trim().contains(' ') { if let Some((a, b)) = t.rsplit_once(' ') { if year_of(&format!(" {b}")).is_some() && !a.is_empty() { t = a.to_string(); } } }
     let t2 = YEAR_TAIL.replace(&t, "").to_string();
     let mut t = if t2.trim().is_empty() { t } else { t2 };
-    if t.contains('.') == false {
+    if !t.contains('.') {
         if let (Some(y), true) = (year_of(&format!(" {t}")), t.len() > 6) {
             if let Some(p) = t.rfind(&format!("({y})")) { t = t[..p].to_string(); }
         }
@@ -127,13 +127,13 @@ fn is_extra(dirs: &[&str], stem: &str) -> bool {
 /// `rel` is the path below the tab's folder.
 pub fn parse(rel: &str, kind: Kind) -> Parsed {
     let parts: Vec<&str> = rel.split(['\\', '/']).filter(|p| !p.is_empty()).collect();
-    let (file, dirs) = parts.split_last().map(|(f, d)| (*f, d)).unwrap_or(("", &[]));
-    let stem = file.rsplit_once('.').map(|x| x.0).unwrap_or(file);
+    let (file, dirs) = parts.split_last().map_or(("", &[] as &[&str]), |(f, d)| (*f, d));
+    let stem = file.rsplit_once('.').map_or(file, |x| x.0);
     let mut p = Parsed { source: SOURCE.captures(stem).map(|c| c[1].to_string()).unwrap_or_default(), ..Default::default() };
     p.file_year = year_of(stem);
 
     if kind == Kind::Plain {
-        p.entry = dirs.first().map(|d| d.to_string()).unwrap_or_else(|| stem.to_string());
+        p.entry = dirs.first().map_or_else(|| stem.to_string(), |d| d.to_string());
         p.entry_kind = "file"; p.file_kind = "file"; p.title = stem.to_string();
         return p;
     }
@@ -145,7 +145,7 @@ pub fn parse(rel: &str, kind: Kind) -> Parsed {
     let top = dirs.first().copied();
     // A folder in the root that is itself only "Season 2" carries no title.
     let named = top.filter(|d| !SEASON_DIR.is_match(d) && !clean_title(d).is_empty());
-    p.entry = named.map(clean_title).unwrap_or_else(|| clean_title(own));
+    p.entry = named.map_or_else(|| clean_title(own), clean_title);
     p.year = named.and_then(year_of).or_else(|| year_of(own));
     if p.entry.is_empty() { p.entry = stem.to_string(); }
 
