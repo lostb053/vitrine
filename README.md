@@ -63,11 +63,15 @@ cargo test
 cargo build --release
 ```
 
-The installer is made with [Inno Setup](https://jrsoftware.org/isinfo.php):
+The installer is made with [Inno Setup](https://jrsoftware.org/isinfo.php). It includes Microsoft's C++ runtime from the build tools:
 
 ```powershell
-ISCC.exe /DExe="<full path to vitrine.exe>" /DOut="<output folder>" installer.iss
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$crt = & $vswhere -latest -products * -find "VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\msvcp140.dll" | Select-Object -Last 1 | Split-Path
+ISCC.exe /DExe="<full path to vitrine.exe>" /DOut="<output folder>" /DCrt="$crt" installer.iss
 ```
+
+GitHub Actions runs the same steps on every pull request. To publish a release, set the version in `Cargo.toml`, run `cargo build` so `Cargo.lock` follows, commit, then push a matching tag such as `v1.0.0`.
 
 | Path | Contents |
 | --- | --- |

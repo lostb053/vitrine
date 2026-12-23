@@ -116,7 +116,7 @@ export component App inherits Window {
                             if t.id == root.tab: Rectangle { x: 10px; width: parent.width - 20px; y: 52px; height: 2px; background: T.light; }
                             tt := TouchArea { mouse-cursor: pointer; clicked => { root.pick-tab(t.id); } } } } }
                     Grip { horizontal-stretch: 1; min-width: 12px; act(a) => { root.win-act(a); } }
-                    VerticalLayout { alignment: center; search := Field { width: root.width < 1160px ? 120px : 210px; placeholder: "Search everything"; edited(t) => { root.searched(t); } accepted => { } } }
+                    VerticalLayout { alignment: center; search := Field { width: root.width < 1160px ? 120px : 210px; placeholder: root.width < 1160px ? "Search" : "Search everything"; edited(t) => { root.searched(t); } accepted => { } } }
                     Rectangle { width: 6px; }
                     VerticalLayout { alignment: center; Quiet { text: "Activity"; clicked => { root.open-log(); } } }
                     VerticalLayout { alignment: center; Quiet { text: "Settings"; clicked => { root.open-settings(); } } }

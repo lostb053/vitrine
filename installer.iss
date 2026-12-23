@@ -1,15 +1,17 @@
-; Build with: ISCC.exe /DExe=<path to vitrine.exe> /DOut=<output folder> installer.iss
-; Crt is the folder with the 64-bit C++ runtime. Sysnative is how the 32-bit compiler reaches System32.
+; Build with: ISCC.exe /DExe=<path to vitrine.exe> /DOut=<output folder> /DCrt=<C++ runtime folder> installer.iss
+; The version comes from the program itself, which gets it from Cargo.toml.
+#define Ver GetStringFileInfo(Exe, "ProductVersion")
+#if Ver == ""
+  #error The program has no version number.
+#endif
+; Crt is the x64 "Microsoft.VC*.CRT" folder in Visual Studio's VC\Redist, the copy that may be passed on.
 #ifndef Crt
-  #define Crt GetEnv("SystemRoot") + "\Sysnative"
-  #if !FileExists(Crt + "\msvcp140.dll")
-    #define Crt GetEnv("SystemRoot") + "\System32"
-  #endif
+  #error Pass /DCrt=<folder with the x64 C++ runtime>. The README shows how to find it.
 #endif
 [Setup]
 AppId={{7B0E5C1B-6B0C-4C0B-9C53-2F1C6E0D4A77}
 AppName=Vitrine
-AppVersion=0.1.0
+AppVersion={#Ver}
 AppPublisher=Vitrine
 DefaultDirName={localappdata}\Programs\Vitrine
 DisableProgramGroupPage=yes
@@ -17,7 +19,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#Out}
-OutputBaseFilename=Vitrine-Setup-0.1.0
+OutputBaseFilename=Vitrine-Setup-{#Ver}
 SetupIconFile=assets\icon.ico
 UninstallDisplayIcon={app}\vitrine.exe
 WizardStyle=modern

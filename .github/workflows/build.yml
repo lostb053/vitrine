@@ -1,0 +1,124 @@
+name: Build
+
+# Every pull request and push to main is tested and built into an installer.
+# Pushing a tag such as v1.0.0 also publishes that installer as a release.
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check that the tag matches Cargo.toml
+        if: github.ref_type == 'tag'
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ($env:GITHUB_REF_NAME -cne "v$version") {
+            throw "Tag $env:GITHUB_REF_NAME does not match version $version in Cargo.toml."
+          }
+
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          cache-on-failure: true
+          save-if: ${{ github.ref_type != 'tag' }}
+
+      # Likely bugs and slow code fail the build. Unused code only warns, and style is left alone:
+      # possible_missing_else is about line breaks, and this code puts several statements on a line.
+      - name: Lint
+        run: cargo clippy --release --all-targets --locked -- -D clippy::correctness -D clippy::suspicious -D clippy::perf -A clippy::possible_missing_else -A clippy::style -A clippy::complexity
+
+      - name: Test
+        run: cargo test --release --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Make the installer
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --version 6.7.1 --yes --no-progress }
+          # The C++ runtime comes from the build tools: that copy may be passed on, the one in System32 may not.
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dll = & $vswhere -latest -products * -find "VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\msvcp140.dll" | Select-Object -Last 1
+          if (-not $dll) { throw "The x64 C++ runtime was not found in Visual Studio." }
+          & $iscc "/DExe=$PWD\target\release\vitrine.exe" "/DOut=$PWD\dist" "/DCrt=$(Split-Path $dll)" installer.iss
+          if ($LASTEXITCODE) { throw "Inno Setup failed with code $LASTEXITCODE." }
+
+      - name: Install, open, update, remove
+        run: ./.github/test-installer.ps1 -Setup (Get-Item dist\Vitrine-Setup-*.exe) -Exe target\release\vitrine.exe -Picture "$env:RUNNER_TEMP\window.png"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: window
+          path: ${{ runner.temp }}/window.png
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Write checksums
+        run: |
+          $lines = Get-ChildItem dist\*.exe | ForEach-Object { "$((Get-FileHash $_).Hash.ToLower())  $($_.Name)" }
+          [IO.File]::WriteAllText("$PWD\dist\SHA256SUMS.txt", ($lines -join "`n") + "`n")
+          Get-Content dist\SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  vulnerabilities:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-audit
+      - run: cargo audit
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [build, vulnerabilities]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installer
+          path: dist
+
+      - name: Check the files
+        run: cd dist && sha256sum --check --strict SHA256SUMS.txt
+
+      # The release stays a draft until every file is up, so the in-app updater never sees half of one.
+      - name: Publish the release
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --title "Vitrine ${GITHUB_REF_NAME#v}" --generate-notes
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
