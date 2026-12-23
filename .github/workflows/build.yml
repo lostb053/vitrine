@@ -39,6 +39,10 @@ jobs:
         with:
           save-if: ${{ github.ref_type != 'tag' }}
 
+      # Likely bugs and slow code fail the build. Style is left alone.
+      - name: Lint
+        run: cargo clippy --release --all-targets --locked -- -D warnings -A clippy::style -A clippy::complexity
+
       - name: Test
         run: cargo test --release --locked
 
@@ -52,16 +56,16 @@ jobs:
           & $iscc "/DExe=$PWD\target\release\vitrine.exe" "/DOut=$PWD\dist" installer.iss
           if ($LASTEXITCODE) { throw "Inno Setup failed with code $LASTEXITCODE." }
 
-      - name: Install, check and uninstall
-        run: |
-          $setup = Get-Item dist\Vitrine-Setup-*.exe
-          $dir = "$env:RUNNER_TEMP\Vitrine"
-          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$dir`"" -Wait -PassThru
-          if ($p.ExitCode) { throw "The installer failed with code $($p.ExitCode)." }
-          $built = (Get-FileHash target\release\vitrine.exe).Hash
-          if ((Get-FileHash "$dir\vitrine.exe").Hash -ne $built) { throw "The installed program is not the one that was built." }
-          $p = Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
-          if ($p.ExitCode) { throw "The uninstaller failed with code $($p.ExitCode)." }
+      - name: Install, open, update, remove
+        run: ./.github/test-installer.ps1 -Setup (Get-Item dist\Vitrine-Setup-*.exe) -Exe target\release\vitrine.exe -Picture "$env:RUNNER_TEMP\window.png"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: window
+          path: ${{ runner.temp }}/window.png
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Write checksums
         run: |
@@ -76,9 +80,21 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  vulnerabilities:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-audit
+      - run: cargo audit
+
   publish:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
+    needs: [build, vulnerabilities]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
