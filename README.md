@@ -72,7 +72,7 @@ Everything lives in `%LOCALAPPDATA%\Vitrine`: the library database, posters, bac
 
 Vitrine's mpv is separate from your normal one. Edit `mpv.conf`, `input.conf`, `scripts` and `script-opts` as usual, in Settings or on disk. `vitrine.conf` is written by the settings page, so don't edit it by hand. "Reset player to defaults" backs the folder up first.
 
-API keys are encrypted for your Windows account in the local database and its backups. On another PC or account, paste them again. Backups made before version 1.2.12 still hold them unencrypted. Titles are sent to the lookup services listed above, and update checks and the changelog contact GitHub.
+API keys are encrypted for your Windows account in the local database and its backups. On another PC or account, paste them again. Backups made before version 1.2.12 still hold them unencrypted. Titles are sent to the lookup services listed above, and update checks and the changelog contact GitHub. The [privacy policy](PRIVACY.md) has the details.
 
 ## Building
 
@@ -104,7 +104,7 @@ GitHub Actions runs the same steps on every pull request. To publish a release, 
 | `src/order.rs`, `src/next.rs` | Watching order, and what comes next |
 | `src/moving.rs`, `src/disks.rs` | Moving titles between drives |
 | `src/ops.rs` | Delete, rename and undo |
-| `src/update.rs`, `src/changelog.rs` | Updates of mpv and Vitrine, and what's new in each version |
+| `src/update.rs`, `src/changelog.rs` | Updates of mpv and Vitrine, what's new in each version, and the privacy policy |
 | `src/secret.rs` | Encrypts the API keys |
 | `ui/` | Interface, written in Slint |
 | `assets/mpv/` | Default player config and overlay |

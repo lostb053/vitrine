@@ -6,6 +6,7 @@ What's new in each version, newest first. The text of a release is taken from he
 
 **New**
 - **Changelog.** Read what's new in each version inside Vitrine, in Settings > Updates and backup or Settings > About. The notes come from GitHub when you open the page. Without a connection you see the ones that came with your version.
+- **Privacy policy.** What Vitrine keeps on your PC, what it sends and to whom, in Settings > About.
 
 ## 1.2.12
 

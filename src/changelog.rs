@@ -1,4 +1,4 @@
-//! What changed in each version: the notes of the releases on GitHub, or the ones built in when GitHub can't be reached.
+//! Texts for people to read: the privacy policy, and what changed in each version, from the releases on GitHub or the ones built in when GitHub can't be reached.
 use anyhow::{Context, Result};
 use serde_json::Value;
 
@@ -38,6 +38,9 @@ pub fn built_in() -> Vec<Version> {
 /// The first releases only got a list of pull requests from GitHub. The built-in notes say more about those.
 fn bare(notes: &str) -> bool { let n = notes.trim_start(); n.is_empty() || n.starts_with("## What's Changed") }
 
+/// The privacy policy, without its title.
+pub fn privacy() -> Vec<Line> { lines(include_str!("../PRIVACY.md")).into_iter().skip(1).collect() }
+
 fn read(list: &Value) -> Result<Vec<Version>> {
     let mut own = built_in();
     let list = list.as_array().context("GitHub's answer wasn't a list of releases")?;
@@ -61,6 +64,7 @@ mod tests {
         assert_eq!(v, [(Kind::Heading, "New"), (Kind::Point, "**Drives.** Every drive is a cabinet."), (Kind::Point, "`[` slows"), (Kind::Text, "**Two** words"), (Kind::Heading, "Fixed"), (Kind::Point, "One")]);
     }
     #[test] fn this_version_has_notes() { let v = built_in(); assert_eq!(v[0].number, env!("CARGO_PKG_VERSION")); assert_eq!(v.last().unwrap().number, "1.0.0"); assert!(v.iter().all(|v| !v.lines.is_empty())); }
+    #[test] fn the_policy_is_whole() { let p = privacy(); assert_eq!(p[0].kind, Kind::Text); assert!(p.iter().filter(|l| l.kind == Kind::Heading).count() == 4 && p.iter().all(|l| !l.text.contains("](") || l.text.contains("](https://"))); }
     #[test] fn releases_are_read() {
         let v = read(&json!([{"tag_name": "v99.0.0", "draft": true, "body": "x"}, {"tag_name": "v98.0.0", "published_at": "1970-01-02T00:00:00Z", "body": "**Fixed**\n- It"}, {"tag_name": "v1.0.5", "body": "## What's Changed\n* A pull request"}, {"tag_name": "v0.0.1", "body": "## What's Changed\n* Another"}])).unwrap();
         assert_eq!(v.iter().map(|v| v.number.as_str()).collect::<Vec<_>>(), ["98.0.0", "1.0.5", "0.0.1"]);

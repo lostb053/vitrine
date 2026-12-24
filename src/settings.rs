@@ -100,6 +100,7 @@ pub fn rows(db: &Db, section: i32, mpv: &str, lacks: (bool, bool)) -> Vec<crate:
         "About" => vec![
             btn("web https://github.com/lostb053/vitrine", &format!("Vitrine {}", env!("CARGO_PKG_VERSION")), "Free and open source under the MIT licence. Copyright © 2026 lostb053.", "Source code"),
             btn("changelog", "Changelog", "What's new in each version.", "Read it"),
+            btn("privacy", "Privacy policy", "What Vitrine keeps on this PC and what it sends.", "Read it"),
             btn("licences", "Third-party licences", "The libraries built into Vitrine, with their licences in full.", "Read them"),
             btn("web https://github.com/mpv-player/mpv", "mpv and FFmpeg", "Separate programs that Vitrine runs. They aren't part of it and keep their own licences, the GPL and LGPL.", "mpv source"),
             btn("web https://github.com/zhongfly/mpv-winbuild", "mpv for Windows", "Updates to mpv come from zhongfly's builds, which include FFmpeg.", "Builds"),

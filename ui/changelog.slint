@@ -9,6 +9,7 @@ export global Changelog {
     in property <[Release]> releases; in property <string> note; in property <bool> asking;
     /// The newest version, if it's newer than this one.
     in property <string> newest;
+    in property <[Change]> privacy;
     callback follow(string); callback update();
 }
 
@@ -18,6 +19,15 @@ component Badge inherits Rectangle {
     HorizontalLayout { padding-left: 8px; padding-right: 8px; Data { text: root.text; font-size: 12px; vertical-alignment: center; color: root.tint; } }
 }
 
+/// Headings, paragraphs and points, one under the other.
+component Changes inherits VerticalLayout {
+    in property <[Change]> changes;
+    alignment: start; spacing: 7px;
+    for c[i] in root.changes: HorizontalLayout { padding-top: c.kind == 1 && i > 0 ? 12px : i == 0 ? 6px : 0px;
+        if c.kind == 2: Rectangle { width: 18px; Rectangle { x: 2px; y: 8px; width: 5px; height: 5px; border-radius: 2.5px; background: T.line.brighter(60%); } }
+        StyledText { text: c.text; horizontal-stretch: 1; default-color: c.kind == 1 ? T.light : T.ink; link-color: T.glass; default-font-family: T.text; default-font-size: 14px; link-clicked(l) => { Changelog.follow(l); } } }
+}
+
 component Notes inherits Rectangle {
     in property <Release> r; in property <bool> first;
     HorizontalLayout { padding-top: 24px; padding-bottom: 26px; padding-right: 20px; spacing: 24px;
@@ -25,15 +35,14 @@ component Notes inherits Rectangle {
             Title { text: r.number; font-size: 26px; accessible-role: text; accessible-label: "Version " + r.number; }
             if r.day != "": Data { text: r.day; }
             if r.here || r.newer: HorizontalLayout { alignment: start; padding-top: 4px; Badge { text: r.here ? "Your version" : "New"; tint: r.here ? T.dim : T.light; } } }
-        VerticalLayout { horizontal-stretch: 1; alignment: start; spacing: 7px;
-            for c[i] in r.changes: HorizontalLayout { padding-top: c.kind == 1 && i > 0 ? 12px : i == 0 ? 6px : 0px;
-                if c.kind == 2: Rectangle { width: 18px; Rectangle { x: 2px; y: 8px; width: 5px; height: 5px; border-radius: 2.5px; background: T.line.brighter(60%); } }
-                StyledText { text: c.text; horizontal-stretch: 1; default-color: c.kind == 1 ? T.light : T.ink; link-color: T.glass; default-font-family: T.text; default-font-size: 14px; link-clicked(l) => { Changelog.follow(l); } } } } }
+        Changes { horizontal-stretch: 1; changes: r.changes; } }
     if !root.first: Rectangle { y: 0; height: 1px; background: T.line.with-alpha(0.55); }
 }
 
-export component ChangelogView inherits Rectangle {
-    callback back();
+/// A page of text that scrolls with the mouse and the keyboard.
+component Sheet inherits Rectangle {
+    in property <string> title; in property <string> note; in property <string> action;
+    callback back(); callback acted();
     background: T.wall;
     public function grab-focus() { fs.focus(); }
     init => { fs.focus(); }
@@ -52,11 +61,22 @@ export component ChangelogView inherits Rectangle {
         }
         HorizontalLayout { x: 24px; y: 16px; width: 300px; height: 32px; alignment: start; Quiet { text: "‹  Back"; clicked => { root.back(); } } }
         HorizontalLayout { x: (parent.width - root.wide) / 2; y: 54px; width: root.wide; height: 40px; spacing: 16px;
-            Title { text: "Changelog"; font-size: 32px; vertical-alignment: center; }
-            Data { text: Changelog.note; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-            if Changelog.newest != "": VerticalLayout { alignment: center; Btn { text: "Update to " + Changelog.newest; primary: true; clicked => { Changelog.update(); } } } }
+            Title { text: root.title; font-size: 32px; vertical-alignment: center; }
+            Data { text: root.note; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+            if root.action != "": VerticalLayout { alignment: center; Btn { text: root.action; primary: true; clicked => { root.acted(); } } } }
         sv := ScrollView { x: (parent.width - root.wide) / 2; y: 106px; width: root.wide; height: parent.height - self.y; content-width: self.width; content-height: max(self.height, list.preferred-height); horizontal-scrollbar-policy: always-off;
-            list := VerticalLayout { width: root.wide; alignment: start; for r[i] in Changelog.releases: Notes { r: r; first: i == 0; } } }
-        if Changelog.releases.length == 0 && Changelog.asking: Label { x: (parent.width - root.wide) / 2; y: 130px; text: "Getting the notes from GitHub…"; color: T.dim; }
+            list := VerticalLayout { width: root.wide; alignment: start; @children } }
     }
+}
+
+export component ChangelogView inherits Sheet {
+    title: "Changelog"; note: Changelog.note; action: Changelog.newest == "" ? "" : "Update to " + Changelog.newest;
+    acted => { Changelog.update(); }
+    for r[i] in Changelog.releases: Notes { r: r; first: i == 0; }
+    if Changelog.releases.length == 0 && Changelog.asking: VerticalLayout { padding-top: 24px; Label { text: "Getting the notes from GitHub…"; color: T.dim; } }
+}
+
+export component PrivacyView inherits Sheet {
+    title: "Privacy policy";
+    Changes { padding-top: 14px; padding-bottom: 40px; padding-right: 160px; changes: Changelog.privacy; }
 }
