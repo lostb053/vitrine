@@ -103,9 +103,13 @@ pub fn mpv_exe(db: &Db, p: &Paths) -> Result<PathBuf> {
     Ok(to.join("mpv.exe"))
 }
 
-fn release(repo: &str) -> Result<Value> {
+fn release(repo: &str) -> Result<Value> { ask(&format!("{repo}/releases/latest")) }
+/// Every release of Vitrine, newest first.
+pub fn releases() -> Result<Value> { ask(&format!("{APP_REPO}/releases?per_page=100")) }
+fn ask(what: &str) -> Result<Value> {
     let api = crate::address("https://api.github.com", "VITRINE_API");
-    let mut b = ureq::get(format!("{api}/repos/{repo}/releases/latest")).header("User-Agent", "Vitrine").header("Accept", "application/vnd.github+json").call().context("GitHub did not answer")?;
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(20))).build().into();
+    let mut b = agent.get(format!("{api}/repos/{what}")).header("User-Agent", "Vitrine").header("Accept", "application/vnd.github+json").call().context("GitHub did not answer")?;
     Ok(b.body_mut().read_json()?)
 }
 fn asset<'a>(r: &'a Value, want: &regex::Regex) -> Option<(&'a str, &'a str, &'a str)> {
@@ -162,7 +166,7 @@ pub fn app_check() -> Result<Option<Update>> {
     let (n, url, digest) = asset(&r, &regex::Regex::new(r"(?i)^vitrine-setup[\w.-]*\.exe$")?).ok_or_else(|| anyhow!("Vitrine {version} is out, but its installer isn't there yet. Try again later."))?;
     Ok(Some(Update { name: n.into(), url: url.into(), digest: digest.into(), version }))
 }
-fn newer(a: &str, b: &str) -> bool { let p = |s: &str| s.split('.').map(|x| x.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>(); p(a) > p(b) }
+pub fn newer(a: &str, b: &str) -> bool { let p = |s: &str| s.split('.').map(|x| x.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>(); p(a) > p(b) }
 /// Downloads the verified installer and starts it; the caller then closes the app, and the installer opens the new one.
 pub fn app_update(p: &Paths, u: &Update) -> Result<()> {
     // Without an uninstaller beside it this copy was unpacked or built by hand, and the installer would put a second one elsewhere.

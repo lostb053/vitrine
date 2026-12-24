@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
-mod drives;
+mod changelog; mod drives;
 mod row;
 mod lines; mod week;
 
@@ -555,7 +555,7 @@ impl Ui {
             k if k.starts_with("arr-") => self.act_arr(k),
             "mpv-update" => { if self.player.is_some() { return; } self.background("Checking mpv…", move || match update::mpv_check(&d)? { None => Ok("mpv is already up to date.".into()), Some(_) => update::mpv_update(&d, &p) }) }
             "mpv-rollback" => self.background("Switching…", move || update::mpv_rollback(&d, &p)),
-            "app-update" => self.find_update(),
+            "app-update" => self.find_update(), "changelog" => self.open_changelog(), "privacy" => self.open_privacy(),
             "licences" => { if self.app.get_licences().row_count() == 0 { self.app.set_licences(model(licence_lines())); } self.app.set_page("licences".into()); }
             k if k.starts_with("web https://") => { let _ = std::process::Command::new("explorer.exe").arg(&k[4..]).spawn(); }
             "backup" => self.background("Backing up…", move || d.backup(&p.backups(), 10).map(|_| "Backup saved.".into())),
@@ -690,7 +690,7 @@ fn usual_folders(places: &[std::path::PathBuf]) -> Vec<(String, &'static str, Ve
     out.sort_by_key(|x| KINDS.iter().position(|k| *k == x.1)); out
 }
 
-fn wire(app: &App) { row::wire(app); drives::wire(app); week::wire(app); lines::wire(app); wire_shelf(app); wire_info(app); wire_settings(app); wire_log(app); }
+fn wire(app: &App) { row::wire(app); drives::wire(app); week::wire(app); lines::wire(app); changelog::wire(app); wire_shelf(app); wire_info(app); wire_settings(app); wire_log(app); }
 fn wire_shelf(app: &App) {
     app.on_pick_tab(|i| { ui(|u| { u.tab = i as i64; let _ = u.cx.db.put("tab", &i.to_string()); u.query.clear(); u.app.set_query("".into()); u.app.invoke_scroll_to(0.0); u.reload(); u.app.invoke_focus_shelf(); }); });
     app.on_open(|i| { ui(|u| u.open(i as i64)); });
