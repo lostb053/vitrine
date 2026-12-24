@@ -163,6 +163,14 @@ pub mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::sync::{Arc, Mutex};
+    /// Reads a whole request. Closing a connection with some of it unread would break it off before the answer arrives.
+    fn asked_for(c: &mut std::net::TcpStream) -> String {
+        let mut b = [0u8; 4096]; let mut r = String::default();
+        loop {
+            let n = c.read(&mut b).unwrap(); r += &String::from_utf8_lossy(&b[..n]); if n == 0 { return r; }
+            if let Some((h, body)) = r.split_once("\r\n\r\n") { let len = h.to_lowercase().split_once("content-length: ").and_then(|x| x.1.lines().next()?.parse::<usize>().ok()).unwrap_or(0); if body.len() >= len { return r; } }
+        }
+    }
     /// A stand-in for one Sonarr that manages one show, and writes down what it is asked to change. `deaf`: it accepts nothing new.
     pub fn stand_in(id: i64, title: &'static str, path: &str, deaf: bool) -> (String, Arc<Mutex<Vec<String>>>) { stand_in_at("", id, title, path, deaf) }
     /// The same with a URL base. Like the real one it answers an address without the base with a redirect to the one with it.
@@ -170,11 +178,7 @@ pub mod tests {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let url = format!("http://{}", l.local_addr().unwrap()); let got = Arc::new(Mutex::new(vec![])); let g = got.clone();
         let mut show = json!({"id": id, "title": title, "path": path, "monitored": true, "tags": [4, 9], "seasons": [{"seasonNumber": 1, "monitored": false}]});
         std::thread::spawn(move || for c in l.incoming() {
-            let mut c = c.unwrap(); let mut b = [0u8; 4096]; let mut r = String::default();
-            loop {
-                let n = c.read(&mut b).unwrap(); r += &String::from_utf8_lossy(&b[..n]); if n == 0 { break; }
-                if let Some((h, body)) = r.split_once("\r\n\r\n") { let len = h.to_lowercase().split_once("content-length: ").and_then(|x| x.1.lines().next()?.parse::<usize>().ok()).unwrap_or(0); if body.len() >= len { break; } }
-            }
+            let mut c = c.unwrap(); let r = asked_for(&mut c);
             let line = r.lines().next().unwrap_or("").to_string();
             let asked = line.split(' ').nth(1).unwrap_or(""); if !asked.starts_with(base) { let _ = c.write_all(format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {base}{asked}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()); continue; }
             let sent = r.split_once("\r\n\r\n").map(|x| x.1.to_string()).unwrap_or_default(); if !line.starts_with("GET") { g.lock().unwrap().push(format!("{line}|{sent}")); }
@@ -199,7 +203,7 @@ pub mod tests {
     #[test] fn the_key_stays_on_the_same_machine() {
         let other = std::net::TcpListener::bind("127.0.0.2:0").unwrap(); other.set_nonblocking(true).unwrap(); let to = format!("http://{}", other.local_addr().unwrap());
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let url = format!("http://{}", l.local_addr().unwrap());
-        std::thread::spawn(move || for c in l.incoming() { let mut c = c.unwrap(); let _ = c.read(&mut [0u8; 4096]); let _ = c.write_all(format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {to}/api/v3/series\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()); });
+        std::thread::spawn(move || for c in l.incoming() { let mut c = c.unwrap(); asked_for(&mut c); let _ = c.write_all(format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {to}/api/v3/series\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()); });
         let a = Arr { id: "sonarr".into(), name: "Sonarr".into(), sonarr: true, url, key: "k".into() };
         for e in [a.test().unwrap_err(), a.list().unwrap_err(), a.episodes("7").unwrap_err(), a.rescan(7).unwrap_err(), a.forget(7).unwrap_err()] { assert!(e.is::<Elsewhere>(), "{e:#}"); assert!(e.to_string().starts_with("Sonarr answers from another address (http://127.0.0.2:")); }
         assert!(other.accept().is_err(), "something was sent to the other machine");
