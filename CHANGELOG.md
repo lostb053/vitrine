@@ -2,6 +2,11 @@
 
 What's new in each version, newest first. The text of a release is taken from here.
 
+## 1.2.6
+
+**Fixed**
+- Moving a title didn't change its folder in Sonarr or Radarr if they have a URL base (such as `/sonarr`) that's missing from the address in Vitrine. Vitrine now follows them there. Deleting a title from them and asking for a rescan failed for the same reason.
+
 ## 1.2.5
 
 **Fixed**
