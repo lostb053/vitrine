@@ -2,6 +2,12 @@
 
 What's new in each version, newest first. The text of a release is taken from here.
 
+## 1.2.5
+
+**Fixed**
+- The "Find a line" button was cut off when Vitrine opened in full screen.
+- With spines in a small window, the switch between covers and spines ran off the edge.
+
 ## 1.2.4
 
 **New**

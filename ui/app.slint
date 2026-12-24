@@ -128,7 +128,7 @@ export component App inherits Window {
                     VerticalLayout { alignment: center; search := Field { width: root.width < 1160px ? 120px : 210px; placeholder: root.width < 1160px ? "Search" : "Search everything"; edited(t) => { root.searched(t); } accepted => { } } }
                     Rectangle { width: 6px; }
                     VerticalLayout { alignment: center; Quiet { text: "This week"; clicked => { root.open-week(); } } }
-                    VerticalLayout { alignment: center; Quiet { text: root.width < 1160px ? "Lines" : "Find a line"; clicked => { root.open-lines(); } } }
+                    VerticalLayout { alignment: center; Quiet { text: "Find a line"; clicked => { root.open-lines(); } } }
                     VerticalLayout { alignment: center; Quiet { text: "Drives"; clicked => { root.open-drives(); } } }
                     VerticalLayout { alignment: center; Quiet { text: "Activity"; clicked => { root.open-log(); } } }
                     VerticalLayout { alignment: center; Quiet { text: "Settings"; clicked => { root.open-settings(); } } }
@@ -141,7 +141,7 @@ export component App inherits Window {
                     Rectangle { horizontal-stretch: 1; }
                     // "I have ... minutes"
                     Data { text: root.have < 5 ? "I have all the time" : "I have " + round(root.have) + " minutes"; vertical-alignment: center; color: root.have < 5 ? T.dim : T.ink; }
-                    Rectangle { width: 170px;
+                    Rectangle { min-width: 48px; preferred-width: 170px; max-width: 170px; // shorter when the row is full
                         track := Rectangle { height: 3px; border-radius: 1px; background: T.line; Rectangle { x: 0; width: parent.width * min(1, root.have / 180); background: T.light; } }
                         Rectangle { x: (parent.width - 14px) * min(1, root.have / 180); width: 14px; height: 14px; border-radius: 7px; background: T.ink; }
                         accessible-role: slider; accessible-label: "Minutes I have"; accessible-value: root.have;
