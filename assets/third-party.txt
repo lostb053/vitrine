@@ -1319,6 +1319,10 @@ DEALINGS IN THE SOFTWARE.
 ================================================================================
 aho-corasick 1.1.5  (Unlicense OR MIT)  https://github.com/BurntSushi/aho-corasick
 byteorder-lite 0.1.0  (Unlicense OR MIT)  https://github.com/image-rs/byteorder-lite
+jiff 1.1.1  (Unlicense OR MIT)  https://github.com/BurntSushi/jiff
+jiff-core 1.1.1  (Unlicense OR MIT)  https://github.com/BurntSushi/jiff
+jiff-tzdb 1.0.0  (Unlicense OR MIT)  https://github.com/BurntSushi/jiff
+jiff-tzdb-platform 1.0.0  (Unlicense OR MIT)  https://github.com/BurntSushi/jiff
 memchr 2.8.4  (Unlicense OR MIT)  https://github.com/BurntSushi/memchr
 walkdir 2.5.1  (Unlicense/MIT)  https://github.com/BurntSushi/walkdir
 walkdir 3.1.1  (Unlicense OR MIT)  https://github.com/BurntSushi/walkdir

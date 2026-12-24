@@ -1,4 +1,5 @@
 //! The single library database: tabs, folders, entries, files, activity log and settings.
+use crate::secret;
 use anyhow::Result;
 use parking_lot::{Mutex, MutexGuard};
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -46,10 +47,20 @@ fn migrate(c: &Connection) -> Result<()> {
         let there: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)", [table, column], |r| r.get(0))?;
         if !there { c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {def}"))?; }
     }
+    seal_keys(c)
+}
+/// Encrypts the API keys that an older version stored as they are.
+fn seal_keys(c: &Connection) -> Result<()> {
+    let all: Vec<(String, String)> = c.prepare("SELECT k,v FROM settings WHERE v!=''")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?; let mut any = false;
+    for (k, v) in all.iter().filter(|(k, v)| secret::is(k) && !secret::sealed(v)) {
+        match secret::seal(v) { Ok(s) => { c.execute("UPDATE settings SET v=?2 WHERE k=?1", [k, &s])?; any = true; } Err(e) => crate::note(&format!("{k} stays as it is: {e:#}")) }
+    }
+    // The file would keep the old text in its unused parts otherwise. If this fails, the keys still work.
+    if any { if let Err(e) = c.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);") { crate::note(&format!("tidying the library: {e}")); } }
     Ok(())
 }
 
-pub fn now() -> i64 { chrono::Utc::now().timestamp() }
+pub fn now() -> i64 { jiff::Timestamp::now().as_second() }
 
 #[derive(Debug, Clone, Default)]
 pub struct Tab { pub id: i64, pub name: String, pub kind: String, pub view: String, pub sort: String, pub desc: bool }
@@ -133,12 +144,14 @@ impl Db {
 
     // ---- settings
     pub fn get(&self, k: &str) -> String {
-        self.lock().query_row("SELECT v FROM settings WHERE k=?1", [k], |r| r.get(0)).optional().ok().flatten().unwrap_or_else(|| default(k).to_string())
+        let v = self.lock().query_row("SELECT v FROM settings WHERE k=?1", [k], |r| r.get(0)).optional().ok().flatten().unwrap_or_else(|| default(k).to_string());
+        if secret::is(k) { secret::open(&v).unwrap_or_default() } else { v }
     }
     pub fn on(&self, k: &str) -> bool { self.get(k) == "1" }
     pub fn num(&self, k: &str) -> f64 { self.get(k).parse().or_else(|_| default(k).parse()).unwrap_or(0.0) }
     pub fn put(&self, k: &str, v: &str) -> Result<()> {
-        self.lock().execute("INSERT INTO settings VALUES(?1,?2) ON CONFLICT(k) DO UPDATE SET v=?2", [k, v])?; Ok(())
+        let sealed = if secret::is(k) { Some(secret::seal(v)?) } else { None };
+        self.lock().execute("INSERT INTO settings VALUES(?1,?2) ON CONFLICT(k) DO UPDATE SET v=?2", [k, sealed.as_deref().unwrap_or(v)])?; Ok(())
     }
 
     // ---- tabs and folders
@@ -248,7 +261,7 @@ impl Db {
     /// Consistent copy even while the app is writing. Keeps the newest `keep`.
     pub fn backup(&self, dir: &Path, keep: usize) -> Result<PathBuf> {
         std::fs::create_dir_all(dir)?;
-        let to = dir.join(format!("vitrine-{}.db", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+        let to = dir.join(format!("vitrine-{}.db", jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S")));
         let mut dst = Connection::open(&to)?;
         { let c = self.lock(); let b = rusqlite::backup::Backup::new(&c, &mut dst)?; b.run_to_completion(200, std::time::Duration::ZERO, None)?; }
         let mut all: Vec<_> = std::fs::read_dir(dir)?.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("vitrine-") && n.to_string_lossy().ends_with(".db"))).collect();
@@ -279,7 +292,9 @@ mod tests {
             let e = db.entries(None).unwrap(); assert_eq!((e.len(), e[0].title.as_str(), e[0].watched, e[0].count), (1, "The Winter Line", 2, 5));
             let f = db.files(e[0].id).unwrap(); assert_eq!((f[0].title.as_str(), f[0].aired.as_str(), f[2].position), ("Frost", "2019-01-04", 321.5));
             assert_eq!((db.get("sonarr_key"), db.logs(9).unwrap().len(), db.tabs().unwrap().len(), db.folders(None).unwrap().len()), ("old-key".into(), 1, 1, 1));
+            let kept: String = db.lock().query_row("SELECT v FROM settings WHERE k='sonarr_key'", [], |r| r.get(0)).unwrap(); assert!(secret::sealed(&kept), "{kept}");
         }
+        for f in std::fs::read_dir(&d).unwrap().flatten() { assert!(!std::fs::read(f.path()).unwrap().windows(7).any(|w| w == b"old-key"), "{:?} still has the key", f.path()); }
         let _ = std::fs::remove_dir_all(d);
     }
 }

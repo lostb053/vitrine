@@ -16,7 +16,7 @@ pub struct Candidate { pub provider: String, pub id: String, pub title: String, 
 #[derive(Debug, Clone, Default)]
 pub struct Ep { pub season: i32, pub episode: i32, pub title: String, pub plot: String, pub aired: String, /** The exact moment it's shown, or 0 if only the day is known. */ pub at: i64 }
 /// A moment like "2026-12-23T20:00:00Z", or 0.
-pub fn moment(v: &Value) -> i64 { v.as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map_or(0, |t| t.timestamp()) }
+pub fn moment(v: &Value) -> i64 { v.as_str().and_then(|t| t.parse::<jiff::Timestamp>().ok()).map_or(0, jiff::Timestamp::as_second) }
 #[derive(Debug, Clone, Default)]
 pub struct Meta {
     pub provider: String, pub id: String, pub title: String, pub year: Option<i32>, pub plot: String, pub genres: String, pub people: String, pub status: String,
@@ -131,7 +131,7 @@ fn anilist(q: &str, vars: Value) -> Result<Value> { Ok(HTTP.post("https://graphq
 fn ani_title(m: &Value) -> String { let e = s(&m["title"]["english"]); if e.is_empty() { s(&m["title"]["romaji"]) } else { e } }
 /// AniList knows no names, only when each episode is shown. It counts every season as a title of its own, so this is only of use for the first.
 fn ani_dates(m: &Value) -> Vec<Ep> {
-    m["airingSchedule"]["nodes"].as_array().into_iter().flatten().filter_map(|n| Some(Ep { season: 1, episode: n["episode"].as_i64()? as i32, aired: chrono::DateTime::from_timestamp(n["airingAt"].as_i64()?, 0)?.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string(), at: n["airingAt"].as_i64()?, ..Default::default() })).collect()
+    m["airingSchedule"]["nodes"].as_array().into_iter().flatten().filter_map(|n| Some(Ep { season: 1, episode: n["episode"].as_i64()? as i32, aired: crate::week::local(n["airingAt"].as_i64()?).date().to_string(), at: n["airingAt"].as_i64()?, ..Default::default() })).collect()
 }
 fn ani_search(title: &str) -> Result<Vec<Candidate>> {
     let v = anilist(&format!("query($q:String){{Page(perPage:10){{media(search:$q,type:ANIME){{{ANI}}}}}}}"), json!({"q": title}))?;

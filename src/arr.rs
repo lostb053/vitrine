@@ -3,7 +3,7 @@
 //! The first of each kind keeps the settings it always had (`sonarr_url`, `radarr_key`), so an older Vitrine still finds them.
 //! Further ones are listed in `arrs` and have settings of the same form (`sonarr2_url`).
 use crate::db::{Db, Entry};
-use crate::meta::{get, names, s, year, Ep, Meta, HTTP};
+use crate::meta::{names, s, year, Ep, Meta, HTTP};
 use anyhow::{Context, Result};
 use rusqlite::params;
 use serde_json::{json, Value};
@@ -39,12 +39,19 @@ pub fn owner<'a>(list: &'a [Value], file: &Path) -> Option<&'a Value> {
     let f = low(&file.to_string_lossy()); list.iter().find(|x| x["path"].as_str().is_some_and(|p| f.starts_with(&format!("{}\\", low(p).trim_end_matches('\\')))))
 }
 
-/// Where a redirect leads, as long as it stays on the same machine: a change and the key go nowhere else.
+/// It answers with a redirect to another machine, which gets neither the key nor the change.
+#[derive(Debug)]
+pub struct Elsewhere { name: String, to: String }
+impl std::fmt::Display for Elsewhere { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{} answers from another address ({}). If that's right, use it in Settings", self.name, self.to) } }
+impl std::error::Error for Elsewhere {}
+type Answer = std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>;
+
+/// Where a redirect leads, as long as it stays on the same machine and doesn't give up encryption: the key and a change go nowhere else.
 fn onward(from: &str, to: &str) -> Option<String> {
-    let host = |u: &str| u.parse::<ureq::http::Uri>().ok()?.host().map(str::to_lowercase); let start = from.find("://")? + 3; let end = from[start..].find('/').map_or(from.len(), |i| start + i);
+    let host = |u: &str| u.parse::<ureq::http::Uri>().ok()?.host().map(str::to_lowercase); let safe = |u: &str| u.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://")); let start = from.find("://")? + 3; let end = from[start..].find('/').map_or(from.len(), |i| start + i);
     let url = if to.starts_with('/') && !to.starts_with("//") { format!("{}{to}", &from[..end]) } else { to.to_string() };
-    if host(&url)? != host(from)? { return None; }
-    // What was asked for has to arrive too, such as not to move or delete any files.
+    if host(&url)? != host(from)? || (safe(from) && !safe(&url)) { return None; }
+    // What was asked for has to arrive too, such as which show it is about, or not to move or delete any files.
     Some(match from.split_once('?') { Some((_, q)) if !url.contains('?') => format!("{url}?{q}"), _ => url })
 }
 
@@ -53,25 +60,29 @@ impl Arr {
         let (url, key) = (db.get(&format!("{id}_url")), db.get(&format!("{id}_key")));
         (!url.is_empty() && !key.is_empty()).then(|| Self { id: id.into(), name: name(db, id), sonarr: id.starts_with("sonarr"), url: url.trim_end_matches('/').into(), key })
     }
-    fn get(&self, p: &str, q: &[(&str, &str)]) -> Result<Value> { get(&format!("{}/api/v3/{p}", self.url), q, &[("X-Api-Key", &self.key)]).with_context(|| format!("{} did not answer", self.name)) }
-    /// Asks for a change. With a URL base set there (such as `/sonarr`), an address without it is answered with a redirect, and the HTTP library follows those only for reading.
-    fn change(&self, p: &str, send: impl Fn(&str) -> std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<()> {
+    fn get(&self, p: &str) -> Result<Value> {
+        let r = self.ask(p, |u| HTTP.get(u).config().max_redirects(0).build().header("X-Api-Key", &self.key).call()).and_then(|mut r| Ok(r.body_mut().read_json()?));
+        r.map_err(|e| if e.is::<Elsewhere>() { e } else { e.context(format!("{} did not answer", self.name)) })
+    }
+    fn change(&self, p: &str, send: impl Fn(&str) -> Answer) -> Result<()> { self.ask(p, send).map(|_| ()) }
+    /// Sends a request. With a URL base set there (such as `/sonarr`), an address without it is answered with a redirect. The HTTP library would follow one to any machine, with the key, and only for reading.
+    fn ask(&self, p: &str, send: impl Fn(&str) -> Answer) -> Result<ureq::http::Response<ureq::Body>> {
         let mut url = format!("{}/api/v3/{p}", self.url);
         for _ in 0..4 {
-            let r = send(&url)?; if !r.status().is_redirection() { return Ok(()); }
-            let to = r.headers().get("location").and_then(|l| l.to_str().ok()).unwrap_or(""); url = onward(&url, to).with_context(|| format!("{} answers from another address ({to}). Use that one in Settings", self.name))?;
+            let r = send(&url)?; if !r.status().is_redirection() { return Ok(r); }
+            let to = r.headers().get("location").and_then(|l| l.to_str().ok()).unwrap_or(""); url = onward(&url, to).ok_or_else(|| Elsewhere { name: self.name.clone(), to: to.into() })?;
         }
         anyhow::bail!("{} keeps pointing to another address", self.name)
     }
-    pub fn test(&self) -> Result<String> { Ok(s(&self.get("system/status", &[])?["version"])) }
-    pub fn list(&self) -> Result<Vec<Value>> { Ok(self.get(if self.sonarr { "series" } else { "movie" }, &[])?.as_array().cloned().unwrap_or_default()) }
+    pub fn test(&self) -> Result<String> { Ok(s(&self.get("system/status")?["version"])) }
+    pub fn list(&self) -> Result<Vec<Value>> { Ok(self.get(if self.sonarr { "series" } else { "movie" })?.as_array().cloned().unwrap_or_default()) }
     /// This title here: by its folder, or by the number noted earlier if the folder has moved since.
     fn item<'a>(&self, list: &'a [Value], e: &Entry, file: &Path) -> Option<&'a Value> {
         owner(list, file).or_else(|| (e.arr == self.id && e.arr_item > 0).then(|| list.iter().find(|v| v["id"].as_i64() == Some(e.arr_item) && self.alike(v, e))).flatten())
     }
     fn alike(&self, v: &Value, e: &Entry) -> bool { let id = if self.sonarr { e.tvdb.is_some() && v["tvdbId"].as_i64() == e.tvdb } else { e.tmdb.is_some() && v["tmdbId"].as_i64() == e.tmdb }; id || crate::parse::key(v["title"].as_str().unwrap_or("")) == crate::parse::key(&e.title) }
     pub fn episodes(&self, id: &str) -> Result<Vec<Ep>> {
-        Ok(self.get("episode", &[("seriesId", id)])?.as_array().into_iter().flatten().map(|e| Ep { season: e["seasonNumber"].as_i64().unwrap_or(0) as i32, episode: e["episodeNumber"].as_i64().unwrap_or(0) as i32, title: s(&e["title"]), plot: s(&e["overview"]), aired: s(&e["airDate"]), at: crate::meta::moment(&e["airDateUtc"]) }).collect())
+        Ok(self.get(&format!("episode?seriesId={id}"))?.as_array().into_iter().flatten().map(|e| Ep { season: e["seasonNumber"].as_i64().unwrap_or(0) as i32, episode: e["episodeNumber"].as_i64().unwrap_or(0) as i32, title: s(&e["title"]), plot: s(&e["overview"]), aired: s(&e["airDate"]), at: crate::meta::moment(&e["airDateUtc"]) }).collect())
     }
     pub fn meta(&self, v: &Value) -> Result<Meta> {
         let img = |t: &str| v["images"].as_array().into_iter().flatten().find(|i| i["coverType"] == t).map(|i| s(&i["remoteUrl"])).unwrap_or_default();
@@ -86,13 +97,13 @@ impl Arr {
     }
     /// Tells it that a title's folder is somewhere else now. The files are there already, so it must not move any itself.
     pub fn repath(&self, id: i64, from: &str, to: &str) -> Result<()> {
-        let p = format!("{}/{id}", if self.sonarr { "series" } else { "movie" }); let mut v = self.get(&p, &[])?; let has = s(&v["path"]); let bare = |p: &str| low(p).trim_end_matches('\\').to_string();
+        let p = format!("{}/{id}", if self.sonarr { "series" } else { "movie" }); let mut v = self.get(&p)?; let has = s(&v["path"]); let bare = |p: &str| low(p).trim_end_matches('\\').to_string();
         if bare(&has) != bare(to) {
             if bare(&has) != bare(from) { anyhow::bail!("{} has it in {has} by now", self.name); }
             v["path"] = to.into();
             let body = v.to_string();
             self.change(&format!("{p}?moveFiles=false"), |u| HTTP.put(u).config().max_redirects(0).build().header("X-Api-Key", &self.key).header("Content-Type", "application/json").send(body.as_str())).with_context(|| format!("{} did not accept it", self.name))?;
-            let now = s(&self.get(&p, &[])?["path"]); if bare(&now) != bare(to) { anyhow::bail!("{} still has it in {now}", self.name); }
+            let now = s(&self.get(&p)?["path"]); if bare(&now) != bare(to) { anyhow::bail!("{} still has it in {now}", self.name); }
         }
         self.rescan(id)
     }
@@ -181,13 +192,23 @@ pub mod tests {
     /// The address in Settings lacks the URL base: reading always worked, but no change ever arrived.
     #[test] fn changes_arrive_despite_a_url_base() {
         let (url, got) = stand_in_at("/sonarr", 7, "Harbour", r"D:\TV\Harbour", false); let a = Arr { id: "sonarr".into(), name: "Sonarr".into(), sonarr: true, url, key: "k".into() };
-        a.repath(7, r"D:\TV\Harbour", r"E:\TV\Harbour").unwrap(); assert_eq!(a.list().unwrap()[0]["path"], r"E:\TV\Harbour"); a.forget(7).unwrap(); let g = got.lock().unwrap().clone();
+        a.test().unwrap(); assert!(a.episodes("7").unwrap().is_empty()); a.repath(7, r"D:\TV\Harbour", r"E:\TV\Harbour").unwrap(); assert_eq!(a.list().unwrap()[0]["path"], r"E:\TV\Harbour"); a.forget(7).unwrap(); let g = got.lock().unwrap().clone();
         assert_eq!(g.len(), 3, "{g:?}"); assert!(g[0].starts_with("PUT /sonarr/api/v3/series/7?moveFiles=false HTTP") && g[0].contains(r#""tags":[4,9]"#)); assert!(g[1].starts_with("POST /sonarr/api/v3/command HTTP") && g[1].contains(r#""seriesId":7"#)); assert!(g[2].starts_with("DELETE /sonarr/api/v3/series/7?deleteFiles=false HTTP"));
+    }
+    /// Neither reading nor a change takes the key to another machine.
+    #[test] fn the_key_stays_on_the_same_machine() {
+        let other = std::net::TcpListener::bind("127.0.0.2:0").unwrap(); other.set_nonblocking(true).unwrap(); let to = format!("http://{}", other.local_addr().unwrap());
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let url = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || for c in l.incoming() { let mut c = c.unwrap(); let _ = c.read(&mut [0u8; 4096]); let _ = c.write_all(format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {to}/api/v3/series\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()); });
+        let a = Arr { id: "sonarr".into(), name: "Sonarr".into(), sonarr: true, url, key: "k".into() };
+        for e in [a.test().unwrap_err(), a.list().unwrap_err(), a.episodes("7").unwrap_err(), a.rescan(7).unwrap_err(), a.forget(7).unwrap_err()] { assert!(e.is::<Elsewhere>(), "{e:#}"); assert!(e.to_string().starts_with("Sonarr answers from another address (http://127.0.0.2:")); }
+        assert!(other.accept().is_err(), "something was sent to the other machine");
     }
     #[test] fn a_change_stays_on_the_same_machine() {
         let from = "http://pc:8989/api/v3/series/7?moveFiles=false"; let ok = |to: &str, is: &str| assert_eq!(onward(from, to).as_deref(), Some(is));
         ok("/sonarr/api/v3/series/7?moveFiles=false", "http://pc:8989/sonarr/api/v3/series/7?moveFiles=false"); ok("/sonarr/api/v3/series/7", "http://pc:8989/sonarr/api/v3/series/7?moveFiles=false"); ok("https://PC/api/v3/series/7", "https://PC/api/v3/series/7?moveFiles=false");
         for to in ["", "http://elsewhere:8989/api/v3/series/7", "//elsewhere/api", "http://pc.elsewhere/api"] { assert!(onward(from, to).is_none(), "{to}"); }
+        let from = "https://pc/api/v3/episode?seriesId=7"; assert_eq!(onward(from, "/sonarr/api/v3/episode").as_deref(), Some("https://pc/sonarr/api/v3/episode?seriesId=7")); assert!(onward(from, "http://pc/api/v3/episode").is_none());
     }
     #[test] fn older_settings_carry_over_and_more_can_be_added() {
         let d = std::env::temp_dir().join(format!("vitrine-arrs-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); let db = Db::open(&d.join("v.db")).unwrap();

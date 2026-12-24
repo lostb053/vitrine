@@ -9,9 +9,11 @@ use std::process::{Command, Stdio};
 pub fn find(name: &str) -> Option<PathBuf> {
     let exe = format!("{name}.exe");
     let near = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join(&exe)));
-    near.into_iter().chain(std::env::var_os("PATH").iter().flat_map(std::env::split_paths).map(|d| d.join(&exe)))
+    near.into_iter().chain(std::env::var_os("PATH").iter().flat_map(|p| folders(p)).map(|d| d.join(&exe)))
         .chain(std::env::var_os("ProgramFiles").map(PathBuf::from).iter().flat_map(|p| [p.join("ffmpeg").join("bin").join(&exe), p.join(name).join(&exe)])).find(|p| p.is_file())
 }
+/// The folders of a search path. One that depends on where Vitrine was started from is left out: anyone may be able to put a program there.
+fn folders(path: &std::ffi::OsStr) -> Vec<PathBuf> { std::env::split_paths(path).filter(|d| d.is_absolute()).collect() }
 pub fn ffprobe(db: &Db) -> Option<PathBuf> { let p = PathBuf::from(db.get("ffprobe")); if p.is_file() { Some(p) } else { find("ffprobe") } }
 
 /// Returns (seconds, compact description as JSON).
@@ -39,4 +41,10 @@ fn digest(v: &Value) -> (f64, String) {
         }
     }
     (dur, json!({"video": video, "audio": audio, "subs": subs, "rate": v["format"]["bit_rate"].as_str().and_then(|b| b.parse::<i64>().ok()).unwrap_or(0)}).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn only_fixed_folders_are_searched() { assert_eq!(folders(r"C:\Tools;.;bin;\bin;C:bin;;D:\ffmpeg\bin".as_ref()), [PathBuf::from(r"C:\Tools"), PathBuf::from(r"D:\ffmpeg\bin")]); }
 }
