@@ -5,8 +5,9 @@ import { InfoView } from "info.slint";
 import { DrivesView, Drives, DriveCase, DriveSpine } from "drives.slint";
 import { WeekView, Week, WeekDay, WeekSpace } from "week.slint";
 import { LinesView, Said, LineHit, LineWord } from "lines.slint";
+import { ChangelogView, Changelog, Release, Change } from "changelog.slint";
 import { SettingsView, LogView, LicencesView, Dialog } from "pages.slint";
-export { T, Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine, MenuItem, OrderPiece, OrderTick, Drives, DriveCase, DriveSpine, Week, WeekDay, WeekSpace, Said, LineHit, LineWord }
+export { T, Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine, MenuItem, OrderPiece, OrderTick, Drives, DriveCase, DriveSpine, Week, WeekDay, WeekSpace, Said, LineHit, LineWord, Changelog, Release, Change }
 
 component Menu inherits Rectangle {
     in property <[string]> options; in property <int> current;
@@ -38,9 +39,9 @@ export component App inherits Window {
     background: T.wall;
     default-font-family: T.text;
 
-    in-out property <string> page: "shelf"; // shelf | info | drives | week | lines | settings | log | licences
+    in-out property <string> page: "shelf"; // shelf | info | drives | week | lines | settings | log | licences | changelog
     in-out property <string> home: "shelf"; // where a title's page goes back to
-    function go-back() { if (root.page == "info") { root.page = root.home; root.home = "shelf"; } else if (root.page == "licences") { root.page = "settings"; } else if (root.page == "drives" || root.page == "week" || root.page == "lines") { root.page = "shelf"; } else { root.page = root.before; } if (root.page == "shelf") { root.focus-shelf(); } }
+    function go-back() { if (root.page == "info") { root.page = root.home; root.home = "shelf"; } else if (root.page == "licences" || root.page == "changelog") { root.page = "settings"; root.focus-shelf(); } else if (root.page == "drives" || root.page == "week" || root.page == "lines") { root.page = "shelf"; } else { root.page = root.before; } if (root.page == "shelf") { root.focus-shelf(); } }
     in-out property <string> before: "shelf";
     in property <bool> playing; in property <bool> full;
     in-out property <[MenuItem]> menu; property <length> menu-x; property <length> menu-y; in property <int> menu-for;
@@ -196,6 +197,7 @@ export component App inherits Window {
         if root.page == "week": WeekView { back => { root.go-back(); } menu(x, y) => { root.menu-x = x; root.menu-y = y; } property <bool> free: root.menu.length == 0 && root.dialog == ""; changed free => { if (self.free) { self.grab-focus(); } } }
         if root.page == "lines": LinesView { back => { root.go-back(); } property <bool> free: root.dialog == "" && !root.playing; changed free => { if (self.free) { self.grab-focus(); } } }
         if root.page == "licences": LicencesView { lines: root.licences; back => { root.page = "settings"; } }
+        if root.page == "changelog": ChangelogView { back => { root.go-back(); } property <bool> free: root.dialog == ""; changed free => { if (self.free) { self.grab-focus(); } } }
         if root.page == "log": LogView { lines: root.lines; back => { root.page = root.before; root.focus-shelf(); } undo(i) => { root.undo(i); } errors => { root.open-errors(); } }
         if root.menu.length > 0: TouchArea { pointer-event(e) => { if (e.kind == PointerEventKind.down) { root.menu = []; } } scroll-event(e) => { root.menu = []; accept } }
         if root.menu.length > 0: CardMenu { x: min(root.menu-x, root.width - self.width - 8px); y: min(root.menu-y, root.height - self.height - 8px); items: root.menu; act(k) => { root.menu = []; root.menu-act(k); } }

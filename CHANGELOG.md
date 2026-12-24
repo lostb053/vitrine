@@ -2,6 +2,11 @@
 
 What's new in each version, newest first. The text of a release is taken from here.
 
+## 1.3.0
+
+**New**
+- **Changelog.** Read what's new in each version inside Vitrine, in Settings > Updates and backup or Settings > About. The notes come from GitHub when you open the page. Without a connection you see the ones that came with your version.
+
 ## 1.2.12
 
 **Better**

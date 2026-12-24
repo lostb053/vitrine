@@ -1,0 +1,62 @@
+import { ScrollView } from "std-widgets.slint";
+import { T, Btn, Quiet, Label, Data, Title } from "kit.slint";
+
+/// One line of a version's notes. kind: 0 plain text, 1 a heading, 2 a point in a list
+export struct Change { kind: int, text: styled-text }
+export struct Release { number: string, day: string, here: bool, newer: bool, changes: [Change] }
+
+export global Changelog {
+    in property <[Release]> releases; in property <string> note; in property <bool> asking;
+    /// The newest version, if it's newer than this one.
+    in property <string> newest;
+    callback follow(string); callback update();
+}
+
+component Badge inherits Rectangle {
+    in property <string> text; in property <color> tint: T.dim;
+    height: 21px; border-radius: 6px; background: root.tint.with-alpha(0.14);
+    HorizontalLayout { padding-left: 8px; padding-right: 8px; Data { text: root.text; font-size: 12px; vertical-alignment: center; color: root.tint; } }
+}
+
+component Notes inherits Rectangle {
+    in property <Release> r; in property <bool> first;
+    HorizontalLayout { padding-top: 24px; padding-bottom: 26px; padding-right: 20px; spacing: 24px;
+        VerticalLayout { width: 150px; alignment: start; spacing: 5px;
+            Title { text: r.number; font-size: 26px; accessible-role: text; accessible-label: "Version " + r.number; }
+            if r.day != "": Data { text: r.day; }
+            if r.here || r.newer: HorizontalLayout { alignment: start; padding-top: 4px; Badge { text: r.here ? "Your version" : "New"; tint: r.here ? T.dim : T.light; } } }
+        VerticalLayout { horizontal-stretch: 1; alignment: start; spacing: 7px;
+            for c[i] in r.changes: HorizontalLayout { padding-top: c.kind == 1 && i > 0 ? 12px : i == 0 ? 6px : 0px;
+                if c.kind == 2: Rectangle { width: 18px; Rectangle { x: 2px; y: 8px; width: 5px; height: 5px; border-radius: 2.5px; background: T.line.brighter(60%); } }
+                StyledText { text: c.text; horizontal-stretch: 1; default-color: c.kind == 1 ? T.light : T.ink; link-color: T.glass; default-font-family: T.text; default-font-size: 14px; link-clicked(l) => { Changelog.follow(l); } } } } }
+    if !root.first: Rectangle { y: 0; height: 1px; background: T.line.with-alpha(0.55); }
+}
+
+export component ChangelogView inherits Rectangle {
+    callback back();
+    background: T.wall;
+    public function grab-focus() { fs.focus(); }
+    init => { fs.focus(); }
+    property <length> wide: min(root.width - 80px, 940px);
+    function scroll(by: length) { sv.content-y = max(min(0px, sv.height - sv.content-height), min(0px, sv.content-y - by)); }
+    fs := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { root.back(); return accept; }
+            if (e.text == Key.DownArrow) { root.scroll(60px); return accept; }
+            if (e.text == Key.UpArrow) { root.scroll(-60px); return accept; }
+            if (e.text == Key.PageDown || e.text == Key.Space) { root.scroll(sv.height * 0.9); return accept; }
+            if (e.text == Key.PageUp) { root.scroll(sv.height * -0.9); return accept; }
+            if (e.text == Key.Home) { sv.content-y = 0; return accept; }
+            if (e.text == Key.End) { root.scroll(sv.content-height); return accept; }
+            reject
+        }
+        HorizontalLayout { x: 24px; y: 16px; width: 300px; height: 32px; alignment: start; Quiet { text: "‹  Back"; clicked => { root.back(); } } }
+        HorizontalLayout { x: (parent.width - root.wide) / 2; y: 54px; width: root.wide; height: 40px; spacing: 16px;
+            Title { text: "Changelog"; font-size: 32px; vertical-alignment: center; }
+            Data { text: Changelog.note; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+            if Changelog.newest != "": VerticalLayout { alignment: center; Btn { text: "Update to " + Changelog.newest; primary: true; clicked => { Changelog.update(); } } } }
+        sv := ScrollView { x: (parent.width - root.wide) / 2; y: 106px; width: root.wide; height: parent.height - self.y; content-width: self.width; content-height: max(self.height, list.preferred-height); horizontal-scrollbar-policy: always-off;
+            list := VerticalLayout { width: root.wide; alignment: start; for r[i] in Changelog.releases: Notes { r: r; first: i == 0; } } }
+        if Changelog.releases.length == 0 && Changelog.asking: Label { x: (parent.width - root.wide) / 2; y: 130px; text: "Getting the notes from GitHub…"; color: T.dim; }
+    }
+}

@@ -17,7 +17,7 @@ Vitrine is a Windows app that turns folders of video files into browsable shelve
 
 Run `Vitrine-Setup-<version>.exe` from the [latest release](https://github.com/lostb053/vitrine/releases/latest). It needs no administrator. The program isn't signed, so Windows may warn about it: choose **More info > Run anyway**.
 
-To update, open **Settings > Updates and backup** and choose **Check for updates**. Vitrine only looks when you ask, and asks again before it installs anything.
+To update, open **Settings > Updates and backup** and choose **Check for updates**. Vitrine only looks when you ask, and asks again before it installs anything. **Changelog**, just below it, shows what's new in each version.
 
 ## What it does
 
@@ -72,7 +72,7 @@ Everything lives in `%LOCALAPPDATA%\Vitrine`: the library database, posters, bac
 
 Vitrine's mpv is separate from your normal one. Edit `mpv.conf`, `input.conf`, `scripts` and `script-opts` as usual, in Settings or on disk. `vitrine.conf` is written by the settings page, so don't edit it by hand. "Reset player to defaults" backs the folder up first.
 
-API keys are encrypted for your Windows account in the local database and its backups. On another PC or account, paste them again. Backups made before version 1.2.12 still hold them unencrypted. Titles are sent to the lookup services listed above, and update checks contact GitHub.
+API keys are encrypted for your Windows account in the local database and its backups. On another PC or account, paste them again. Backups made before version 1.2.12 still hold them unencrypted. Titles are sent to the lookup services listed above, and update checks and the changelog contact GitHub.
 
 ## Building
 
@@ -104,6 +104,7 @@ GitHub Actions runs the same steps on every pull request. To publish a release, 
 | `src/order.rs`, `src/next.rs` | Watching order, and what comes next |
 | `src/moving.rs`, `src/disks.rs` | Moving titles between drives |
 | `src/ops.rs` | Delete, rename and undo |
+| `src/update.rs`, `src/changelog.rs` | Updates of mpv and Vitrine, and what's new in each version |
 | `src/secret.rs` | Encrypts the API keys |
 | `ui/` | Interface, written in Slint |
 | `assets/mpv/` | Default player config and overlay |

@@ -93,12 +93,13 @@ pub fn rows(db: &Db, section: i32, mpv: &str, lacks: (bool, bool)) -> Vec<crate:
         ]); v }
         "Updates and backup" => vec![
             btn("mpv-update", "mpv", &format!("Vitrine's own copy: {mpv}"), "Update mpv"), btn("mpv-rollback", "Previous mpv", "Goes back to the build used before the last update.", "Go back"),
-            btn("app-update", "Vitrine", &format!("Version {}", env!("CARGO_PKG_VERSION")), "Check for updates"),
+            btn("app-update", "Vitrine", &format!("Version {}", env!("CARGO_PKG_VERSION")), "Check for updates"), btn("changelog", "Changelog", "What's new in each version.", "Read it"),
             btn("backup", "Library backup", "Made automatically once a day. The newest 10 are kept.", "Back up now"), btn("restore", "Restore a backup", "Replaces the library, history and settings with an earlier copy.", "Choose backup"),
             btn("open-data", "Data folder", "Library, posters, player files and backups.", "Open"),
         ],
         "About" => vec![
             btn("web https://github.com/lostb053/vitrine", &format!("Vitrine {}", env!("CARGO_PKG_VERSION")), "Free and open source under the MIT licence. Copyright © 2026 lostb053.", "Source code"),
+            btn("changelog", "Changelog", "What's new in each version.", "Read it"),
             btn("licences", "Third-party licences", "The libraries built into Vitrine, with their licences in full.", "Read them"),
             btn("web https://github.com/mpv-player/mpv", "mpv and FFmpeg", "Separate programs that Vitrine runs. They aren't part of it and keep their own licences, the GPL and LGPL.", "mpv source"),
             btn("web https://github.com/zhongfly/mpv-winbuild", "mpv for Windows", "Updates to mpv come from zhongfly's builds, which include FFmpeg.", "Builds"),
