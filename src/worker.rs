@@ -20,6 +20,7 @@ pub fn start(cx: Cx, rx: Receiver<Job>, tell: impl Fn(News) + Send + Sync + 'sta
     std::thread::spawn(move || {
         // Also when nothing is scanned at the start: a title must not stay blocked by a move that was cut short.
         if let Err(e) = crate::moving::recover(&c.db) { crate::note(&format!("finishing a move: {e:#}")); }
+        if let Err(e) = crate::scenes::tidy(&c.db) { crate::note(&format!("an unfinished scene: {e:#}")); }
         while let Ok(j) = rx.recv() {
             if let Job::List(id) = j { let said = one_list(&c, id); t(News::Status(String::default())); t(News::Changed); t(News::Say(said)); continue; }
             if matches!(j, Job::Lists) { if let Err(e) = refresh_lists(&c, false, &*t) { crate::note(&format!("episode lists: {e:#}")); } t(News::Status(String::default())); continue; }

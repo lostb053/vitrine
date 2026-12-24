@@ -74,7 +74,7 @@ impl Player {
         mpv.set("user-data/vitrine", overlay(db, entry, &files, &q, set.full)?)?;
         load(&mpv, entry, &q, at, from)?;
 
-        let job = Cutter { mpv: mpv.clone(), db: db.clone(), exe: set.exe.into(), entry: entry.clone(), queue: q, closing: closing.clone() };
+        let job = Cutter { mpv: mpv.clone(), db: db.clone(), entry: entry.clone(), queue: q, closing: closing.clone() };
         std::thread::spawn(move || while let Ok((a, b)) = cuts.recv() { job.cut(a, b, signal.clone()); });
 
         // Thumbnails are fetched on their own thread; only the newest request matters.
@@ -190,20 +190,24 @@ fn opened(path: &str, s: &mut State, db: &Db) {
 }
 
 /// Hands scenes over to be saved, and tells the player how that goes.
-struct Cutter { mpv: Mpv, db: Db, exe: PathBuf, entry: Entry, queue: Vec<MediaFile>, closing: Arc<AtomicBool> }
+struct Cutter { mpv: Mpv, db: Db, entry: Entry, queue: Vec<MediaFile>, closing: Arc<AtomicBool> }
 impl Cutter {
     fn cut(&self, from: f64, to: f64, signal: Arc<impl Fn(Signal) + Send + Sync + 'static>) {
         use crate::scenes::{enqueue, Word}; let (m, closing) = (self.mpv.clone(), self.closing.clone());
         let tell = move |w: Word| {
-            let (kind, what) = match w { Word::Part(p) => ("part", format!("{p:.3}")), Word::Saved(p) => ("saved", p.file_stem().unwrap_or_default().to_string_lossy().into()), Word::Stopped => ("stopped", String::default()), Word::Failed(e) => ("failed", e) };
-            if !closing.load(Ordering::SeqCst) { let _ = m.cmd(json!(["script-message-to", "vitrine", "vitrine-scene-state", kind, what])); }
-            else if kind == "saved" { signal(Signal::Note(format!("Saved {what}."))); } else if kind == "failed" { signal(Signal::Note(format!("The scene wasn't saved. {what}"))); }
+            let (kind, what, more) = match w { Word::Part(p) => ("part", format!("{p:.3}"), String::default()), Word::Saved(p, more) => ("saved", p.file_stem().unwrap_or_default().to_string_lossy().into(), more), Word::Stopped => ("stopped", String::default(), String::default()), Word::Failed(e) => ("failed", e, String::default()) };
+            if !closing.load(Ordering::SeqCst) { let _ = m.cmd(json!(["script-message-to", "vitrine", "vitrine-scene-state", kind, what, more])); }
+            else if kind == "saved" { signal(Signal::Note(format!("Saved {what}{}{more}.", if more.is_empty() { "" } else { ", " }))); } else if kind == "failed" { signal(Signal::Note(format!("The scene wasn't saved. {what}"))); }
         };
         match self.plan(from, to) { Ok(c) => enqueue(c, tell), Err(e) => { crate::note(&format!("saving a scene: {e:#}")); tell(Word::Failed(e.to_string())); } }
     }
     fn plan(&self, from: f64, to: f64) -> Result<crate::scenes::Cut> {
         let at = self.mpv.get("playlist-pos")?.as_u64().unwrap_or(0) as usize; let Some(f) = self.queue.get(at) else { bail!("Nothing is playing.") };
-        Ok(crate::scenes::Cut { exe: self.exe.clone(), file: f.path(), from, to: to.min(from + crate::scenes::LONGEST), dir: crate::scenes::folder(&self.db), name: crate::scenes::name(&self.entry.title, &label(f), from), looks: crate::scenes::looks(&self.mpv, &crate::update::mpv_get(&self.db, "mpv.subpos"))?, _here: crate::moving::watching(self.entry.id) })
+        use crate::scenes::{ffmpeg, name, room, tracks, Cut};
+        if crate::moving::busy(&self.db, self.entry.id)? { bail!("This title is being moved. Save the scene when that's done."); }
+        let (exe, file) = (ffmpeg(&self.db)?, f.path()); let length = self.mpv.get("duration")?.as_f64().unwrap_or(0.0);
+        room(&file, (to - from) / length.max(1.0), crate::disks::of(&file.to_string_lossy()))?;
+        Ok(Cut { exe, probe: crate::probe::ffprobe(&self.db), db: self.db.clone(), entry: self.entry.id, from, to, name: name(&self.entry.title, &label(f), from), audio: tracks(&self.mpv, "audio")?, subs: tracks(&self.mpv, "sub")?, _here: crate::moving::watching(self.entry.id), file })
     }
 }
 

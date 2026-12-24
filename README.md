@@ -43,7 +43,7 @@ To update, open **Settings > Updates and backup** and choose **Check for updates
 - When the next episode is missing or on an unplugged drive, Vitrine says so and offers the next one that is there.
 - Every episode is tracked separately. Skipping to the end doesn't count as watching.
 - `[` and `]` change the speed in steps of 0.1.
-- Press C where a scene starts and again where it ends, and it's saved as a video with the sound and subtitles you had on. Scenes go to `Videos\Vitrine` unless you choose another folder.
+- Press C where a scene starts and again where it ends, and it's saved as a video of its own, beside the film and in its original quality. It can start a few seconds before your mark, because an exact copy can only begin at certain frames.
 - A small card says when a film has a scene during or after the credits. This needs a TMDB key.
 - In full screen, the screen's refresh rate can follow the film, and HDR can be turned on for HDR films. Both are in **Settings > Video** and off at first.
 - Seek thumbnails, chapters, skip intro (when the file's chapters mark it), and audio and subtitle languages remembered per show.
@@ -52,7 +52,7 @@ To update, open **Settings > Updates and backup** and choose **Check for updates
 
 **Looking after files**
 - Drag a title to another drive to move it. Vitrine copies everything, reads the copies back to check them, and only then removes the originals. If you move several, the originals stay until all are copied, so you can still take one back. You can cancel at any time, and an unplugged drive or a crash half way loses nothing.
-- Delete and rename from the app, one title or many: Ctrl-click or Shift-click to select, or right-click for a menu. Deletes go to the Recycle Bin, and you are warned when Windows can't keep a file there.
+- Delete and rename from the app, one title or many: Ctrl-click or Shift-click to select, or right-click for a menu. Scenes saved from a title are deleted with it. Deletes go to the Recycle Bin, and you are warned when Windows can't keep a file there.
 - An activity log records each change, with undo where possible.
 
 ![Four drives as cabinets, with a title being dragged to another](assets/pictures/drives.webp)
@@ -63,7 +63,7 @@ The titles and posters in these pictures are made up.
 
 - 64-bit Windows 11 (developed and tested there)
 - mpv, copied from your installed one the first time or downloaded from Settings
-- `ffprobe`, part of [FFmpeg](https://ffmpeg.org), for runtimes and formats
+- `ffprobe`, part of [FFmpeg](https://ffmpeg.org), for runtimes and formats, and `ffmpeg` in the same folder for saving scenes
 - Optional: a free [TMDB](https://www.themoviedb.org/settings/api) key, needed for movie posters unless Radarr is connected
 
 ## Where things are kept

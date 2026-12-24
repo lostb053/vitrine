@@ -355,12 +355,13 @@ impl Ui {
     /// Asks before deleting. Each item is (entry, its files, what to call it).
     fn ask_delete(&mut self, titles: Vec<(i64, Vec<MediaFile>, String)>) {
         let d = self.db(); let asked = titles.len();
-        let (mut jobs, mut count, mut bytes, mut whole) = (vec![], 0, 0, true);
+        let (mut jobs, mut count, mut bytes, mut whole, mut scenes) = (vec![], 0, 0, true, 0);
         for (entry, files, what) in titles {
             let files: Vec<_> = files.into_iter().filter(|f| f.online).collect();
             if files.is_empty() { continue; }
             whole &= d.files(entry).map_or(0, |f| f.len()) == files.len();
             count += files.len() as i64; bytes += files.iter().map(|f| f.size).sum::<i64>();
+            let saved = d.entry(entry).ok().flatten().map(|e| ops::scenes(&d, &e, &files)).unwrap_or_default(); scenes += saved.len() as i64; bytes += saved.iter().map(|s| s.1).sum::<i64>();
             let permanent = files.iter().any(|f| !ops::recyclable(&f.path(), f.size));
             jobs.push(Doomed { entry, files: files.iter().map(|f| f.id).collect(), what, permanent });
         }
@@ -368,7 +369,7 @@ impl Ui {
         let forever: Vec<&str> = jobs.iter().filter(|j| j.permanent).map(|j| j.what.as_str()).collect();
         let all_forever = forever.len() == jobs.len();
         let what = if jobs.len() == 1 { jobs[0].what.clone() } else { plural(jobs.len() as i64, "title") };
-        let mut msg = format!("This removes {} and frees {}{}.", plural(count, "video"), size(bytes), if all_forever { "" } else { " once the Recycle Bin is emptied" });
+        let mut msg = format!("This removes {}{} and frees {}{}.", plural(count, "video"), if scenes > 0 { format!(" with {}", plural(scenes, "saved scene")) } else { String::default() }, size(bytes), if all_forever { "" } else { " once the Recycle Bin is emptied" });
         if jobs.len() > 1 { msg = format!("{}.\n\n{msg} Each title can be undone separately in Activity.", some_names(&jobs.iter().map(|j| j.what.as_str()).collect::<Vec<_>>())); }
         if asked > jobs.len() { msg += &format!(" {} skipped because the drive isn't connected.", plural((asked - jobs.len()) as i64, "title")); }
         let arr = whole && !arr::all(&d).is_empty();
@@ -561,20 +562,11 @@ impl Ui {
             "restore" if moving::now().is_some() => self.say(NOT_NOW),
             "restore" => { let dir = p.backups(); std::thread::spawn(move || if let Some(f) = rfd::FileDialog::new().set_directory(dir).add_filter("Vitrine backup", &["db"]).pick_file() { later(move |u| u.ask("confirm", "Restore this backup?", &format!("{} replaces the current library, watch history and settings. Today's state is backed up first.", f.file_name().unwrap_or_default().to_string_lossy()), "", "Restore", Pending::Restore(f.clone()))); }); }
             "open-data" => explore(&p.data, false), "open-config" => explore(&p.config(), false),
-            "scenes-dir" => self.choose_scenes(),
             "lines-all" => self.read_older(),
             "lines-clear" => self.ask("confirm", "Clear the lines?", "The lines kept so far are removed from this PC. What you watch from now on is still read, unless you turn that off.", "", "Clear", Pending::Lines),
             "reset-config" => self.ask("confirm", "Reset the player?", "Player files and the player options in Settings go back to their defaults. Your current files are kept in the backups folder.", "", "Reset player", Pending::Reset),
             _ => {}
         }
-    }
-    /// Another folder for saved scenes.
-    fn choose_scenes(&self) {
-        let d = self.db(); let now = crate::scenes::folder(&d); let from = now.ancestors().find(|p| p.is_dir()).map(std::path::Path::to_path_buf).unwrap_or_default();
-        std::thread::spawn(move || if let Some(f) = rfd::FileDialog::new().set_title("Choose a folder for saved scenes").set_directory(from).pick_folder() {
-            let r = crate::scenes::unfit(&d, &f).and_then(|no| if no { Err(anyhow::anyhow!("That folder has titles in it. Choose one that's only for scenes.")) } else { d.put("scenes_dir", &f.to_string_lossy()) });
-            later(move |u| if u.ok(r).is_some() && u.app.get_page() == "settings" { let i = u.app.get_section(); u.section(i); });
-        });
     }
     /// The buttons of the Sonarr and Radarr settings.
     fn act_arr(&mut self, k: &str) {

@@ -50,6 +50,24 @@ pub fn clear_empty(mut d: PathBuf, root: &Path) {
     while d.starts_with(root) && d != root { if std::fs::remove_dir(&d).is_err() || !d.pop() { break; } }
 }
 
+/// The scenes saved from these videos, with their sizes. Not the ones that another copy of the same episode still stands for.
+pub fn scenes(db: &Db, e: &Entry, files: &[MediaFile]) -> Vec<(PathBuf, i64)> {
+    use crate::player::label;
+    let stay: Vec<_> = db.files(e.id).unwrap_or_default().into_iter().filter(|x| !files.iter().any(|f| f.id == x.id)).map(|x| (x.path().parent().map(Path::to_path_buf), label(&x))).collect();
+    let all: std::collections::BTreeSet<_> = files.iter().filter(|f| !stay.contains(&(f.path().parent().map(Path::to_path_buf), label(f)))).flat_map(|f| crate::scenes::beside(&f.path(), &e.title, &label(f))).collect();
+    all.into_iter().filter_map(|p| { let n = std::fs::metadata(&p).ok()?.len() as i64; Some((p, n)) }).collect()
+}
+/// Deletes the scenes of videos that are gone. Gives their paths, and where the Recycle Bin has them.
+fn delete_scenes(all: Vec<(PathBuf, i64)>, permanent: bool, out: &mut Outcome) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut gone, mut bin) = (vec![], vec![]);
+    for (p, size) in all {
+        let at = real_folder(&p).join(p.file_name().unwrap_or_default()); let r = discard(&p, permanent);
+        if p.exists() { out.failed.push(format!("{}: {}", p.display(), r.err().map_or_else(|| "it is still there".into(), |x| x.to_string()))); continue; }
+        out.size += size; gone.push(p); bin.push(at);
+    }
+    (gone, bin)
+}
+
 /// Recycles (or, only when the person agreed to it, permanently deletes) the given library files.
 pub fn delete(db: &Db, e: &Entry, files: &[MediaFile], what: &str, permanent: bool, tidy: bool) -> Result<Outcome> {
     if files.is_empty() { bail!("There are no files to delete."); } still(db, e.id)?; crate::lines::let_go();
@@ -72,6 +90,7 @@ pub fn delete(db: &Db, e: &Entry, files: &[MediaFile], what: &str, permanent: bo
         let c = db.lock();
         for i in &ids { c.execute("UPDATE files SET missing=1 WHERE id=?1", [i])?; }
     }
+    let went: Vec<_> = files.iter().filter(|f| ids.contains(&f.id)).cloned().collect(); let (a, b) = delete_scenes(scenes(db, e, &went), permanent, &mut out); gone.extend(a); bin.extend(b);
     // Remove folders this emptied, never the shelf folder itself.
     for (d, root) in dirs { clear_empty(d, &root); }
     if out.done > 0 {
@@ -91,7 +110,7 @@ pub fn delete(db: &Db, e: &Entry, files: &[MediaFile], what: &str, permanent: bo
 
 /// Which Sonarrs and Radarrs manage this title.
 pub fn managed(db: &Db, entry: i64, file: &Path) -> Result<Vec<arr::Home>> { match db.entry(entry)? { Some(e) => arr::homes(db, &e, file, |_, _| Ok(())), None => Ok(vec![]) } }
-fn still(db: &Db, entry: i64) -> Result<()> { if crate::moving::busy(db, entry)? { bail!("That title is being moved to another drive. Wait for it or cancel the move first."); } Ok(()) }
+fn still(db: &Db, entry: i64) -> Result<()> { if crate::moving::busy(db, entry)? { bail!("That title is being moved to another drive. Wait for it or cancel the move first."); } if crate::scenes::of(entry) { bail!("A scene of this title is being saved. Try again when that's done."); } Ok(()) }
 
 /// The folder as the Recycle Bin records it, which differs when the path goes through a link or a short name (`RUNNER~1`).
 fn real_folder(file: &Path) -> PathBuf {
@@ -194,6 +213,7 @@ mod tests {
     #[test] fn names() { assert!(valid_name("Episode 1").is_ok()); for b in ["", "a:b", "what?", "dot.", "nul"] { assert!(valid_name(b).is_err(), "{b}"); } }
     /// Uses throwaway files in the temp folder, including a real trip through the Recycle Bin.
     #[test] fn rename_delete_undo() {
+        let _turn = crate::moving::tests::TURN.lock();
         let d = std::env::temp_dir().join(format!("vitrine-ops-{}", std::process::id())); let s = d.join(r"lib\Show (2020)\Season 01"); std::fs::create_dir_all(&s).unwrap();
         for n in ["Show - S01E01 - One.mkv", "Show - S01E01 - One.en.srt", "Show - S01E01 - One 2.srt"] { std::fs::write(s.join(n), n).unwrap(); }
         let db = Db::open(&d.join("v.db")).unwrap(); let t = db.add_tab("TV", "shows").unwrap(); db.add_folder(t, d.join("lib").to_str().unwrap(), 0, "").unwrap(); crate::scan::scan(&db, None, |_| {}).unwrap();
@@ -206,6 +226,12 @@ mod tests {
         assert!(!s.join("Show - S01E01 - One.mkv").exists() && s.join("Show - S01E01 - One 2.srt").exists()); assert!(db.entries(None).unwrap().is_empty());
         undo(&db, db.logs(1).unwrap()[0].id).unwrap(); assert!(s.join("Show - S01E01 - One.mkv").exists());
         crate::scan::scan(&db, None, |_| {}).unwrap(); assert!(db.files(e.id).unwrap()[0].watched);
+        // The scenes saved from an episode go with its last copy, and come back with it. Other scenes stay.
+        let (scene, other) = (s.join("Show - S1 E1 - 0.12-scene.mkv"), s.join("Show - S1 E2 - 0.12-scene.mkv")); for p in [&scene, &other, &s.join("Show - S01E01 - One [720p].mkv")] { std::fs::write(p, "x").unwrap(); }
+        crate::scan::scan(&db, None, |_| {}).unwrap(); let f = db.files(e.id).unwrap(); assert_eq!(f.len(), 2);
+        assert!(scenes(&db, &e, &f[..1]).is_empty()); delete(&db, &e, &f[..1], "Show", false, false).unwrap(); assert!(scene.exists());
+        assert_eq!(scenes(&db, &e, &f[1..]), [(scene.clone(), 1)]); let o = delete(&db, &e, &f[1..], "Show", false, false).unwrap(); assert_eq!((o.done, o.failed.len()), (1, 0)); assert!(!scene.exists() && other.exists());
+        undo(&db, db.logs(1).unwrap()[0].id).unwrap(); assert!(scene.exists() && f[1].path().exists());
         drop(db); let _ = std::fs::remove_dir_all(d);
     }
 }

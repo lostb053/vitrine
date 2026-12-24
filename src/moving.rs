@@ -95,6 +95,7 @@ pub fn plan(db: &Db, entry: i64, from: &str, to: &str) -> Result<Plan> {
     let e = db.entry(entry)?.ok_or_else(|| anyhow!("That title is gone."))?;
     if rows(db)?.iter().any(|r| r.1 == State::Clearing) { recover(db)?; }
     if busy(db, entry)? { bail!("{} is being moved already.", e.title); }
+    if crate::scenes::of(entry) { bail!("A scene of {} is being saved. Move it when that's done.", e.title); }
     let mut folders = db.folders(None)?; folders.iter_mut().for_each(scan::locate); let shown = disks::all(db)?;
     let name = |id: &str| shown.iter().find(|s| s.disk.id == id).map(disks::Shown::name).ok_or_else(|| anyhow!("That drive isn't on a shelf any more."));
     let mut p = Plan { entry, tab: e.tab_id, title: e.title, from: from.into(), from_name: name(from)?, to: to.into(), to_name: name(to)?, ..Default::default() };
@@ -124,7 +125,7 @@ fn gather(db: &Db, folders: &[Folder], f: &Folder, mine: &[&MediaFile], p: &mut 
         Ok(Item { to: into.join(&rel), from, size, mtime, file, rel, target: n })
     };
     for x in mine { let i = item(root.join(&x.rel), Some(x.id))?; seen.insert(low(&i.from)); p.items.push(i); }
-    for x in extras(db, f, mine)? {
+    for x in extras(db, f, mine, &p.title)? {
         if !seen.insert(low(&x)) { continue; }
         let i = item(x, None)?;
         if i.to.exists() { p.left += 1; } else { p.items.push(i); }
@@ -132,13 +133,13 @@ fn gather(db: &Db, folders: &[Folder], f: &Folder, mine: &[&MediaFile], p: &mut 
     Ok(())
 }
 
-/// Files that go along: all of a folder that holds nothing but this title, otherwise those named after its videos.
-fn extras(db: &Db, f: &Folder, mine: &[&MediaFile]) -> Result<Vec<PathBuf>> {
+/// Files that go along: all of a folder that holds nothing but this title, otherwise those named after its videos and the scenes saved from them.
+fn extras(db: &Db, f: &Folder, mine: &[&MediaFile], title: &str) -> Result<Vec<PathBuf>> {
     let root = Path::new(&f.path); let (mut out, mut tops) = (vec![], BTreeSet::new());
     let others: Vec<String> = { let c = db.lock(); let mut s = c.prepare("SELECT rel FROM files WHERE folder_id=?1 AND missing=0 AND entry_id!=?2")?; let v = s.query_map([f.id, mine[0].entry_id], |r| r.get(0))?.collect::<Result<_, _>>()?; v };
     let own = |top: &str| { let t = format!("{}\\", top.to_lowercase()); !others.iter().any(|o| o.to_lowercase().starts_with(&t)) };
     for x in mine {
-        match x.rel.split_once('\\') { Some((top, _)) if own(top) => { tops.insert(top.to_string()); } _ => out.extend(ops::sidecars(&x.path())) }
+        match x.rel.split_once('\\') { Some((top, _)) if own(top) => { tops.insert(top.to_string()); } _ => { out.extend(ops::sidecars(&x.path())); out.extend(crate::scenes::beside(&x.path(), title, &crate::player::label(x))); } }
     }
     for t in tops { out.extend(walkdir::WalkDir::new(root.join(t)).follow_links(false).into_iter().flatten().filter(|e| e.file_type().is_file()).map(walkdir::DirEntry::into_path)); }
     Ok(out)
@@ -563,4 +564,4 @@ fn known(db: &Db, p: &Plan) -> Result<bool> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
