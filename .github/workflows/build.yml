@@ -18,7 +18,7 @@ concurrency:
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     defaults:
       run:
         shell: pwsh
@@ -53,10 +53,11 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      # A release is built from scratch, so nothing an earlier run saved can end up in it.
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        if: github.ref_type != 'tag'
         with:
           cache-on-failure: true
-          save-if: ${{ github.ref_type != 'tag' }}
 
       # Likely bugs and slow code fail the build. Unused code only warns, and style is left alone:
       # possible_missing_else is about line breaks, and this code puts several statements on a line.
@@ -84,8 +85,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download --repo lostb053/vitrine --pattern "Vitrine-Setup-*.exe" --dir last
+          gh release download --repo lostb053/vitrine --pattern "Vitrine-Setup-*.exe" --pattern SHA256SUMS.txt --dir last
           if ($LASTEXITCODE) { throw "The last release could not be downloaded." }
+          $setup = Get-Item last\Vitrine-Setup-*.exe
+          $line = "$((Get-FileHash $setup).Hash.ToLower())  $($setup.Name)"
+          if ((Get-Content last\SHA256SUMS.txt) -cnotcontains $line) { throw "The last release does not match its checksum." }
           ./.github/test-installer.ps1 -Setup (Get-Item dist\Vitrine-Setup-*.exe) -Last (Get-Item last\Vitrine-Setup-*.exe) -Exe target\release\vitrine.exe -Picture "$env:RUNNER_TEMP\window.png"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

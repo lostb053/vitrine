@@ -1,5 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-mod arr; mod lines; mod lists; mod next; mod cabinet; mod db; mod details; mod disks; mod meta; mod moving; mod mpv; mod ops; mod order; mod parse; mod player; mod probe; mod ribbon; mod scan; mod scenes; mod screen; mod settings; mod stings; mod track; mod ui; mod update; mod week; mod win; mod worker;
+mod arr; mod lines; mod lists; mod next; mod cabinet; mod db; mod details; mod disks; mod meta; mod moving; mod mpv; mod ops; mod order; mod parse; mod player; mod probe; mod ribbon; mod scan; mod scenes; mod screen; mod secret; mod settings; mod stings; mod track; mod ui; mod update; mod week; mod win; mod worker;
 slint::include_modules!();
 
 use std::io::Write;
@@ -11,7 +11,7 @@ pub fn note(m: &str) {
     #[cfg(debug_assertions)] eprintln!("note: {m}");
     if let Some(p) = ERRORS.get() {
         if std::fs::metadata(p).is_ok_and(|m| m.len() > 2_000_000) { let _ = std::fs::rename(p, p.with_extension("old.log")); }
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) { let _ = writeln!(f, "{} {m}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S")); }
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) { let _ = writeln!(f, "{} {m}", jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H:%M:%S")); }
     }
 }
 

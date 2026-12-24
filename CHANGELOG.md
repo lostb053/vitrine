@@ -2,6 +2,16 @@
 
 What's new in each version, newest first. The text of a release is taken from here.
 
+## 1.2.12
+
+**Better**
+- The Sonarr, Radarr and TMDB keys are now encrypted in your library and in new backups, so only your Windows account can read them. If you move the library to another PC or go back to an older Vitrine, paste the keys again. Backups made before this version still have them readable.
+- Vitrine only talks to Sonarr and Radarr at the address you gave. If one of them points to another machine, the connection test in Settings says so.
+- `ffprobe`, `ffmpeg` and mpv are only looked for in fixed folders.
+- Dates are worked out by a library that is still maintained.
+- Releases are built from scratch every time.
+- The previous installer is checked before it's used to test an update.
+
 ## 1.2.6
 
 **Fixed**

@@ -44,7 +44,7 @@ pub fn time(s: f64) -> String { let m = (s / 60.0).round() as i64; if m <= 0 { S
 /// The first few names, then how many more.
 fn some_names(v: &[&str]) -> String { let s = v.iter().take(6).copied().collect::<Vec<_>>().join(", "); if v.len() > 6 { format!("{s} and {} more", v.len() - 6) } else { s } }
 fn plural(n: i64, w: &str) -> String { format!("{n} {w}{}", if n == 1 { "" } else { "s" }) }
-fn day(t: i64) -> String { chrono::DateTime::from_timestamp(t, 0).map(|d| d.with_timezone(&chrono::Local).format("%-d %b %Y").to_string()).unwrap_or_default() }
+fn day(t: i64) -> String { crate::week::local(t).strftime("%-d %b %Y").to_string() }
 
 pub fn run(paths: Paths) -> Result<()> {
     let db = Db::open(&paths.db())?;
@@ -281,7 +281,7 @@ impl Ui {
     }
     /// What "Continue" plays, and a sentence if something should have come before it.
     fn ahead(&self, d: &Db, files: &[MediaFile]) -> (next::Next, String) {
-        let n = next::next(files, &d.listing(self.entry).unwrap_or_default(), !d.on("skip_specials"), &chrono::Local::now().format("%Y-%m-%d").to_string());
+        let n = next::next(files, &d.listing(self.entry).unwrap_or_default(), !d.on("skip_specials"), &crate::week::local(crate::db::now()).date().to_string());
         let said = n.gap.as_ref().map(|g| next::words(g, &if let next::Gap::Away(_, f) = g { crate::disks::called(d, *f) } else { String::default() })).unwrap_or_default(); (n, said)
     }
     /// "Continue" from anywhere. The title's page already says when an episode is left out; elsewhere it's asked first.
@@ -633,7 +633,7 @@ fn file_info(f: &MediaFile, hide: bool, now: bool) -> FileInfo {
 
 fn test_arr(d: &Db) -> String {
     let v = arr::all(d); if v.is_empty() { return "There's no key yet.".into(); }
-    let said: Vec<String> = v.iter().map(|a| match a.test() { Ok(v) => format!("{} {v} connected", a.name), Err(e) => { note(&format!("{e:#}")); format!("{} did not answer", a.name) } }).collect(); format!("{}.", said.join(", "))
+    let said: Vec<String> = v.iter().map(|a| match a.test() { Ok(v) => format!("{} {v} connected", a.name), Err(e) => { note(&format!("{e:#}")); if e.is::<arr::Elsewhere>() { e.to_string() } else { format!("{} did not answer", a.name) } } }).collect(); format!("{}.", said.join(", "))
 }
 
 /// Backdrop with its left and lower edges dissolved, so it melts into the room instead of ending in a line.
@@ -771,7 +771,7 @@ fn wire_log(app: &App) {
 }
 fn show_log(u: &mut Ui) {
     u.app.set_lines(model(u.cx.db.logs(500).unwrap_or_default().into_iter().map(|l| { let n = l.detail.lines().count(); let first = l.detail.lines().next().unwrap_or("").to_string();
-        LogLine { id: l.id as i32, time: chrono::DateTime::from_timestamp(l.ts, 0).map(|d| d.with_timezone(&chrono::Local).format("%-d %b, %H:%M").to_string()).unwrap_or_default().into(), kind: l.kind.into(), summary: l.summary.into(), detail: if n > 1 { format!("{first}  and {} more", n - 1) } else { first }.into(), size: size(l.size).into(), can_undo: !l.undo.is_empty(), undone: l.undone } }).collect()));
+        LogLine { id: l.id as i32, time: crate::week::local(l.ts).strftime("%-d %b, %H:%M").to_string().into(), kind: l.kind.into(), summary: l.summary.into(), detail: if n > 1 { format!("{first}  and {} more", n - 1) } else { first }.into(), size: size(l.size).into(), can_undo: !l.undo.is_empty(), undone: l.undone } }).collect()));
 }
 
 /// Debug builds only: lets a test script press buttons and take pictures of the window.

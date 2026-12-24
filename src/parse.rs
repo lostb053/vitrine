@@ -44,8 +44,7 @@ pub struct Parsed {
 
 /// Last plausible year in a name. "2049.2017" shares a separator, so matches may overlap; future years are part of the title.
 pub fn year_of(s: &str) -> Option<i32> {
-    use chrono::Datelike;
-    let max = chrono::Utc::now().year() + 2; let (mut at, mut out) = (0, None);
+    let max = i32::from(jiff::ZonedDateTime::now().year()) + 2; let (mut at, mut out) = (0, None);
     while let Some(c) = s.get(at..).and_then(|t| YEAR.captures(t)) { let m = c.get(1).unwrap(); if let Some(y) = m.as_str().parse().ok().filter(|y| *y <= max) { out = Some(y); } at += m.end(); }
     out
 }

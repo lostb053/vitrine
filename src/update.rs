@@ -48,7 +48,7 @@ pub fn ensure_config(db: &Db, p: &Paths) -> Result<()> {
 }
 /// Backs the whole folder up, then starts over.
 pub fn reset_config(db: &Db, p: &Paths) -> Result<PathBuf> {
-    let to = p.backups().join(format!("mpv-config-{}", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+    let to = p.backups().join(format!("mpv-config-{}", jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S")));
     std::fs::create_dir_all(p.backups())?;
     if p.config().exists() { std::fs::rename(p.config(), &to).context("Close the player first, then try again")?; }
     { let c = db.lock(); c.execute("DELETE FROM settings WHERE k LIKE 'mpv.%'", [])?; }
