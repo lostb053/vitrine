@@ -89,6 +89,17 @@ export component Btn inherits Rectangle {
     ta := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
+/// A round, lit play button.
+export component PlayBtn inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    accessible-role: button; accessible-label: label; accessible-action-default => { root.clicked(); }
+    width: 32px; height: 32px; border-radius: 16px; background: pt.has-hover ? T.light.brighter(12%) : T.light;
+    animate background { duration: T.quick; easing: Curve.soft; }
+    Path { x: 12px; y: 9px; width: 11px; height: 14px; viewbox-width: 11; viewbox-height: 14; fill: T.wall; commands: "M 0 0 L 11 7 L 0 14 Z"; }
+    pt := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
 export component Quiet inherits Rectangle {
     in property <string> text;
     in property <bool> on;

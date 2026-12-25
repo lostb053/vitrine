@@ -39,6 +39,7 @@ To update, open **Settings > Updates and backup** and choose **Check for updates
 - Uncertain matches are marked for you to check. A match made by hand is never replaced.
 
 **Playing**
+- The play button above a shelf queues everything on it, in the order you see.
 - Play queues the whole show from where you left off, with films and specials where they came out. Drag one to watch it somewhere else, or use its menu or Ctrl and the arrow keys.
 - When the next episode is missing or on an unplugged drive, Vitrine says so and offers the next one that is there.
 - Every episode is tracked separately. Skipping to the end doesn't count as watching.

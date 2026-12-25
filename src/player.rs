@@ -34,6 +34,17 @@ pub fn queue(files: &[MediaFile], start: Option<i64>, specials: bool) -> (Vec<Me
     (q, at)
 }
 
+/// One title in the player, with what it adds to the queue.
+struct Part { entry: Entry, files: Vec<MediaFile>, queue: Vec<MediaFile> }
+/// Lines titles up one after another, and says where to begin. One title can begin at a file of choice; several go on from what was watched last.
+fn line_up(titles: Vec<(Entry, Vec<MediaFile>)>, start: Option<i64>, specials: bool) -> (Vec<Part>, usize) {
+    let one = titles.len() == 1; let mut at = 0;
+    let parts: Vec<Part> = titles.into_iter().map(|(entry, files)| { let (queue, i) = queue(&files, if one { start } else { None }, specials); at = i; Part { entry, files, queue } }).collect();
+    if !one { at = resume_point(&whole(&parts)); }
+    (parts, at)
+}
+fn whole(parts: &[Part]) -> Vec<MediaFile> { parts.iter().flat_map(|p| p.queue.iter().cloned()).collect() }
+
 /// What was watched last, wholly or in part.
 pub fn latest(q: &[MediaFile]) -> Option<usize> { q.iter().enumerate().filter(|(_, f)| f.last_watched > 0 && (f.watched || f.position > 0.0)).max_by_key(|(i, f)| (f.last_watched, *i)).map(|x| x.0) }
 /// Where "Continue" goes: the half-watched file touched last, else the one after the last watched, else the start.
@@ -51,30 +62,32 @@ struct Asks { thumb: crossbeam_channel::Sender<f64>, scene: crossbeam_channel::S
 #[derive(Debug, Clone, Copy, PartialEq)] pub enum From { Resume, Start, Second(f64) }
 pub enum Signal { Fullscreen(bool), Window(String), Playing, /** Something to say once the player is gone. */ Note(String), /** Show the scene that was saved last. */ Scene, Closed(Option<String>) }
 
-pub struct Player { mpv: Mpv, thumbs: Arc<Mutex<Option<Thumbs>>>, closing: Arc<AtomicBool>, state: Arc<Mutex<State>>, db: Db, /** Its files stay where they are until this is gone. */ _here: crate::moving::Watching }
-struct State { track: Tracker, queue: Vec<MediaFile>, speed: f64, loaded: bool, seen_any: bool, entry: i64, error: Option<String>, /** A file only opened to hear one line again keeps its place. */ visit: Option<i64> }
+pub struct Player { mpv: Mpv, thumbs: Arc<Mutex<Option<Thumbs>>>, closing: Arc<AtomicBool>, state: Arc<Mutex<State>>, db: Db, /** Its files stay where they are until this is gone. */ _here: Vec<crate::moving::Watching> }
+struct State { track: Tracker, queue: Vec<MediaFile>, speed: f64, loaded: bool, seen_any: bool, error: Option<String>, /** A file only opened to hear one line again keeps its place. */ visit: Option<i64> }
 
 pub struct Setup<'a> { pub exe: &'a Path, pub config: &'a Path, pub cache: &'a Path, pub wid: isize, pub extra: Vec<String>, /** The app itself is full screen. */ pub full: bool }
 
 impl Player {
-    pub fn play(db: &Db, set: Setup, entry: &Entry, start: Option<i64>, from: From, signal: impl Fn(Signal) + Send + Sync + 'static) -> Result<Self> {
-        let here = crate::moving::watching(entry.id); let files = db.files(entry.id)?;
-        if let Some(f) = files.iter().find(|f| Some(f.id) == start) { if !f.online { bail!("The drive with this file is not connected."); } }
-        let (q, at) = queue(&files, start, !db.on("skip_specials"));
+    /// Plays one title, or several in a row.
+    pub fn play(db: &Db, set: Setup, titles: Vec<Entry>, start: Option<i64>, from: From, signal: impl Fn(Signal) + Send + Sync + 'static) -> Result<Self> {
+        let here = titles.iter().map(|e| crate::moving::watching(e.id)).collect();
+        let titles = titles.into_iter().map(|e| { let f = db.files(e.id)?; Ok((e, f)) }).collect::<Result<Vec<_>>>()?;
+        if titles.iter().flat_map(|t| &t.1).any(|f| Some(f.id) == start && !f.online) { bail!("The drive with this file is not connected."); }
+        let (parts, at) = line_up(titles, start, !db.on("skip_specials")); let q = whole(&parts);
         if q.is_empty() { bail!("Nothing to play. The drive may not be connected."); }
-        let state = Arc::new(Mutex::new(State { track: Tracker::new(db.num("threshold") / 100.0), queue: q.clone(), speed: 1.0, loaded: false, seen_any: false, entry: entry.id, error: None, visit: matches!(from, From::Second(_)).then_some(q[at].id) }));
+        let state = Arc::new(Mutex::new(State { track: Tracker::new(db.num("threshold") / 100.0), queue: q.clone(), speed: 1.0, loaded: false, seen_any: false, error: None, visit: matches!(from, From::Second(_)).then_some(q[at].id) }));
         let closing = Arc::new(AtomicBool::new(false));
         let thumbs: Arc<Mutex<Option<Thumbs>>> = Arc::default();
         let (thumb, rx) = crossbeam_channel::unbounded::<f64>(); let (scene, cuts) = crossbeam_channel::unbounded(); let asks = Asks { thumb, scene };
         let signal = Arc::new(signal);
 
         let (st, d, sg, cl) = (state.clone(), db.clone(), signal.clone(), closing.clone());
-        let mpv = Mpv::start(set.exe, set.config, Some(set.wid), &options(db, &set, entry), move |e| on_event(e, &st, &d, &*sg, &cl, &asks))?;
+        let mpv = Mpv::start(set.exe, set.config, Some(set.wid), &options(db, &set, &parts), move |e| on_event(e, &st, &d, &*sg, &cl, &asks))?;
 
-        mpv.set("user-data/vitrine", overlay(db, entry, &files, &q, set.full)?)?;
-        load(&mpv, entry, &q, at, from)?;
+        mpv.set("user-data/vitrine", overlay(db, &parts, set.full)?)?;
+        load(&mpv, &parts, at, from)?;
 
-        let job = Cutter { mpv: mpv.clone(), db: db.clone(), entry: entry.clone(), queue: q, closing: closing.clone() };
+        let job = Cutter { mpv: mpv.clone(), db: db.clone(), titles: parts.into_iter().map(|p| p.entry).collect(), queue: q, closing: closing.clone() };
         std::thread::spawn(move || while let Ok((a, b)) = cuts.recv() { job.cut(a, b, signal.clone()); });
 
         // Thumbnails are fetched on their own thread; only the newest request matters.
@@ -101,27 +114,33 @@ impl Player {
     }
 }
 /// What mpv is started with besides its config files.
-fn options(db: &Db, set: &Setup, entry: &Entry) -> Vec<String> {
+fn options(db: &Db, set: &Setup, parts: &[Part]) -> Vec<String> {
     let mut extra = set.extra.clone();
     extra.push(format!("--volume={}", db.num("volume").clamp(0.0, 400.0)));
-    if !entry.alang.is_empty() { extra.push(format!("--alang={}", entry.alang)); }
-    if entry.slang == "no" { extra.push("--sid=no".into()); } else if !entry.slang.is_empty() { extra.push(format!("--slang={}", entry.slang)); }
+    // With several titles, the controls set the languages as each one comes up.
+    if let [Part { entry, .. }] = parts {
+        if !entry.alang.is_empty() { extra.push(format!("--alang={}", entry.alang)); }
+        if entry.slang == "no" { extra.push("--sid=no".into()); } else if !entry.slang.is_empty() { extra.push(format!("--slang={}", entry.slang)); }
+    }
     if set.full { extra.push("--fullscreen=yes".into()); }
     if !db.on("autoplay") { extra.push("--keep-open=always".into()); }
     extra
 }
 /// What the controls on the video show: the queue, and how it should look.
-fn overlay(db: &Db, entry: &Entry, files: &[MediaFile], q: &[MediaFile], full: bool) -> Result<Value> {
-    let c = entry.color; let bgr = format!("{:02X}{:02X}{:02X}", c & 255, (c >> 8) & 255, (c >> 16) & 255);
-    let gaps = crate::next::gaps(files, &db.listing(entry.id)?, !db.on("skip_specials"), q);
+fn overlay(db: &Db, parts: &[Part], full: bool) -> Result<Value> {
+    let specials = !db.on("skip_specials"); let mut items = vec![];
+    for p in parts { items.extend(controls(p, &crate::next::gaps(&p.files, &db.listing(p.entry.id)?, specials, &p.queue), if p.entry.kind == "movie" { crate::stings::of(db, p.entry.id) } else { "" })); }
+    Ok(json!({"queue": items, "shelf": parts.len() > 1, "upnext": db.num("upnext"), "autoplay": db.on("autoplay"), "motion": db.on("motion") && crate::win::animations(), "full": full}))
+}
+/// One title's part of the queue, as the controls want it.
+fn controls(p: &Part, gaps: &[Option<crate::next::Gap>], sting: &str) -> Vec<Value> {
+    let (entry, c) = (&p.entry, p.entry.color); let accent = if c == 0 { "BFD68F".into() } else { format!("{:02X}{:02X}{:02X}", c & 255, (c >> 8) & 255, (c >> 16) & 255) };
     let left = |g: &Option<crate::next::Gap>| match g { Some(crate::next::Gap::Missing(c, _)) => format!("{c} missing"), Some(crate::next::Gap::Away(c, _)) => format!("{c} unplugged"), None => String::default() };
-    let sting = |f: &MediaFile| if f.kind == "movie" && entry.kind == "movie" { crate::stings::of(db, entry.id) } else { "" };
-    let items: Vec<Value> = q.iter().zip(&gaps).map(|(f, g)| json!({"gap": left(g), "sting": sting(f), "label": label(f), "title": if f.title.is_empty() && f.kind != "episode" { stem(f) } else { f.title.clone() }, "show": entry.title, "season": f.season.unwrap_or(-1), "dur": f.duration, "watched": f.watched})).collect();
-    Ok(json!({"queue": items, "accent": if c == 0 { "BFD68F".into() } else { bgr }, "upnext": db.num("upnext"), "autoplay": db.on("autoplay"), "motion": db.on("motion") && crate::win::animations(), "full": full}))
+    p.queue.iter().zip(gaps).map(|(f, g)| json!({"entry": entry.id, "accent": accent, "alang": entry.alang, "slang": entry.slang, "gap": left(g), "sting": if f.kind == "movie" { sting } else { "" }, "label": label(f), "title": if f.title.is_empty() && f.kind != "episode" { stem(f) } else { f.title.clone() }, "show": entry.title, "season": f.season.unwrap_or(-1), "dur": f.duration, "watched": f.watched})).collect()
 }
 /// Lines the files up in mpv and starts at one of them.
-fn load(mpv: &Mpv, entry: &Entry, q: &[MediaFile], at: usize, from: From) -> Result<()> {
-    for (i, f) in q.iter().enumerate() {
+fn load(mpv: &Mpv, parts: &[Part], at: usize, from: From) -> Result<()> {
+    for (i, (entry, f)) in parts.iter().flat_map(|p| p.queue.iter().map(|f| (&p.entry, f))).enumerate() {
         let mut o = serde_json::Map::new();
         o.insert("force-media-title".into(), json!(format!("{} \u{2013} {}", entry.title, label(f))));
         // A line is easier to follow with a breath before it.
@@ -153,7 +172,8 @@ fn react(e: Event, s: &mut State, db: &Db, closing: &AtomicBool, asks: &Asks) ->
             Some(k) if k.starts_with("vitrine-scene") => return on_scene(&a, asks),
             Some("vitrine-lang") => if let (Some(k), Some(l)) = (a.get(1), a.get(2)) {
                 let col = if k == "audio" { "alang" } else { "slang" };
-                let _ = db.lock().execute(&format!("UPDATE entries SET {col}=?2 WHERE id=?1"), rusqlite::params![s.entry, l]);
+                let now = s.track.current(); let title = s.queue.iter().find(|f| Some(f.id) == now).or_else(|| s.queue.first()).map(|f| f.entry_id);
+                let _ = db.lock().execute(&format!("UPDATE entries SET {col}=?2 WHERE id=?1"), rusqlite::params![title, l]);
             },
             _ => {}
         },
@@ -190,7 +210,7 @@ fn opened(path: &str, s: &mut State, db: &Db) {
 }
 
 /// Hands scenes over to be saved, and tells the player how that goes.
-struct Cutter { mpv: Mpv, db: Db, entry: Entry, queue: Vec<MediaFile>, closing: Arc<AtomicBool> }
+struct Cutter { mpv: Mpv, db: Db, titles: Vec<Entry>, queue: Vec<MediaFile>, closing: Arc<AtomicBool> }
 impl Cutter {
     fn cut(&self, from: f64, to: f64, signal: Arc<impl Fn(Signal) + Send + Sync + 'static>) {
         use crate::scenes::{enqueue, Word}; let (m, closing) = (self.mpv.clone(), self.closing.clone());
@@ -202,12 +222,12 @@ impl Cutter {
         match self.plan(from, to) { Ok(c) => enqueue(c, tell), Err(e) => { crate::note(&format!("saving a scene: {e:#}")); tell(Word::Failed(e.to_string())); } }
     }
     fn plan(&self, from: f64, to: f64) -> Result<crate::scenes::Cut> {
-        let at = self.mpv.get("playlist-pos")?.as_u64().unwrap_or(0) as usize; let Some(f) = self.queue.get(at) else { bail!("Nothing is playing.") };
+        let at = self.mpv.get("playlist-pos")?.as_u64().unwrap_or(0) as usize; let Some((f, entry)) = self.queue.get(at).and_then(|f| Some((f, self.titles.iter().find(|e| e.id == f.entry_id)?))) else { bail!("Nothing is playing.") };
         use crate::scenes::{ffmpeg, name, room, tracks, Cut};
-        if crate::moving::busy(&self.db, self.entry.id)? { bail!("This title is being moved. Save the scene when that's done."); }
+        if crate::moving::busy(&self.db, entry.id)? { bail!("This title is being moved. Save the scene when that's done."); }
         let (exe, file) = (ffmpeg(&self.db)?, f.path()); let length = self.mpv.get("duration")?.as_f64().unwrap_or(0.0);
         room(&file, (to - from) / length.max(1.0), crate::disks::of(&file.to_string_lossy()))?;
-        Ok(Cut { exe, probe: crate::probe::ffprobe(&self.db), db: self.db.clone(), entry: self.entry.id, from, to, name: name(&self.entry.title, &label(f), from), audio: tracks(&self.mpv, "audio")?, subs: tracks(&self.mpv, "sub")?, _here: crate::moving::watching(self.entry.id), file })
+        Ok(Cut { exe, probe: crate::probe::ffprobe(&self.db), db: self.db.clone(), entry: entry.id, from, to, name: name(&entry.title, &label(f), from), audio: tracks(&self.mpv, "audio")?, subs: tracks(&self.mpv, "sub")?, _here: crate::moving::watching(entry.id), file })
     }
 }
 
@@ -267,6 +287,20 @@ mod tests {
         let (q, at) = queue(&v, None, false); assert_eq!((q.iter().map(|f| f.id).collect::<Vec<_>>(), at), (vec![1, 2, 4, 3], 2));
     }
     #[test] fn half_watched_wins() { let mut v = vec![f(1, 1, 1, true, ""), f(2, 1, 2, false, ""), f(3, 1, 3, false, "")]; v[2].position = 60.0; v[2].last_watched = 99; assert_eq!(queue(&v, None, false).1, 2); }
+    #[test] fn a_shelf_plays_in_a_row() {
+        let film = |id: i64, seen: i64| (Entry { id, kind: "movie".into(), title: format!("Film {id}"), color: 0x112233, ..Default::default() }, vec![MediaFile { id: id * 10, entry_id: id, kind: "movie".into(), online: true, watched: seen > 0, last_watched: seen, ..Default::default() }]);
+        let show = |online: bool| (Entry { id: 2, kind: "show".into(), ..Default::default() }, vec![f(21, 1, 1, false, ""), MediaFile { online, ..f(22, 1, 2, false, "") }, f(23, 0, 1, false, "")]);
+        let ids = |p: &[Part]| whole(p).iter().map(|f| f.id).collect::<Vec<_>>();
+        // The order of the shelf stays, a show brings all its episodes, and what is unplugged is left out.
+        let (p, at) = line_up(vec![film(3, 0), show(true), film(1, 0)], None, false); assert_eq!((ids(&p), at), (vec![30, 21, 22, 10], 0));
+        let (p, _) = line_up(vec![film(3, 0), show(false), film(1, 0)], None, false); assert_eq!(ids(&p), [30, 21, 10]);
+        // It goes on after what was watched last, over the end if need be, and from what was left half way.
+        assert_eq!(line_up(vec![film(3, 5), show(true), film(1, 0)], None, false).1, 1); assert_eq!(line_up(vec![film(3, 0), show(true), film(1, 9)], None, false).1, 0);
+        let mut half = vec![film(3, 5), show(true), film(1, 0)]; half[1].1[1].position = 60.0; half[1].1[1].last_watched = 8; assert_eq!(line_up(half, None, false).1, 2);
+        // One title still begins where it's told to.
+        assert_eq!(line_up(vec![show(true)], Some(22), false).1, 1);
+        let c = controls(&p[0], &[None], "after"); assert_eq!((c[0]["entry"].as_i64(), c[0]["accent"].as_str(), c[0]["show"].as_str(), c[0]["sting"].as_str()), (Some(3), Some("332211"), Some("Film 3"), Some("after")));
+    }
     #[test] fn film_goes_after_last_aired_season() {
         let film = MediaFile { id: 9, kind: "movie".into(), year: Some(2020), online: true, ..Default::default() };
         let v = vec![f(1, 1, 1, false, "2018-01-01"), f(2, 2, 1, false, "2020-03-01"), f(3, 3, 1, false, "2022-01-01"), film.clone()];

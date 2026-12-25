@@ -1,4 +1,4 @@
-import { T, Curve, Btn, Quiet, Label, Data, Title, Segments, Field, Toggle, WinBtns, Grip } from "kit.slint";
+import { T, Curve, Btn, Quiet, Label, Data, Title, Segments, Field, Toggle, WinBtns, Grip, PlayBtn } from "kit.slint";
 import { Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine, MenuItem, OrderPiece, OrderTick } from "types.slint";
 import { ShelfView } from "shelf.slint";
 import { InfoView } from "info.slint";
@@ -74,7 +74,7 @@ export component App inherits Window {
     in-out property <string> query <=> search.text;
 
     callback pick-tab(int); callback open(int); callback hover(int); callback need(int); callback set-sort(int); callback flip-desc(); callback set-view(bool); callback set-spine-by(int); callback searched(string);
-    callback surprise(); callback review(); callback scan(); callback empty-act(); callback key(string) -> bool;
+    callback play-shelf(); callback surprise(); callback review(); callback scan(); callback empty-act(); callback key(string) -> bool;
     callback play(int); callback play-start(); callback pick-season(int); callback toggle-file(int, bool); callback toggle-season(int, bool); callback toggle-all(bool);
     callback fix-match(); callback pick-poster(); callback reveal(); callback rename-file(int); callback remove-file(int); callback remove-season(int); callback remove-entry();
     callback open-settings(); callback pick-section(int); callback change(string, string); callback act(string);
@@ -135,13 +135,15 @@ export component App inherits Window {
                     VerticalLayout { alignment: center; Quiet { text: "Settings"; clicked => { root.open-settings(); } } }
                 }
                 HorizontalLayout { height: 44px; padding-left: 40px; padding-right: 32px; spacing: 8px;
+                    // "Continue" is no shelf: its titles would each start over.
+                    if root.total > 0 && (root.tab > 0 || root.query != ""): VerticalLayout { alignment: center; PlayBtn { label: "Play this shelf"; clicked => { root.play-shelf(); } } }
                     Data { text: root.total == 0 ? "" : root.total == 1 ? "1 title" : root.total + " titles"; vertical-alignment: center; }
                     Rectangle { width: 6px; }
-                    VerticalLayout { alignment: center; Quiet { text: "Sorted by " + root.sorts[root.sort].to-lowercase(); on: sort-menu.visible; clicked => { sort-menu.visible = !sort-menu.visible; } } }
+                    VerticalLayout { alignment: center; Quiet { text: (root.width < 1160px ? "By " : "Sorted by ") + root.sorts[root.sort].to-lowercase(); on: sort-menu.visible; clicked => { sort-menu.visible = !sort-menu.visible; } } }
                     VerticalLayout { alignment: center; Quiet { text: root.desc ? "↓" : "↑"; clicked => { root.flip-desc(); } } }
                     Rectangle { horizontal-stretch: 1; }
                     // "I have ... minutes"
-                    Data { text: root.have < 5 ? "I have all the time" : "I have " + round(root.have) + " minutes"; vertical-alignment: center; color: root.have < 5 ? T.dim : T.ink; }
+                    Data { text: root.have < 5 ? "I have all the time" : "I have " + round(root.have) + (root.width < 1160px ? " min" : " minutes"); vertical-alignment: center; color: root.have < 5 ? T.dim : T.ink; }
                     Rectangle { min-width: 48px; preferred-width: 170px; max-width: 170px; // shorter when the row is full
                         track := Rectangle { height: 3px; border-radius: 1px; background: T.line; Rectangle { x: 0; width: parent.width * min(1, root.have / 180); background: T.light; } }
                         Rectangle { x: (parent.width - 14px) * min(1, root.have / 180); width: 14px; height: 14px; border-radius: 7px; background: T.ink; }
@@ -180,7 +182,7 @@ export component App inherits Window {
                 Text { text: root.empty-text; font-family: T.text; font-size: 15px; color: T.dim; wrap: word-wrap; horizontal-alignment: center; }
                 HorizontalLayout { alignment: center; if root.empty-action != "": Btn { text: root.empty-action; primary: true; height: 42px; clicked => { root.empty-act(); } } } }
             if sort-menu.visible: TouchArea { clicked => { sort-menu.visible = false; } }
-            sort-menu := Menu { visible: false; x: 100px; y: 106px; options: root.sorts; current: root.sort; picked(i) => { self.visible = false; root.set-sort(i); } }
+            sort-menu := Menu { visible: false; x: 140px; y: 106px; options: root.sorts; current: root.sort; picked(i) => { self.visible = false; root.set-sort(i); } }
         }
         if root.page == "info": InfoView { info: root.info; seasons: root.seasons; films: root.films; ribbon: root.ribbon; season: root.season; deep: root.deep; specs: root.specs; paths: root.paths; deepen => { root.deep = !root.deep; root.deepen(); } show-file(i) => { root.show-file(i); }
             order: root.order; order-held: root.order-held; order-width: root.order-width; order-cursor: root.order-cursor; order-cursor-x: root.order-cursor-x; order-moves: root.order-moves; order-where: root.order-where;
