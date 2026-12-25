@@ -80,6 +80,28 @@ end
 
 -- queue / chapters ------------------------------------------------------
 local function item(i) return data.queue[(i or p.idx) + 1] end
+local title, base -- whose languages are set, and the ones from the settings
+local function take(v)
+  if type(v) ~= 'table' or not v.queue then return end
+  data = v; dirty = true
+end
+-- A shelf has many titles, each with its own languages. A track picked for one means nothing to the next.
+mp.add_hook('on_load', 50, function()
+  if #data.queue == 0 then take(mp.get_property_native('user-data/vitrine')) end
+  local q = item(mp.get_property_number('playlist-pos', 0))
+  if not data.shelf or not q or q.entry == title then return end
+  base = base or { alang = mp.get_property('alang'), slang = mp.get_property('slang'), sid = mp.get_property('options/sid') }
+  title = q.entry
+  mp.set_property('aid', 'auto'); mp.set_property('alang', q.alang ~= '' and q.alang or base.alang)
+  mp.set_property('sid', q.slang == 'no' and 'no' or q.slang ~= '' and 'auto' or base.sid)
+  mp.set_property('slang', q.slang ~= '' and q.slang ~= 'no' and q.slang or base.slang)
+end)
+-- Keeps a choice of language for the title it was made for.
+local function remember(kind, lang)
+  local now = item()
+  for _, q in ipairs(data.queue) do if now and q.entry == now.entry then q[kind == 'audio' and 'alang' or 'slang'] = lang end end
+  mp.commandv('script-message', 'vitrine-lang', kind, lang)
+end
 local function current_chapter()
   local c, e
   for i, ch in ipairs(p.chapters) do if ch.time <= p.pos + .05 then c, e = ch, p.chapters[i + 1] end end
@@ -181,7 +203,7 @@ local LANG = { eng = 'English', en = 'English', jpn = 'Japanese', ja = 'Japanese
 local function rows()
   local r = {}
   if menu == 'audio' or menu == 'sub' then
-    if menu == 'sub' then r[1] = { 'Off', '', not mp.get_property_number('sid'), function() mp.set_property('sid', 'no'); mp.commandv('script-message', 'vitrine-lang', 'sub', 'no') end } end
+    if menu == 'sub' then r[1] = { 'Off', '', not mp.get_property_number('sid'), function() mp.set_property('sid', 'no'); remember('sub', 'no') end } end
     for _, t in ipairs(p.tracks) do if t.type == menu then
       local d = {}
       if t.title and t.title ~= '' then d[#d + 1] = t.title end
@@ -189,7 +211,7 @@ local function rows()
       if t.codec then d[#d + 1] = t.codec:upper():gsub('HDMV_PGS_SUBTITLE', 'PGS'):gsub('SUBRIP', 'SRT') end
       r[#r + 1] = { LANG[t.lang or ''] or t.lang or ('Track ' .. t.id), table.concat(d, ' · '), t.selected, function()
         mp.set_property(menu == 'audio' and 'aid' or 'sid', t.id)
-        if t.lang then mp.commandv('script-message', 'vitrine-lang', menu, t.lang) end
+        if t.lang then remember(menu, t.lang) end
       end }
     end end
   elseif menu == 'speed' then
@@ -198,7 +220,8 @@ local function rows()
     local cur = current_chapter()
     for i, c in ipairs(p.chapters) do r[#r + 1] = { (c.title and c.title ~= '') and c.title or ('Chapter ' .. i), hms(c.time), c == cur, function() mp.commandv('seek', c.time, 'absolute+exact') end } end
   elseif menu == 'episodes' then
-    for i, q in ipairs(data.queue) do r[#r + 1] = { q.label, q.title, i - 1 == p.idx, function() mp.set_property_number('playlist-pos', i - 1) end, q.watched } end
+    local function name(q) return not data.shelf and q.title or q.season < 0 and q.show or q.show .. (q.title ~= '' and '  ·  ' .. q.title or '') end
+    for i, q in ipairs(data.queue) do r[#r + 1] = { q.label, name(q), i - 1 == p.idx, function() mp.set_property_number('playlist-pos', i - 1) end, q.watched } end
   end
   return r
 end
@@ -215,7 +238,7 @@ local function draw_menu()
   local r, page = rows(), menu_page()
   scroll = math.max(0, math.min(scroll, #r - page))
   local n = math.min(page, math.max(#r, 1))
-  local w = menu == 'episodes' and 400 or 320
+  local w = menu == 'episodes' and (data.shelf and 560 or 400) or 320
   local x2, y2 = W - 28, H - 118
   local x1, y1 = x2 - w, y2 - n * 44 - 52
   add({ x1, y1, x2, y2 }, function() end)
@@ -229,7 +252,7 @@ local function draw_menu()
     if e[3] then box(x1 + 8, y + 9, x1 + 11, y + 33, accent, 1, 1) end
     local label_w = menu == 'episodes' and 82 or 0
     text(x1 + 22, y + 21, 4, 18, clip(e[1], 26), e[3] and accent or (e[5] and DIM or INK))
-    if label_w > 0 then text(x1 + 22 + label_w, y + 21, 4, 17, clip(e[2], 31), e[5] and DIM or INK, .9)
+    if label_w > 0 then text(x1 + 22 + label_w, y + 21, 4, 17, clip(e[2], data.shelf and 50 or 31), e[5] and DIM or INK, .9)
     else text(x2 - 22, y + 21, 6, 15, clip(e[2], 24), DIM) end
   end
   if #r > page then
@@ -344,7 +367,9 @@ local function draw()
     box(b[1], b[2], b[3], b[4], WALL, .92, 14)
     box(b[1], b[4] - 3, b[1] + (b[3] - b[1]) * math.max(0, 1 - left / math.max(data.upnext, 1)), b[4], accent, 1)
     text(b[1] + 20, b[2] + 24, 4, 15, 'Next: ' .. nxt.label .. ((nxt.gap or '') ~= '' and '  ·  ' .. nxt.gap or ''), DIM)
-    text(b[1] + 20, b[2] + 52, 4, 21, clip(nxt.title ~= '' and nxt.title or nxt.label, 30), o and accent or INK, 1, DISPLAY)
+    local name = nxt.title ~= '' and nxt.title or nxt.label
+    if q and nxt.entry ~= q.entry then name = nxt.show end
+    text(b[1] + 20, b[2] + 52, 4, 21, clip(name, 30), o and accent or INK, 1, DISPLAY)
     if add({ b[3] - 34, b[2] + 4, b[3] - 6, b[2] + 32 }, function() skipped_card = p.idx end) then box(b[3] - 34, b[2] + 4, b[3] - 6, b[2] + 32, INK, .14, 14) end
     text(b[3] - 20, b[2] + 17, 5, 20, '×', INK)
   end
@@ -402,10 +427,11 @@ local function draw()
   else hide_thumb() end
 
   -- season ribbon: the queue near the current episode, sized by runtime
-  if #data.queue > 1 and q then
-    local from, to = p.idx, p.idx
-    while data.queue[from] and data.queue[from].season == q.season do from = from - 1 end
-    while data.queue[to + 2] and data.queue[to + 2].season == q.season do to = to + 1 end
+  local from, to = p.idx, p.idx
+  local function near(e) return e and q and e.season == q.season and e.entry == q.entry end
+  while near(data.queue[from]) do from = from - 1 end
+  while near(data.queue[to + 2]) do to = to + 1 end
+  if q and #data.queue > 1 and (to > from or not data.shelf) then
     local total = 0
     for i = from, to do total = total + math.max(60, data.queue[i + 1].dur or 60) end
     local x, ry = x1, H - 16
@@ -433,7 +459,7 @@ local function draw()
   text(318, cy, 4, 18, hms(p.pos) .. '  /  ' .. hms(p.dur), INK)
   icon('full', W - 48, cy, function() mp.commandv('cycle', 'fullscreen') end, .85)
   local x = W - 78
-  if #data.queue > 1 then x = chip(x, cy, 'Episodes', function() open('episodes') end, menu == 'episodes') end
+  if #data.queue > 1 then x = chip(x, cy, data.shelf and 'Queue' or 'Episodes', function() open('episodes') end, menu == 'episodes') end
   if #p.chapters > 1 then x = chip(x, cy, 'Chapters', function() open('chapters') end, menu == 'chapters') end
   x = chip(x, cy, 'Subtitles', function() open('sub') end, menu == 'sub')
   x = chip(x, cy, 'Audio', function() open('audio') end, menu == 'audio')
@@ -490,14 +516,11 @@ obs('pause', 'bool', function(v) p.pause = v; last_move = mp.get_time() end)
 obs('volume', 'number', function(v) p.vol = v or 0; last_move = mp.get_time() end)
 obs('mute', 'bool', function(v) p.mute = v end)
 obs('speed', 'number', function(v) p.speed = v or 1 end)
-obs('playlist-pos', 'number', function(v) p.idx = v or 0; menu = nil; last_ask = -1; hide_thumb(); thumb = nil; last_move = mp.get_time() end)
+obs('playlist-pos', 'number', function(v) p.idx = v or 0; accent = (item() or {}).accent or GLASS; menu = nil; last_ask = -1; hide_thumb(); thumb = nil; last_move = mp.get_time() end)
 obs('chapter-list', 'native', function(v) p.chapters = v or {} end)
 obs('track-list', 'native', function(v) p.tracks = v or {} end)
 obs('demuxer-cache-time', 'number', function(v) p.cache = v or 0 end)
-mp.observe_property('user-data/vitrine', 'native', function(_, v)
-  if type(v) ~= 'table' or not v.queue then return end
-  data = v; accent = v.accent or GLASS; dirty = true
-end)
+mp.observe_property('user-data/vitrine', 'native', function(_, v) take(v); accent = (item() or {}).accent or GLASS end)
 mp.register_script_message('vitrine-thumb-ready', function(w, h, file) thumb = { w = tonumber(w), h = tonumber(h), file = file }; dirty = true end)
 
 local click

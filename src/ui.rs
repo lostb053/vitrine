@@ -295,17 +295,28 @@ impl Ui {
     }
     fn play(&mut self, file: Option<i64>, from_start: bool) { self.play_at(file, if from_start { player::From::Start } else { player::From::Resume }); }
     fn play_at(&mut self, file: Option<i64>, from: player::From) {
-        if self.player.is_some() || self.app.get_playing() { return; }
         let d = self.db(); let Ok(Some(e)) = d.entry(self.entry) else { return };
+        // "Play from start" restarts at the first file rather than the resume point.
+        let first = if from == player::From::Start && file.is_none() { player::queue(&d.files(e.id).unwrap_or_default(), None, false).0.first().map(|f| f.id) } else { file };
+        self.start(vec![e], first, from);
+    }
+    /// Queues every title on the shelf, in the order it shows them.
+    fn play_shelf(&mut self) {
+        let by: HashMap<i64, &Entry> = self.entries.iter().map(|e| (e.id, e)).collect();
+        let v: Vec<Entry> = self.order.iter().filter_map(|i| by.get(i)).filter(|e| e.online).map(|e| (*e).clone()).collect();
+        if v.is_empty() { self.say("Nothing to play. The drive may not be connected."); return; }
+        self.start(v, None, player::From::Resume);
+    }
+    fn start(&mut self, titles: Vec<Entry>, first: Option<i64>, from: player::From) {
+        if self.player.is_some() || self.app.get_playing() { return; }
+        let d = self.db();
         let r = (|| -> Result<_> { let exe = update::mpv_exe(&d, &self.cx.paths)?; update::ensure_config(&d, &self.cx.paths)?;
             let host = match self.host { Some(h) => h, None => { let p = win::slint_hwnd(self.app.window()).ok_or_else(|| anyhow::anyhow!("no window handle"))?; win::create_host(p)? } }; Ok((exe, host)) })();
         let Some((exe, host)) = self.ok(r) else { return };
         self.host = Some(host); self.app.set_playing(true); win::show_host(true); crate::lines::let_go();
-        // "Play from start" restarts at the first file rather than the resume point.
-        let first = if from == player::From::Start && file.is_none() { player::queue(&d.files(e.id).unwrap_or_default(), None, false).0.first().map(|f| f.id) } else { file };
         let paths = self.cx.paths.clone(); let full = self.app.get_full();
         std::thread::spawn(move || {
-            let r = Player::play(&d, player::Setup { exe: &exe, config: &paths.config(), cache: &paths.cache(), wid: host, extra: vec![], full }, &e, first, from, |s| later(move |u| u.heard(s)));
+            let r = Player::play(&d, player::Setup { exe: &exe, config: &paths.config(), cache: &paths.cache(), wid: host, extra: vec![], full }, titles, first, from, |s| later(move |u| u.heard(s)));
             later(move |u| match r { Ok(p) => { if u.app.get_playing() { u.player = Some(Arc::new(p)); win::focus_player(); u.match_screen(); } else { std::thread::spawn(move || p.close()); } } Err(e) => { note(&format!("play: {e:#}")); u.stop(Some(e.to_string())); } });
         });
     }
@@ -706,6 +717,7 @@ fn wire_shelf(app: &App) {
         let v: Vec<i64> = u.order.iter().copied().filter(|i| u.entries.iter().any(|e| e.id == *i && e.online && e.watched < e.count && (have < 5.0 || (e.shortest_left > 0.0 && e.shortest_left / 60.0 <= have as f64)))).collect();
         if v.is_empty() { u.say("Nothing unwatched fits."); return; }
         u.seed = u.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); let i = v[(u.seed >> 33) as usize % v.len()]; u.open(i); }); });
+    app.on_play_shelf(|| { ui(Ui::play_shelf); });
     app.on_review(|| { ui(|u| { u.tab = REVIEW; u.query.clear(); u.app.set_query("".into()); u.reload(); }); });
     app.on_scan(|| { ui(|u| { let _ = u.cx.jobs.send(Job::Scan); }); });
     app.on_empty_act(|| { ui(|u| {
@@ -804,7 +816,7 @@ fn drive_view(x: &App, g: &dyn Fn(usize) -> String, n: i32, l: &str) -> bool {
         "size" => x.window().set_size(slint::LogicalSize::new(n as f32, g(2).parse().unwrap_or(800.0))), "pos" => x.window().set_position(slint::PhysicalPosition::new(n, 40)),
         "win" => x.invoke_win_act(g(1).into()), "deep" => { x.set_deep(n == 1); x.invoke_deepen(); }
         "tab" => x.invoke_pick_tab(n), "open" => { ui(|u| if let Some(i) = u.entries.iter().find(|e| e.title.starts_with(&l[5..])).map(|e| e.id) { u.open(i); }); }
-        "hover" => x.invoke_hover(n), "act0" => x.invoke_empty_act(), "play" => x.invoke_play(n), "season" => x.invoke_pick_season(n), "page" => x.set_page(g(1).into()), "settings" => { x.set_section(n); x.invoke_open_settings(); } "log" => x.invoke_open_log(), "drives" => x.invoke_open_drives(), "week" => x.invoke_open_week(), "lines" => x.invoke_open_lines(), "view" => x.invoke_set_view(n == 1), "have" => x.set_have(n as f32),
+        "hover" => x.invoke_hover(n), "act0" => x.invoke_empty_act(), "play" => x.invoke_play(n), "play-shelf" => x.invoke_play_shelf(), "season" => x.invoke_pick_season(n), "page" => x.set_page(g(1).into()), "settings" => { x.set_section(n); x.invoke_open_settings(); } "log" => x.invoke_open_log(), "drives" => x.invoke_open_drives(), "week" => x.invoke_open_week(), "lines" => x.invoke_open_lines(), "view" => x.invoke_set_view(n == 1), "have" => x.set_have(n as f32),
         _ => return false,
     }
     true

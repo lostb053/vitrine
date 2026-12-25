@@ -2,6 +2,11 @@
 
 What's new in each version, newest first. The text of a release is taken from here.
 
+## 1.4.0
+
+**New**
+- **Play a shelf.** The round play button above a shelf queues everything on it, in the order you see, with all episodes of every show. It goes on from what you watched last on that shelf. After a search, it plays what was found. Titles on unplugged drives are left out, and each title keeps its own audio and subtitle languages.
+
 ## 1.3.0
 
 **New**
