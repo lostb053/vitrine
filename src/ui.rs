@@ -300,14 +300,17 @@ impl Ui {
         let first = if from == player::From::Start && file.is_none() { player::queue(&d.files(e.id).unwrap_or_default(), None, false).0.first().map(|f| f.id) } else { file };
         self.start(vec![e], first, from);
     }
-    /// Queues every title on the shelf, in the order it shows them.
+    /// Queues every title on the shelf, in the order it shows them, and goes on where that shelf was left.
     fn play_shelf(&mut self) {
         let by: HashMap<i64, &Entry> = self.entries.iter().map(|e| (e.id, e)).collect();
         let v: Vec<Entry> = self.order.iter().filter_map(|i| by.get(i)).filter(|e| e.online).map(|e| (*e).clone()).collect();
         if v.is_empty() { self.say("Nothing to play. The drive may not be connected."); return; }
-        self.start(v, None, player::From::Resume);
+        // What a search found isn't a shelf, so nothing is remembered about it.
+        let shelf = (self.tab > 0 && parse::key(&self.query).is_empty()).then(|| run::Shelf { tab: self.tab, titles: self.order.clone() });
+        self.launch(v, None, player::From::Resume, shelf);
     }
-    fn start(&mut self, titles: Vec<Entry>, first: Option<i64>, from: player::From) {
+    fn start(&mut self, titles: Vec<Entry>, first: Option<i64>, from: player::From) { self.launch(titles, first, from, None); }
+    fn launch(&mut self, titles: Vec<Entry>, first: Option<i64>, from: player::From, shelf: Option<run::Shelf>) {
         if self.player.is_some() || self.app.get_playing() { return; }
         let d = self.db();
         let r = (|| -> Result<_> { let exe = update::mpv_exe(&d, &self.cx.paths)?; update::ensure_config(&d, &self.cx.paths)?;
@@ -316,7 +319,7 @@ impl Ui {
         self.host = Some(host); self.app.set_playing(true); win::show_host(true); crate::lines::let_go();
         let paths = self.cx.paths.clone(); let full = self.app.get_full();
         std::thread::spawn(move || {
-            let r = Player::play(&d, player::Setup { exe: &exe, config: &paths.config(), cache: &paths.cache(), wid: host, extra: vec![], full }, titles, first, from, |s| later(move |u| u.heard(s)));
+            let r = Player::play(&d, player::Setup { exe: &exe, config: &paths.config(), cache: &paths.cache(), wid: host, extra: vec![], full, shelf }, titles, first, from, |s| later(move |u| u.heard(s)));
             later(move |u| match r { Ok(p) => { if u.app.get_playing() { u.player = Some(Arc::new(p)); win::focus_player(); u.match_screen(); } else { std::thread::spawn(move || p.close()); } } Err(e) => { note(&format!("play: {e:#}")); u.stop(Some(e.to_string())); } });
         });
     }
@@ -498,12 +501,12 @@ impl Ui {
         let (t, y) = (self.app.get_dlg_input().trim().to_string(), self.app.get_dlg_input2().trim().parse().ok()); if t.is_empty() { return; }
         self.search_no += 1; let n = self.search_no; self.app.set_searching(true); self.app.set_found(ModelRc::default()); let d = self.db();
         std::thread::spawn(move || {
-            let mut v = meta::search(&d, &t, y, &e.kind, true); v.truncate(20);
+            let mut v = meta::search_all(&d, &t, y, &e.kind); v.truncate(20);
             later(move |u| { if u.search_no == n { u.app.set_searching(false); u.found.clone_from(&v); u.show_found(HashMap::new()); } });
         });
     }
     fn show_found(&mut self, img: HashMap<usize, Image>) {
-        self.app.set_found(model(self.found.iter().enumerate().map(|(i, c)| Found { index: i as i32, title: c.title.as_str().into(), year: c.year.map(|y| y.to_string()).unwrap_or_default().into(), provider: c.provider.as_str().into(), plot: c.plot.replace('\n', " ").into(), poster: img.get(&i).cloned().unwrap_or_default() }).collect()));
+        self.app.set_found(model(self.found.iter().enumerate().map(|(i, c)| Found { index: i as i32, title: c.title.as_str().into(), year: c.year.map(|y| y.to_string()).unwrap_or_default().into(), provider: format!("{} {}", c.provider, if c.kind == "movie" { "film" } else { "show" }).into(), plot: c.plot.replace('\n', " ").into(), poster: img.get(&i).cloned().unwrap_or_default() }).collect()));
         let n = self.search_no; let urls: Vec<_> = self.found.iter().map(|c| c.poster.clone()).collect();
         if img.is_empty() { std::thread::spawn(move || for (i, u) in urls.into_iter().enumerate().filter(|x| !x.1.is_empty()) {
             let Ok(p) = meta::download(&u.replace("/w500/", "/w185/")).and_then(|b| Ok(image::load_from_memory(&b)?.thumbnail(116, 176).to_rgb8())) else { continue };
@@ -514,9 +517,16 @@ impl Ui {
         let (Some(c), Ok(Some(e))) = (self.found.get(i).cloned(), self.db().entry(self.entry)) else { return };
         self.app.set_dialog("".into()); self.app.set_status("Fetching details…".into()); self.search_no += 1; let (d, art) = (self.db(), self.cx.paths.art());
         std::thread::spawn(move || {
-            let r = (|| { let mut s: Vec<i32> = d.files(e.id)?.iter().filter_map(|f| f.season).collect(); s.sort(); s.dedup(); let m = meta::details(&d, &c.provider, &c.id, &c.kind, &s)?; meta::apply(&d, &art, &e, &m, "manual", &None)?;
-                d.log("Matched", &format!("{} as {} ({})", e.title, m.title, m.year.map(|y| y.to_string()).unwrap_or_default()), &format!("{} {}", c.provider, c.id), 0, "") })();
-            later(move |u| { u.app.set_status("".into()); if u.ok(r).is_some() { u.say("Match saved."); } u.app.set_info(Info::default()); u.changed(); u.need(e.id); u.app.invoke_focus_shelf(); });
+            let r = settle_match(&d, &art, &e, &c);
+            later(move |u| {
+                u.app.set_status("".into()); let mut id = e.id;
+                if let Some(l) = u.ok(r) {
+                    id = l.entry; let n = l.moved.len() as i64;
+                    if u.entry == e.id { u.entry = id; } if u.selected == e.id { u.selected = id; }
+                    u.say(&if n == 0 { "Match saved. New files like it will be recognized.".to_string() } else { format!("Match saved. {} joined the title. You can undo that in Activity.", plural(n, "file")) });
+                }
+                u.app.set_info(Info::default()); u.changed(); u.need(id); u.app.invoke_focus_shelf();
+            });
         });
     }
 
@@ -784,6 +794,21 @@ fn wire_log(app: &App) {
 fn show_log(u: &mut Ui) {
     u.app.set_lines(model(u.cx.db.logs(500).unwrap_or_default().into_iter().map(|l| { let n = l.detail.lines().count(); let first = l.detail.lines().next().unwrap_or("").to_string();
         LogLine { id: l.id as i32, time: crate::week::local(l.ts).strftime("%-d %b, %H:%M").to_string().into(), kind: l.kind.into(), summary: l.summary.into(), detail: if n > 1 { format!("{first}  and {} more", n - 1) } else { first }.into(), size: size(l.size).into(), can_undo: !l.undo.is_empty(), undone: l.undone } }).collect()));
+}
+
+/// Saves a match made by hand, learns the names of its files, and fetches the episodes those turn out to be.
+fn settle_match(d: &Db, art: &std::path::Path, e: &Entry, c: &meta::Candidate) -> Result<names::Learned> {
+    let mut m = meta::details(d, &c.provider, &c.id, &c.kind, &lists::seasons(d, e.id)?)?; if m.title.is_empty() { m.title.clone_from(&c.title); }
+    meta::apply(d, art, e, &m, "manual", &None)?;
+    let still = moving::now().is_some() || moving::waiting() > 0 || !moving::in_between(d)?.is_empty();
+    let l = names::learn(d, e.id, &names::Known::new(&m, &c.kind), still)?;
+    let undo = if l.moved.is_empty() { String::default() } else { names::undo_of(&l.names, &l.moved) };
+    d.log("Matched", &format!("{} as {} ({})", e.title, m.title, m.year.map(|y| y.to_string()).unwrap_or_default()), &format!("{} {}", c.provider, c.id), 0, &undo)?;
+    if l.changed || !l.moved.is_empty() { if let Some(x) = d.entry(l.entry)?.filter(|x| x.kind == "show") {
+        let ses = if x.provider == "Sonarr" { arr::Session::new(d) } else { arr::Session::default() };
+        if let Err(err) = lists::refresh(d, &ses, &x) { note(&format!("episodes of {}: {err:#}", x.title)); }
+    } }
+    Ok(l)
 }
 
 /// Debug builds only: lets a test script press buttons and take pictures of the window.

@@ -37,9 +37,10 @@ To update, open **Settings > Updates and backup** and choose **Check for updates
 - Run as many Sonarrs and Radarrs as you like. Each title remembers which one manages it.
 - Episode lists of shows that are still airing refresh once a day, also for matches made by hand.
 - Uncertain matches are marked for you to check. A match made by hand is never replaced.
+- Vitrine learns from the matches you make by hand, so the next file with a name like that is recognized. Undo in Activity makes it forget one.
 
 **Playing**
-- The play button above a shelf queues everything on it, in the order you see.
+- The play button above a shelf queues everything on it, in the order you see, and goes on where that shelf was left. With a new title on it, it starts from the beginning.
 - Play queues the whole show from where you left off, with films and specials where they came out. Drag one to watch it somewhere else, or use its menu or Ctrl and the arrow keys.
 - When the next episode is missing or on an unplugged drive, Vitrine says so and offers the next one that is there.
 - Every episode is tracked separately. Skipping to the end doesn't count as watching.
@@ -98,11 +99,12 @@ GitHub Actions runs the same steps on every pull request. To publish a release, 
 | --- | --- |
 | `src/parse.rs` | Reads titles, seasons and episodes from file names |
 | `src/scan.rs`, `src/worker.rs` | Indexing, change detection, background work |
+| `src/names.rs` | Learns names from matches made by hand |
 | `src/meta.rs`, `src/arr.rs`, `src/lists.rs` | Online lookups, posters and episode lists |
 | `src/player.rs`, `src/mpv.rs`, `src/track.rs` | Playback, mpv control, watch tracking |
 | `src/scenes.rs`, `src/stings.rs`, `src/screen.rs` | Saved scenes, scenes in the credits, refresh rate and HDR |
 | `src/week.rs`, `src/lines.rs` | This week, and searching subtitles |
-| `src/order.rs`, `src/next.rs` | Watching order, and what comes next |
+| `src/order.rs`, `src/next.rs`, `src/run.rs` | Watching order, what comes next, and where a shelf was left |
 | `src/moving.rs`, `src/disks.rs` | Moving titles between drives |
 | `src/ops.rs` | Delete, rename and undo |
 | `src/update.rs`, `src/changelog.rs` | Updates of mpv and Vitrine, what's new in each version, and the privacy policy |

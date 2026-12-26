@@ -1,6 +1,6 @@
 //! Finds what changed on disk. A folder that cannot be read never removes anything from the library.
 use crate::db::{now, Db, Folder};
-use crate::parse::{key, parse, sort_key, Kind};
+use crate::parse::{key, sort_key, Kind};
 use anyhow::Result;
 use rusqlite::{params, OptionalExtension};
 use std::collections::HashMap;
@@ -84,11 +84,17 @@ pub fn scan(db: &Db, only_tab: Option<i64>, mut progress: impl FnMut(&str)) -> R
     let tx = c.transaction()?;
     let mut fresh: Vec<(&Folder, &Seen)> = vec![];
     for (f, seen, complete) in &walked { fresh.extend(compare(&tx, f, seen, *complete, &mut rep)?.into_iter().map(|x| (f, x))); }
-    for (f, x) in fresh { store(&tx, f, x, kinds.get(&f.tab_id).copied().unwrap_or(Kind::Mixed), &mut rep)?; }
+    if !fresh.is_empty() { crate::names::catch_up(&tx)?; }
+    let mut known = Recognised::default();
+    for (f, x) in fresh { store(&tx, f, x, kinds.get(&f.tab_id).copied().unwrap_or(Kind::Mixed), &mut rep, &mut known)?; }
     crate::order::settle(&tx)?;
     tx.commit()?;
     drop(c);
     db.prune()?;
+    for (title, (names, files)) in known {
+        let (ids, rels): (Vec<i64>, Vec<String>) = files.into_iter().unzip(); let n = ids.len();
+        db.log("Recognized", &format!("{n} new file{} as {title}", if n == 1 { "" } else { "s" }), &rels.join("\n"), 0, &crate::names::undo_of(&names.into_iter().collect::<Vec<_>>(), &ids))?;
+    }
     Ok(rep)
 }
 
@@ -113,9 +119,10 @@ fn compare<'a>(c: &rusqlite::Connection, f: &Folder, seen: &'a [Seen], complete:
     if complete { for (id, _, _, missing) in known.into_values() { if !missing { c.execute("UPDATE files SET missing=1 WHERE id=?1", [id])?; rep.gone += 1; } } }
     Ok(fresh)
 }
-fn store(c: &rusqlite::Connection, f: &Folder, x: &Seen, kind: Kind, rep: &mut Report) -> Result<()> {
-    let p = parse(&x.rel, kind);
-    let entry = upsert_entry(c, f.tab_id, &p)?;
+/// New files that a match made by hand helped to recognise, by title: the names it was remembered by, and the files.
+type Recognised = std::collections::BTreeMap<String, (std::collections::BTreeSet<String>, Vec<(i64, String)>)>;
+fn store(c: &rusqlite::Connection, f: &Folder, x: &Seen, kind: Kind, rep: &mut Report, known: &mut Recognised) -> Result<()> {
+    let spot = crate::names::place(c, f.tab_id, &x.rel, kind)?; let (p, entry) = (&spot.p, spot.entry);
     // Same size and modified time as a file that just vanished: it was moved or renamed, so keep its history.
     let old: Option<i64> = c.query_row("SELECT id FROM files WHERE missing=1 AND size=?1 AND ABS(mtime-?2)<=2 ORDER BY id DESC LIMIT 1", params![x.size, x.mtime], |r| r.get(0)).optional()?;
     if let Some(id) = old {
@@ -127,11 +134,12 @@ fn store(c: &rusqlite::Connection, f: &Folder, x: &Seen, kind: Kind, rep: &mut R
         c.execute("INSERT INTO files(entry_id,folder_id,rel,size,mtime,added,kind,season,episode,episode_end,title,year,source) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
             params![entry, f.id, x.rel, x.size, x.mtime, added, p.file_kind, p.season, p.episode, p.episode_end, p.title, p.file_year, p.source])?;
         rep.new += 1;
+        if let Some((name, title)) = spot.by { let k = known.entry(title).or_default(); k.0.insert(name); k.1.push((c.last_insert_rowid(), x.rel.clone())); }
     }
     Ok(())
 }
 
-fn upsert_entry(c: &rusqlite::Connection, tab: i64, p: &crate::parse::Parsed) -> Result<i64> {
+pub fn upsert_entry(c: &rusqlite::Connection, tab: i64, p: &crate::parse::Parsed) -> Result<i64> {
     let base = key(&p.entry);
     let k = match p.year { Some(y) => format!("{base} {y}"), None => base.clone() };
     let find = |k: &str| c.query_row("SELECT id FROM entries WHERE tab_id=?1 AND key=?2", params![tab, k], |r| r.get::<_, i64>(0)).optional();
@@ -194,9 +202,9 @@ pub fn reparse(db: &Db, tab: i64) -> Result<()> {
     let mut c = db.lock(); let tx = c.transaction()?;
     let files: Vec<(i64, String)> = { let mut s = tx.prepare("SELECT f.id,f.rel FROM files f JOIN folders d ON d.id=f.folder_id WHERE d.tab_id=?1")?; let v = s.query_map([tab], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?; v };
     for (id, rel) in files {
-        let p = parse(&rel, kind); let e = upsert_entry(&tx, tab, &p)?;
-        tx.execute("UPDATE entries SET kind=?2,tried=0 WHERE id=?1 AND match!='manual'", params![e, p.entry_kind])?;
-        tx.execute("UPDATE files SET entry_id=?2,kind=?3,season=?4,episode=?5,episode_end=?6,title=?7,year=?8,source=?9 WHERE id=?1", params![id, e, p.file_kind, p.season, p.episode, p.episode_end, p.title, p.file_year, p.source])?;
+        let s = crate::names::place(&tx, tab, &rel, kind)?;
+        tx.execute("UPDATE entries SET kind=?2,tried=0 WHERE id=?1 AND match!='manual'", params![s.entry, s.p.entry_kind])?;
+        crate::names::assign(&tx, id, &s)?;
     }
     crate::order::settle(&tx)?; tx.commit()?; drop(c); db.prune()
 }

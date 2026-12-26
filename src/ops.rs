@@ -193,6 +193,7 @@ pub fn undo(db: &Db, id: i64) -> Result<String> {
         Some("restore") => undo_restore(&v)?,
         Some("rename") => undo_rename(db, &v)?,
         Some("mark") => undo_mark(db, &v)?,
+        Some("match") => crate::names::undo(db, &v)?,
         _ => bail!("This can't be undone."),
     };
     db.set_undone(id)?;

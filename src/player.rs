@@ -63,9 +63,9 @@ struct Asks { thumb: crossbeam_channel::Sender<f64>, scene: crossbeam_channel::S
 pub enum Signal { Fullscreen(bool), Window(String), Playing, /** Something to say once the player is gone. */ Note(String), /** Show the scene that was saved last. */ Scene, Closed(Option<String>) }
 
 pub struct Player { mpv: Mpv, thumbs: Arc<Mutex<Option<Thumbs>>>, closing: Arc<AtomicBool>, state: Arc<Mutex<State>>, db: Db, /** Its files stay where they are until this is gone. */ _here: Vec<crate::moving::Watching> }
-struct State { track: Tracker, queue: Vec<MediaFile>, speed: f64, loaded: bool, seen_any: bool, error: Option<String>, /** A file only opened to hear one line again keeps its place. */ visit: Option<i64> }
+struct State { track: Tracker, queue: Vec<MediaFile>, speed: f64, loaded: bool, seen_any: bool, error: Option<String>, /** A file only opened to hear one line again keeps its place. */ visit: Option<i64>, /** The shelf that is being played. */ shelf: Option<i64> }
 
-pub struct Setup<'a> { pub exe: &'a Path, pub config: &'a Path, pub cache: &'a Path, pub wid: isize, pub extra: Vec<String>, /** The app itself is full screen. */ pub full: bool }
+pub struct Setup<'a> { pub exe: &'a Path, pub config: &'a Path, pub cache: &'a Path, pub wid: isize, pub extra: Vec<String>, /** The app itself is full screen. */ pub full: bool, /** A whole shelf is played, and its place is kept. */ pub shelf: Option<crate::run::Shelf> }
 
 impl Player {
     /// Plays one title, or several in a row.
@@ -73,9 +73,10 @@ impl Player {
         let here = titles.iter().map(|e| crate::moving::watching(e.id)).collect();
         let titles = titles.into_iter().map(|e| { let f = db.files(e.id)?; Ok((e, f)) }).collect::<Result<Vec<_>>>()?;
         if titles.iter().flat_map(|t| &t.1).any(|f| Some(f.id) == start && !f.online) { bail!("The drive with this file is not connected."); }
-        let (parts, at) = line_up(titles, start, !db.on("skip_specials")); let q = whole(&parts);
+        let (parts, mut at) = line_up(titles, start, !db.on("skip_specials")); let q = whole(&parts); let mut from = from;
         if q.is_empty() { bail!("Nothing to play. The drive may not be connected."); }
-        let state = Arc::new(Mutex::new(State { track: Tracker::new(db.num("threshold") / 100.0), queue: q.clone(), speed: 1.0, loaded: false, seen_any: false, error: None, visit: matches!(from, From::Second(_)).then_some(q[at].id) }));
+        if let Some(s) = &set.shelf { match crate::run::begin(db, s, &q)? { Some(i) => at = i, None => (at, from) = (0, From::Start) } }
+        let state = Arc::new(Mutex::new(State { track: Tracker::new(db.num("threshold") / 100.0), queue: q.clone(), speed: 1.0, loaded: false, seen_any: false, error: None, visit: matches!(from, From::Second(_)).then_some(q[at].id), shelf: set.shelf.as_ref().map(|s| s.tab) }));
         let closing = Arc::new(AtomicBool::new(false));
         let thumbs: Arc<Mutex<Option<Thumbs>>> = Arc::default();
         let (thumb, rx) = crossbeam_channel::unbounded::<f64>(); let (scene, cuts) = crossbeam_channel::unbounded(); let asks = Asks { thumb, scene };
@@ -203,6 +204,7 @@ fn opened(path: &str, s: &mut State, db: &Db) {
     let want = path.replace('/', "\\").to_lowercase();
     if let Some(i) = s.queue.iter().position(|f| f.path().to_string_lossy().to_lowercase() == want) {
         if s.visit.take() == Some(s.queue[i].id) { return; }
+        if let Some(tab) = s.shelf { if let Err(e) = crate::run::reached(db, tab, s.queue[i].id) { crate::note(&format!("keeping the shelf's place: {e:#}")); } }
         // Fresh numbers: the same episode may have been played earlier in this session.
         let f = db.file(s.queue[i].id).ok().flatten().unwrap_or_else(|| s.queue[i].clone());
         s.track.open(f.id, f.duration, f.position, f.played);
