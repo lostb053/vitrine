@@ -38,6 +38,8 @@ CREATE TABLE IF NOT EXISTS drives(id TEXT PRIMARY KEY, letter TEXT NOT NULL, lab
 CREATE TABLE IF NOT EXISTS stings(entry_id INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE, tmdb INTEGER NOT NULL, during INTEGER NOT NULL, after INTEGER NOT NULL, asked INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS moves(id INTEGER PRIMARY KEY, state TEXT NOT NULL, plan TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS airs(entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE, season INTEGER NOT NULL, episode INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(entry_id, season, episode));
+CREATE TABLE IF NOT EXISTS names(name TEXT PRIMARY KEY, provider TEXT NOT NULL, provider_id TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, year INTEGER, tvdb INTEGER, tmdb INTEGER, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS runs(tab_id INTEGER PRIMARY KEY REFERENCES tabs(id) ON DELETE CASCADE, titles TEXT NOT NULL, queue TEXT NOT NULL, file INTEGER NOT NULL);
 "#;
 /// Columns that later versions added, as (table, column, definition). Older libraries and backups get them when they are opened.
 const ADDED: &[(&str, &str, &str)] = &[("files", "released", "TEXT NOT NULL DEFAULT ''"), ("entries", "arr", "TEXT NOT NULL DEFAULT ''"), ("entries", "arr_item", "INTEGER NOT NULL DEFAULT 0"), ("entries", "listed", "INTEGER NOT NULL DEFAULT 0")];

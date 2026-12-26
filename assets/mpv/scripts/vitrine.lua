@@ -15,7 +15,7 @@ local skipped_card, sub_base = nil, nil
 local scene, saving, fly = nil, nil, nil -- the scene being marked, what became of the last one, and its way from the seek bar to the shelf
 local shelf = {} -- the scenes saved while this player is open
 local note = nil -- the note about a scene in the credits, while they run
-local p = { pos = 0, dur = 0, pause = false, vol = 100, mute = false, speed = 1, idx = 0, fs = false, chapters = {}, tracks = {}, cache = 0 }
+local p = { pos = 0, dur = 0, pause = false, vol = 100, vol_max = 200, mute = false, speed = 1, idx = 0, fs = false, chapters = {}, tracks = {}, cache = 0 }
 local data = { queue = {}, upnext = 10, autoplay = true }
 
 local bar = {}
@@ -455,7 +455,10 @@ local function draw()
   icon((p.mute or p.vol == 0) and 'mute' or 'vol', 186, cy, function() mp.commandv('cycle', 'mute') end, .85)
   local vx1, vx2 = 210, 300
   add({ vx1 - 6, cy - 12, vx2 + 6, cy + 12 }, 'volume'); bar.v1, bar.v2 = vx1, vx2
-  box(vx1, cy - 1.5, vx2, cy + 1.5, INK, .25, 1); box(vx1, cy - 1.5, vx1 + (vx2 - vx1) * math.min(1, p.vol / 100), cy + 1.5, p.vol > 100 and accent or INK, p.mute and .3 or 1, 1)
+  local loud = p.vol > 100 and math.min(1, (p.vol - 100) / math.max(1, p.vol_max - 100)) or 0
+  box(vx1, cy - 1.5, vx2, cy + 1.5, INK, .25, 1); box(vx1, cy - 1.5, vx1 + (vx2 - vx1) * math.min(1, p.vol / 100), cy + 1.5, INK, p.mute and .3 or 1, 1)
+  -- Above 100% the bar fills a second time, in the accent colour, up to the loudest volume allowed.
+  if loud > 0 then box(vx1, cy - 1.5, vx1 + (vx2 - vx1) * loud, cy + 1.5, accent, p.mute and .3 or 1, 1) end
   text(318, cy, 4, 18, hms(p.pos) .. '  /  ' .. hms(p.dur), INK)
   icon('full', W - 48, cy, function() mp.commandv('cycle', 'fullscreen') end, .85)
   local x = W - 78
@@ -513,6 +516,7 @@ mp.observe_property('time-pos', 'number', function(_, v)
 end)
 obs('duration', 'number', function(v) p.dur = v or 0 end)
 obs('pause', 'bool', function(v) p.pause = v; last_move = mp.get_time() end)
+obs('volume-max', 'number', function(v) p.vol_max = v or 100 end)
 obs('volume', 'number', function(v) p.vol = v or 0; last_move = mp.get_time() end)
 obs('mute', 'bool', function(v) p.mute = v end)
 obs('speed', 'number', function(v) p.speed = v or 1 end)

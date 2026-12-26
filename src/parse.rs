@@ -55,13 +55,18 @@ fn tidy(s: &str) -> String {
     SPACES.replace_all(&s, " ").trim_matches([' ', '-', '.', '_']).to_string()
 }
 
+/// A name without tags in brackets and without what follows the first word about its format.
+fn bare(raw: &str) -> String {
+    let mut s = raw;
+    while let Some(m) = LEAD_TAG.find(s) { if m.end() >= s.len() { break; } s = &s[m.end()..]; }
+    JUNK.replace(&BRACK.replace_all(s, " "), "").to_string()
+}
+/// The same with spaces between the words, for names that have dots or underscores there.
+pub fn words(raw: &str) -> String { let s = bare(raw); if s.trim().contains(' ') { s } else { s.replace(['.', '_'], " ") } }
+
 /// "Show (2024) (2024)" -> "Show"; keeps qualifiers such as "(US)".
 pub fn clean_title(raw: &str) -> String {
-    let mut s = raw.to_string();
-    while let Some(m) = LEAD_TAG.find(&s) { if m.end() >= s.len() { break; } s = s[m.end()..].to_string(); }
-    let s = BRACK.replace_all(&s, " ").to_string();
-    let s = JUNK.replace(&s, "").to_string();
-    let mut t = tidy(&s);
+    let mut t = tidy(&bare(raw));
     // Dotted release names carry the year without brackets: "Title.2017.1080p".
     if !raw.trim().contains(' ') { if let Some((a, b)) = t.rsplit_once(' ') { if year_of(&format!(" {b}")).is_some() && !a.is_empty() { t = a.to_string(); } } }
     let t2 = YEAR_TAIL.replace(&t, "").to_string();
@@ -98,8 +103,9 @@ pub fn sort_key(s: &str) -> String {
     k
 }
 
-struct Mark { start: usize, end: usize, season: Option<i32>, ep: i32, to: Option<i32> }
-fn marker(stem: &str, loose: bool) -> Option<Mark> {
+/// Where a name says which episode it is, and what it says.
+pub struct Mark { pub start: usize, pub end: usize, pub season: Option<i32>, pub ep: i32, pub to: Option<i32> }
+pub fn marker(stem: &str, loose: bool) -> Option<Mark> {
     let n = |c: &regex::Captures, i: usize| c.get(i).and_then(|m| m.as_str().parse::<i32>().ok());
     for r in [&*SXE, &*S_EP, &*NXN] {
         if let Some(c) = r.captures(stem) {
@@ -123,11 +129,20 @@ fn is_extra(dirs: &[&str], stem: &str) -> bool {
         || stem.eq_ignore_ascii_case("sample") || stem.to_lowercase().ends_with("-trailer") || stem.to_lowercase().ends_with("-sample")
 }
 
+/// The folders of a path, and the file's name without its ending.
+pub fn split(rel: &str) -> (Vec<&str>, &str) {
+    let mut dirs: Vec<&str> = rel.split(['\\', '/']).filter(|p| !p.is_empty()).collect(); let file = dirs.pop().unwrap_or("");
+    (dirs, file.rsplit_once('.').map_or(file, |x| x.0))
+}
+/// The folder that names the title. One in the root that is itself only "Season 2" carries none.
+pub fn named<'a>(dirs: &[&'a str]) -> Option<&'a str> { dirs.first().copied().filter(|d| !SEASON_DIR.is_match(d) && !clean_title(d).is_empty()) }
+
+/// The season that a folder inside the title's own stands for.
+pub fn season_of(dirs: &[&str]) -> Option<i32> { dirs.iter().skip(1).rev().find_map(|d| if d.eq_ignore_ascii_case("specials") { Some(0) } else { SEASON_DIR.captures(d).and_then(|c| c[1].parse().ok()) }) }
+
 /// `rel` is the path below the tab's folder.
 pub fn parse(rel: &str, kind: Kind) -> Parsed {
-    let parts: Vec<&str> = rel.split(['\\', '/']).filter(|p| !p.is_empty()).collect();
-    let (file, dirs) = parts.split_last().map_or(("", &[] as &[&str]), |(f, d)| (*f, d));
-    let stem = file.rsplit_once('.').map_or(file, |x| x.0);
+    let (dirs, stem) = split(rel); let dirs = dirs.as_slice();
     let mut p = Parsed { source: SOURCE.captures(stem).map(|c| c[1].to_string()).unwrap_or_default(), ..Default::default() };
     p.file_year = year_of(stem);
 
@@ -137,13 +152,9 @@ pub fn parse(rel: &str, kind: Kind) -> Parsed {
         return p;
     }
     let mark = if kind == Kind::Movies { None } else { marker(stem, kind != Kind::Shows || !dirs.is_empty()) };
-    let season_dir = dirs.iter().skip(1).rev().find_map(|d| {
-        if d.eq_ignore_ascii_case("specials") { Some(0) } else { SEASON_DIR.captures(d).and_then(|c| c[1].parse().ok()) }
-    });
+    let season_dir = season_of(dirs);
     let own = match &mark { Some(m) => &stem[..m.start], None => stem };
-    let top = dirs.first().copied();
-    // A folder in the root that is itself only "Season 2" carries no title.
-    let named = top.filter(|d| !SEASON_DIR.is_match(d) && !clean_title(d).is_empty());
+    let named = named(dirs);
     p.entry = named.map_or_else(|| clean_title(own), clean_title);
     p.year = named.and_then(year_of).or_else(|| year_of(own));
     if p.entry.is_empty() { p.entry = stem.to_string(); }

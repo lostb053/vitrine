@@ -146,6 +146,13 @@ fn ani_meta(id: &str) -> Result<Meta> {
         rating: m["averageScore"].as_f64().map(|x| x / 10.0), poster: s(&m["coverImage"]["extraLarge"]), backdrop: s(&m["bannerImage"]), episodes: ani_dates(m), ..Default::default() })
 }
 
+/// For picking by hand: films and shows, as a name doesn't always tell which it is.
+pub fn search_all(db: &Db, title: &str, yr: Option<i32>, kind: &str) -> Vec<Candidate> {
+    let mut out = search(db, title, yr, kind, true);
+    for c in search(db, title, yr, if kind == "movie" { "show" } else { "movie" }, true) { if !out.iter().any(|o| (&o.provider, &o.id, &o.kind) == (&c.provider, &c.id, &c.kind)) { out.push(c); } }
+    out.sort_by(|a, b| b.score.total_cmp(&a.score)); out
+}
+
 /// Search engines trip over " - " and symbols, so simpler spellings are tried until one gives a sure answer.
 pub fn search(db: &Db, title: &str, yr: Option<i32>, kind: &str, anime: bool) -> Vec<Candidate> {
     let mut tries = vec![title.to_string(), key(title)];
@@ -238,6 +245,11 @@ pub fn identify(db: &Db, ses: &Session, art: &Path, e: &Entry, tab_kind: &str) -
     let files = db.files(e.id)?;
     let seasons: Vec<i32> = { let mut v: Vec<i32> = files.iter().filter_map(|f| f.season).collect(); v.sort(); v.dedup(); v };
     let first = files.first().map(MediaFile::path);
+    // Recognised by a match made by hand: which title it is, is known already.
+    if e.matched == "none" && !e.provider_id.is_empty() {
+        let mut m = details(db, &e.provider, &e.provider_id, &e.kind, &seasons)?; if e.provider == "AniList" { m.title.clone_from(&e.title); }
+        apply(db, art, e, &m, "manual", &first)?; return Ok("manual");
+    }
     let state = if let Some((m, state)) = best(db, ses, e, first.as_deref(), tab_kind, &seasons)? {
         apply(db, art, e, &m, state, &first)?;
         state

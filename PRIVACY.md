@@ -2,14 +2,15 @@
 
 Vitrine is a free, open-source Windows app by lostb053. It keeps your library on your PC. It has no account, no server of its own, no ads and no usage tracking, and it never sends anything about you or your library to its developer.
 
-This applies to Vitrine 1.3.0 and later. Last changed on 24 December 2026.
+This applies to Vitrine 1.3.0 and later. Last changed on 26 December 2026.
 
 ## What is kept on your PC
 
 Everything is in `%LOCALAPPDATA%\Vitrine`, or in the `data` folder of a portable copy:
 
 - **Your library.** The folders you added, the names, sizes and dates of the video files in them, and the names and sizes of your drives.
-- **What you watched.** How far you got, what is finished and when you last watched it, and the audio and subtitle languages you picked.
+- **What you watched.** How far you got, what is finished and when you last watched it, the audio and subtitle languages you picked, and where each shelf was left.
+- **Names you matched by hand**, and the title each stands for, so files like them are recognized. They stay when the files are gone. "Undo" in Activity removes the ones it lists.
 - **Details of your titles.** Descriptions, cast, ratings, episode lists, posters and backgrounds.
 - **Lines from subtitles** of what you watch, so you can search them. You can turn this off or clear them in Settings > Subtitles.
 - **Your settings.** Keys for TMDB, Sonarr and Radarr are encrypted for your Windows account. Backups made before version 1.2.12 still hold them unencrypted.
