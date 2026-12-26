@@ -2,13 +2,11 @@
 
 What's new in each version, newest first. The text of a release is taken from here.
 
-## 1.5.0
-
-**New**
-- **Match once.** When you match a title by hand, Vitrine learns what its files are called. The next episode is then recognized without asking, also if its number isn't marked, the season is another one, or the title was off the shelf in between. Files like it that already have cards of their own join the title. Matches you made before this version count too. Activity shows what was recognized this way, and Undo there makes Vitrine forget it.
-- **Shelves remember where you were.** The play button above a shelf goes on where that shelf was left, also after you sort it another way. If a title was deleted, it's left out and the rest goes on. If a new title is on the shelf, it starts from the beginning. New episodes of a show that's already there don't count as a new title. The first time you play a shelf with this version, it starts from the beginning.
+## 1.4.4
 
 **Better**
+- **Match once.** When you match a title by hand, Vitrine learns what its files are called. The next episode is then recognized without asking, also if its number isn't marked, the season is another one, or the title was off the shelf in between. Files like it that already have cards of their own join the title. Matches you made before this version count too. Activity shows what was recognized this way, and Undo there makes Vitrine forget it.
+- **Shelves remember where you were.** The play button above a shelf goes on where that shelf was left, also after you sort it another way. If a title was deleted, it's left out and the rest goes on. If a new title is on the shelf, it starts from the beginning. New episodes of a show that's already there don't count as a new title. The first time you play a shelf with this version, it starts from the beginning.
 - "Fix match" lists both films and shows, and says which is which.
 
 **Fixed**
