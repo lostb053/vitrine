@@ -1,0 +1,61 @@
+# Keys in Vitrine's player
+
+Press **K** while something plays to see these in the player. That list shows the keys as they are set on your PC, also if you changed them.
+
+## Play
+
+| Key | What it does |
+| --- | --- |
+| Space | Play or pause |
+| ← / → | Back or forward 5 seconds |
+| Shift + ← / → | Back or forward 30 seconds |
+| Shift + `,` / `.` (`<` / `>`) | One frame back or forward |
+| `[` / `]` | Slower or faster, in steps of 0.1 |
+| Backspace | Normal speed |
+
+## Go to
+
+| Key | What it does |
+| --- | --- |
+| `,` / `.` (the keys with `<` / `>`) | Previous or next video |
+| P / N | The same |
+| Page Up / Page Down | Previous or next chapter |
+| Tab | Skip the intro or recap, when the file's chapters mark it. In the credits, go to the next video, or to the scene after them if the file marks one |
+| E | Episodes, or the queue |
+
+## Sound and picture
+
+| Key | What it does |
+| --- | --- |
+| ↑ / ↓ | Louder or quieter |
+| M | Mute |
+| A | Audio tracks |
+| S | Subtitles |
+| B | Smooth out colour bands, on or off |
+| F or F11 | Full screen |
+
+## More
+
+| Key | What it does |
+| --- | --- |
+| I | Media info |
+| K | The list of keys |
+| C | Mark where a scene starts, then where it ends, then save it. Enter works for the last two as well |
+| Ctrl + S | Save a picture of the video to the desktop |
+| Esc | Close what is open, leave full screen, or close the player |
+| Q | Close the player |
+
+## Mouse
+
+| Where | Wheel | Click |
+| --- | --- | --- |
+| Seek bar | Back or forward 5 seconds | Go there |
+| Speed | Slower or faster, in steps of 0.1 | List |
+| Audio, Subtitles | Previous or next track | List |
+| Chapters | Previous or next chapter | List |
+| An open list | Scroll | Choose |
+| Anywhere else | Volume | Play or pause. Double-click for full screen |
+
+## Changing them
+
+The keys are in `input.conf`, which you can edit in **Settings** or in `%LOCALAPPDATA%\Vitrine\mpv-config`. Once you change that file, updates of Vitrine leave it as it is, so new keys have to be added by hand. mpv's own keys work for everything that isn't listed there, such as Shift + I for its technical statistics. They are in the [mpv manual](https://mpv.io/manual/stable/#keyboard-control).
