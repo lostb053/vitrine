@@ -86,7 +86,7 @@ export component InfoView inherits Rectangle {
     in property <int> season;
     in property <bool> deep; in property <[Spec]> specs; in property <[PathLine]> paths; callback deepen(); callback show-file(int);
     callback back(); callback play(int); callback play-start(); callback pick-season(int); callback toggle(int, bool); callback toggle-season(int, bool); callback toggle-all(bool);
-    callback fix(); callback poster(); callback reveal(); callback rename(int); callback remove-file(int); callback remove-season(int); callback remove-entry();
+    callback fix(); callback poster(); callback enlarge(); callback reveal(); callback rename(int); callback remove-file(int); callback remove-season(int); callback remove-entry();
     in property <[OrderPiece]> order; in property <OrderPiece> order-held; in property <length> order-width; in property <int> order-cursor; in property <length> order-cursor-x; in property <bool> order-moves; in property <string> order-where;
     pure callback order-hint(length) -> string;
     callback order-grab(length) -> bool; callback order-drag(length); callback order-drop(bool); callback order-tap(length, length, length); callback order-key(string) -> bool; callback order-menu(int, length, length);
@@ -102,8 +102,14 @@ export component InfoView inherits Rectangle {
                     Rectangle { height: 348px; border-radius: 6px; clip: true; background: T.panel;
                         Text { x: 18px; y: 20px; width: parent.width - 36px; text: root.info.title; wrap: word-wrap; font-family: T.display; font-size: 24px; color: T.dim; }
                         Image { width: 100%; height: 100%; source: root.info.poster; image-fit: cover; }
-                        pt := TouchArea { mouse-cursor: pointer; clicked => { root.poster(); } }
-                        if pt.has-hover: Rectangle { y: parent.height - 38px; height: 38px; background: #0d1413d0; Label { text: "Change poster"; } } }
+                        // Without a poster there is nothing to look at up close, so all of it chooses one.
+                        property <bool> bare: root.info.poster.width == 0;
+                        accessible-role: button; accessible-label: self.bare ? "Choose a poster" : "Show the poster large"; accessible-action-default => { if (self.bare) { root.poster(); } else { root.enlarge(); } }
+                        pt := TouchArea { mouse-cursor: pointer; clicked => { if (parent.bare) { root.poster(); } else { root.enlarge(); } } }
+                        Rectangle { y: parent.height - 38px; height: 38px; background: ct.has-hover ? #1c2926f0 : #0d1413d0; visible: pt.has-hover || ct.has-hover;
+                            accessible-role: button; accessible-label: "Change poster"; accessible-action-default => { root.poster(); }
+                            Label { text: "Change poster"; }
+                            ct := TouchArea { mouse-cursor: pointer; clicked => { root.poster(); } } } }
                 }
                 VerticalLayout { alignment: start; spacing: 13px; max-width: 760px;
                     Text { text: root.info.title; font-family: T.display; font-size: 46px; color: T.ink; wrap: word-wrap; }
