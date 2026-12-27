@@ -74,7 +74,7 @@ export component App inherits Window {
     in-out property <bool> dlg-arr; in-out property <string> dlg-input; in-out property <string> dlg-input2; in property <[Found]> found; in property <bool> searching;
     in-out property <string> query <=> search.text;
 
-    callback pick-tab(int); callback open(int); callback hover(int); callback need(int); callback set-sort(int); callback flip-desc(); callback set-view(bool); callback set-spine-by(int); callback searched(string);
+    callback pick-tab(int); callback open(int); callback hover(int); callback unhover(int); callback settle(); callback need(int); callback set-sort(int); callback flip-desc(); callback set-view(bool); callback set-spine-by(int); callback searched(string);
     callback play-shelf(); callback surprise(); callback review(); callback scan(); callback empty-act(); callback key(string) -> bool;
     callback play(int); callback play-start(); callback pick-season(int); callback toggle-file(int, bool); callback toggle-season(int, bool); callback toggle-all(bool);
     callback fix-match(); callback pick-poster(); callback enlarge(); callback reveal(); callback rename-file(int); callback remove-file(int); callback remove-season(int); callback remove-entry();
@@ -88,6 +88,9 @@ export component App inherits Window {
     out property <length> shelf-scroll: shelf.scroll;
     out property <length> shelf-height: shelf.height;
     changed width => { root.resized(); }
+    // back on the shelf, or its menu closed: let go of a title the pointer has left meanwhile
+    property <bool> shelf-free: root.page == "shelf" && root.menu.length == 0;
+    changed shelf-free => { if (self.shelf-free) { root.settle(); } }
 
     keys := FocusScope {
         key-pressed(e) => {
@@ -158,7 +161,7 @@ export component App inherits Window {
                 }
                 shelf := ShelfView { vertical-stretch: 1; shelves: root.shelves; spines: root.spines; cover-width: root.cover-width; have-minutes: root.have < 5 ? 0 : round(root.have);
                     picking: root.picks > 0; pick(i, r) => { root.pick(i, r); } menu(i, x, y) => { root.menu-x = x; root.menu-y = y; root.open-menu(i); }
-                    open(i) => { root.open(i); } hover(i) => { root.hover(i); } need(i) => { root.need(i); } }
+                    open(i) => { root.open(i); } hover(i) => { root.hover(i); } unhover(i) => { root.unhover(i); } need(i) => { root.need(i); } }
                 // the placard
                 Rectangle { height: 58px; background: #0d1413b8; Rectangle { y: 0; height: 1px; background: T.glass.with-alpha(0.22); }
                     if root.picks > 0: HorizontalLayout { padding-left: 40px; padding-right: 32px; spacing: 10px;

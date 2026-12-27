@@ -28,7 +28,7 @@ enum Pending { None, Delete(Vec<Doomed>, String), Rename(i64), Place(i64), Tab(i
 
 struct Ui {
     app: App, cx: Cx, tabs: Vec<Tab>, tab: i64, query: String, entries: Vec<Entry>, order: Vec<i64>, rows: Vec<Rc<VecModel<Card>>>, at: HashMap<i64, (usize, usize)>, cols: usize, sig: u64,
-    images: HashMap<i64, (String, Image)>, lru: VecDeque<i64>, asked: HashSet<i64>, /** Posters whose large copy was looked for already. */ large_asked: HashSet<String>, decode: crossbeam_channel::Sender<(i64, String)>, wants: Vec<i64>, selected: i64, glow: String,
+    images: HashMap<i64, (String, Image)>, lru: VecDeque<i64>, asked: HashSet<i64>, /** Posters whose large copy was looked for already. */ large_asked: HashSet<String>, decode: crossbeam_channel::Sender<(i64, String)>, wants: Vec<i64>, /** Where the arrow keys are on the shelf. */ selected: i64, /** The title that is lit, or 0. */ lit: i64, /** The title under the pointer, or 0. */ over: i64, /** The keys lit it, so it stays lit without the pointer. */ keyed: bool, glow: String,
     entry: i64, season: i32, row: row::Row, drives: drives::State, week: week::State, lines: lines::State, screen: screen::Screen, /** The video fills the screen. */ filled: bool, pending: Pending, found: Vec<meta::Candidate>, search_no: u64, have_seen: bool, host: Option<isize>, player: Option<Arc<Player>>, toast_no: u64, seed: u64, picked: HashSet<i64>, anchor: i64, /** Opened full screen and never been a window yet. */ unsized_yet: bool,
 }
 thread_local! { static UI: RefCell<Option<Ui>> = const { RefCell::new(None) }; }
@@ -59,7 +59,7 @@ pub fn run(paths: Paths) -> Result<()> {
     let last: i64 = db.get("tab").parse().unwrap_or(1);
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64);
     let mut u = Ui { app: app.clone_strong(), cx: cx.clone(), tabs: vec![], tab: last, query: String::default(), entries: vec![], order: vec![], rows: vec![], at: HashMap::new(), cols: 0, sig: 0, images: HashMap::new(), lru: VecDeque::new(), asked: HashSet::new(), large_asked: HashSet::new(), decode: dtx, wants: vec![],
-        selected: 0, glow: String::default(), entry: 0, season: -1, row: row::Row::default(), drives: drives::State::default(), week: week::State::default(), lines: lines::State::default(), screen: screen::Screen::new(paths.screen()), filled: false, pending: Pending::None, found: vec![], search_no: 0, have_seen: false, host: None, player: None, toast_no: 0, seed, picked: HashSet::new(), anchor: 0, unsized_yet: db.on("fullscreen") };
+        selected: 0, lit: 0, over: 0, keyed: false, glow: String::default(), entry: 0, season: -1, row: row::Row::default(), drives: drives::State::default(), week: week::State::default(), lines: lines::State::default(), screen: screen::Screen::new(paths.screen()), filled: false, pending: Pending::None, found: vec![], search_no: 0, have_seen: false, host: None, player: None, toast_no: 0, seed, picked: HashSet::new(), anchor: 0, unsized_yet: db.on("fullscreen") };
     u.look(); u.reload();
     UI.with(|c| *c.borrow_mut() = Some(u));
     wire(&app);
@@ -177,7 +177,7 @@ impl Ui {
         let what = if e.kind == "show" { if e.seasons > 1 { plural(e.seasons, "season") } else { plural(e.count, "episode") } } else { time(e.duration) };
         let yr = e.year.map(|y| y.to_string()).unwrap_or_default();
         Card { id: e.id as i32, title: e.title.as_str().into(), sub: [yr.as_str(), &what].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("  ·  ").into(), year: yr.into(), ready: img.is_some(), poster: img.map(|i| i.1.clone()).unwrap_or_default(),
-            color: rgb(e.color), spine: self.spine(e), offline: !e.online, drive: e.drives.as_str().into(), left: (e.shortest_left / 60.0).ceil() as i32, picked: self.picked.contains(&e.id), done: e.count > 0 && e.watched == e.count, watched: if e.count > 0 { ((e.watched as f64 + e.partly) / e.count as f64) as f32 } else { 0.0 }, selected: e.id == self.selected, review: e.matched == "review" }
+            color: rgb(e.color), spine: self.spine(e), offline: !e.online, drive: e.drives.as_str().into(), left: (e.shortest_left / 60.0).ceil() as i32, picked: self.picked.contains(&e.id), done: e.count > 0 && e.watched == e.count, watched: if e.count > 0 { ((e.watched as f64 + e.partly) / e.count as f64) as f32 } else { 0.0 }, selected: e.id == self.lit, review: e.matched == "review" }
     }
     /// Lays titles out in rows. Rebuilds rows only if their contents moved, otherwise updates cards in place.
     fn fill(&mut self) {
@@ -205,7 +205,9 @@ impl Ui {
         let bare: Vec<i64> = self.order.iter().copied().filter(|i| self.have_seen && !self.images.contains_key(i) && !by[i].poster.is_empty()).take(60).collect();
         for i in stale.into_iter().chain(bare) { self.need(i); }
         self.have_seen = true;
-        if !self.at.contains_key(&self.selected) { let f = self.order.first().copied().unwrap_or(0); self.select(f, false); } else { self.placard(); }
+        if !self.at.contains_key(&self.selected) { self.selected = self.order.first().copied().unwrap_or(0); }
+        if !self.at.contains_key(&self.lit) { self.lit = 0; self.keyed = false; }
+        self.placard();
     }
     fn need(&mut self, id: i64) {
         let Some(name) = self.entries.iter().find(|e| e.id == id).map(|e| e.poster.clone()).filter(|p| !p.is_empty()) else { return };
@@ -234,22 +236,43 @@ impl Ui {
         self.app.set_large(here.unwrap_or_else(|| self.app.get_info().poster)); self.app.set_poster_open(true);
     }
     fn touch(&mut self, id: i64) { if let (Some((r, i)), Some(e)) = (self.at.get(&id).copied(), self.entries.iter().find(|e| e.id == id)) { let c = self.card(e); self.rows[r].set_row_data(i, c); } }
-    fn select(&mut self, id: i64, scroll: bool) {
-        let old = std::mem::replace(&mut self.selected, id);
+    fn light(&mut self, id: i64) {
+        let old = std::mem::replace(&mut self.lit, id);
         if old != id { self.touch(old); self.touch(id); }
         self.placard();
+    }
+    fn hover(&mut self, id: i64) { self.over = id; self.select(id, false); }
+    /// The pointer left a title. Waits a moment, so that nothing flickers on the way to the next one.
+    fn unhover(&mut self, id: i64) {
+        if self.over == id { self.over = 0; }
+        Timer::single_shot(Duration::from_millis(120), || { ui(Ui::settle); });
+    }
+    /// Lets go of a title the pointer has left. One with its menu open stays lit until that closes, and one lit by the keys stays lit.
+    fn settle(&mut self) {
+        if self.app.get_page() != "shelf" || self.app.get_menu().row_count() > 0 { return; }
+        self.light(if stays_lit(self.lit, self.over, self.keyed) { self.lit } else { 0 });
+    }
+    fn select(&mut self, id: i64, scroll: bool) {
+        self.selected = id; self.keyed = scroll; self.light(id);
         if scroll { if let Some((r, _)) = self.at.get(&id) {
             let row = if self.app.get_spines() { 372.0 } else { self.app.get_cover_width() * 1.5 + 84.0 }; let (top, view, y) = (*r as f32 * row, self.app.get_shelf_height(), -self.app.get_shelf_scroll());
             if top < y { self.app.invoke_scroll_to(-top); } else if top + row > y + view { self.app.invoke_scroll_to(-(top + row - view)); }
         } }
     }
     fn placard(&mut self) {
-        let Some(e) = self.entries.iter().find(|e| e.id == self.selected).cloned() else { self.app.set_plate_title("".into()); self.app.set_plate_line("".into()); self.app.set_plate_more("".into()); return };
+        // With nothing lit the line stays empty, and the wall takes its colour from the first title.
+        let on = if self.app.get_page() == "info" { self.entry } else { self.lit };
+        if !self.entries.iter().any(|e| e.id == on) { self.app.set_plate_title("".into()); self.app.set_plate_line("".into()); self.app.set_plate_more("".into()); }
+        let Some(e) = self.entries.iter().find(|e| e.id == on).or_else(|| self.order.first().and_then(|f| self.entries.iter().find(|e| e.id == *f))).cloned() else { return };
+        self.tint(&e); if e.id != on { return; }
         self.app.set_plate_title(e.title.as_str().into());
         let mut l: Vec<String> = vec![]; if let Some(r) = e.rating { l.push(format!("{r:.1}")); } l.push(time(e.duration)); l.push(size(e.size)); l.retain(|s| !s.is_empty());
         self.app.set_plate_line(l.join("  ·  ").into());
         let m = if !e.online { format!("Connect {} to watch", e.drives) } else if e.watched > 0 && e.watched < e.count { format!("{} of {} watched", e.watched, e.count) } else if e.watched == e.count && e.count > 0 { "Watched".into() } else { format!("Added {}", day(e.added)) };
         self.app.set_plate_more(if e.genres.is_empty() { m } else { format!("{m}   {}", e.genres) }.into());
+    }
+    /// Gives the wall the colours of a title.
+    fn tint(&mut self, e: &Entry) {
         self.app.global::<T>().set_light(if e.color == 0 { slint::Color::from_rgb_u8(0x8f, 0xd6, 0xbf) } else { rgb(e.color) });
         if self.app.get_glow_on() && self.glow != e.poster {
             self.glow.clone_from(&e.poster);
@@ -258,6 +281,8 @@ impl Ui {
     }
     fn key(&mut self, k: &str) -> bool {
         let Some(i) = self.order.iter().position(|x| *x == self.selected) else { return false };
+        // The first key only shows where you are, so that Enter never opens something that isn't lit.
+        if self.lit != self.selected { let s = self.selected; self.select(s, true); return true; }
         let (r, c) = self.at.get(&self.selected).copied().unwrap_or((0, 0));
         let at = |row: usize| self.rows.get(row).map(|m| m.row_data(c.min(m.row_count() - 1)).unwrap().id as i64);
         let to = match k { "left" => i.checked_sub(1).map(|n| self.order[n]), "right" => self.order.get(i + 1).copied(), "up" => r.checked_sub(1).and_then(at), "down" => at(r + 1), _ => { let s = self.selected; later(move |u| u.open(s)); return true; } };
@@ -443,11 +468,11 @@ impl Ui {
         match act {
             "all" => { self.picked = self.order.iter().copied().collect(); self.show_picks(); self.fill(); return; }
             "none" => { self.picked.clear(); self.show_picks(); self.fill(); return; }
-            "toggle" => { let s = self.selected; if self.at.contains_key(&s) { self.pick(s, false); } return; }
+            "toggle" => { let s = self.lit; if self.at.contains_key(&s) { self.pick(s, false); } return; }
             _ => {}
         }
         let d = self.db(); let one = self.picked.is_empty();
-        let ids: Vec<i64> = self.order.iter().copied().filter(|i| if one { *i == self.selected } else { self.picked.contains(i) }).collect();
+        let ids: Vec<i64> = self.order.iter().copied().filter(|i| if one { *i == self.lit } else { self.picked.contains(i) }).collect();
         let titles: Vec<_> = ids.into_iter().filter_map(|i| Some((i, d.files(i).ok()?, self.entries.iter().find(|e| e.id == i)?.title.clone()))).collect();
         if act == "delete" { if !titles.is_empty() { self.ask_delete(titles); } return; }
         let (n, watched) = (titles.len(), act == "watched");
@@ -537,7 +562,7 @@ impl Ui {
                 u.app.set_status("".into()); let mut id = e.id;
                 if let Some(l) = u.ok(r) {
                     id = l.entry; let n = l.moved.len() as i64;
-                    if u.entry == e.id { u.entry = id; } if u.selected == e.id { u.selected = id; }
+                    if u.entry == e.id { u.entry = id; } if u.selected == e.id { u.selected = id; } if u.lit == e.id { u.lit = id; }
                     u.say(&if n == 0 { "Match saved. New files like it will be recognized.".to_string() } else { format!("Match saved. {} joined the title. You can undo that in Activity.", plural(n, "file")) });
                 }
                 u.app.set_info(Info::default()); u.changed(); u.need(id); u.app.invoke_focus_shelf();
@@ -726,11 +751,15 @@ fn usual_folders(places: &[std::path::PathBuf]) -> Vec<(String, &'static str, Ve
     out.sort_by_key(|x| KINDS.iter().position(|k| *k == x.1)); out
 }
 
+/// Whether a title stays lit: while the pointer is on it, or for as long as the keys are in charge.
+fn stays_lit(lit: i64, over: i64, keyed: bool) -> bool { lit != 0 && (keyed || lit == over) }
 fn wire(app: &App) { row::wire(app); drives::wire(app); week::wire(app); lines::wire(app); changelog::wire(app); wire_shelf(app); wire_info(app); wire_settings(app); wire_log(app); }
 fn wire_shelf(app: &App) {
     app.on_pick_tab(|i| { ui(|u| { u.tab = i as i64; let _ = u.cx.db.put("tab", &i.to_string()); u.query.clear(); u.app.set_query("".into()); u.app.invoke_scroll_to(0.0); u.reload(); u.app.invoke_focus_shelf(); }); });
     app.on_open(|i| { ui(|u| u.open(i as i64)); });
-    app.on_hover(|i| { ui(|u| u.select(i as i64, false)); });
+    app.on_hover(|i| { ui(|u| u.hover(i as i64)); });
+    app.on_unhover(|i| { ui(|u| u.unhover(i as i64)); });
+    app.on_settle(|| { ui(Ui::settle); });
     // Called while the window is laying itself out, so it only takes a note.
     app.on_need(|i| { let id = i as i64; let _ = slint::invoke_from_event_loop(move || { ui(|u| { u.wants.push(id); if u.wants.len() == 1 { Timer::single_shot(Duration::from_millis(1), || { ui(|u| for i in std::mem::take(&mut u.wants) { u.need(i); }); }); } }); }); });
     app.on_set_sort(|i| { ui(|u| { if let Some(mut t) = u.cur_tab() { let s = SORTS[i as usize]; t.desc = if t.sort == s { t.desc } else { !matches!(s, "title") }; t.sort = s.into(); let _ = u.cx.db.save_tab(&t); u.reload(); } }); });
@@ -895,6 +924,13 @@ fn drive_act(x: &App, g: &dyn Fn(usize) -> String, n: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn a_title_goes_out_when_the_pointer_leaves_unless_the_keys_lit_it() {
+        assert!(stays_lit(7, 7, false), "the pointer is on it");
+        assert!(!stays_lit(7, 0, false), "the pointer left the shelf");
+        assert!(!stays_lit(7, 8, false), "the pointer is on another one");
+        assert!(stays_lit(7, 0, true) && stays_lit(7, 8, true), "the keys lit it");
+        assert!(!stays_lit(0, 0, true), "there is nothing to light");
+    }
     #[test] fn usual_folders_become_shelves() {
         let d = std::env::temp_dir().join(format!("vitrine-suggest-{}", std::process::id()));
         for p in ["a/Shows", "a/Films", "a/Photos", "b/shows"] { std::fs::create_dir_all(d.join(p)).unwrap(); }

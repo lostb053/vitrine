@@ -39,7 +39,7 @@ component Cover inherits Rectangle {
     in property <bool> dimmed;
     in property <length> w;
     in property <bool> picking;
-    callback opened(); callback hovered(); callback pick(bool); callback menu(length, length); callback need();
+    callback opened(); callback hovered(); callback left(); callback pick(bool); callback menu(length, length); callback need();
     init => { root.need(); }
     property <bool> lit: ta.has-hover || card.selected;
     property <bool> clear: lit || card.picked;
@@ -73,7 +73,7 @@ component Cover inherits Rectangle {
     Text { y: root.w * 1.5 + 14px; width: root.w; text: root.card.title; overflow: elide; font-family: T.text; font-size: 14px; font-weight: 600; color: T.ink; }
     Data { y: root.w * 1.5 + 34px; width: root.w; text: root.card.sub; overflow: elide; }
     property <bool> ctrl; property <bool> shift;
-    ta := TouchArea { mouse-cursor: pointer; changed has-hover => { if (self.has-hover) { root.hovered(); } }
+    ta := TouchArea { mouse-cursor: pointer; changed has-hover => { if (self.has-hover) { root.hovered(); } else { root.left(); } }
         pointer-event(e) => { if (e.kind == PointerEventKind.down) { root.ctrl = e.modifiers.control; root.shift = e.modifiers.shift;
             if (e.button == PointerEventButton.right) { root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } } }
         clicked => { if (root.picking || root.ctrl || root.shift) { root.pick(root.shift); } else { root.opened(); } } }
@@ -83,7 +83,7 @@ component Spine inherits Rectangle {
     in property <Card> card;
     in property <bool> dimmed;
     in property <bool> picking;
-    callback opened(); callback hovered(); callback pick(bool); callback menu(length, length);
+    callback opened(); callback hovered(); callback left(); callback pick(bool); callback menu(length, length);
     property <bool> lit: ta.has-hover || card.selected;
     width: card.spine; height: 330px;
     opacity: dimmed ? 0.16 : 1;
@@ -107,7 +107,7 @@ component Spine inherits Rectangle {
     }
     if root.card.watched > 0 && !root.card.done: Filament { x: 0; width: parent.width - 3px; y: 325px; part: root.card.watched; light: root.card.color; }
     property <bool> ctrl; property <bool> shift;
-    ta := TouchArea { mouse-cursor: pointer; changed has-hover => { if (self.has-hover) { root.hovered(); } }
+    ta := TouchArea { mouse-cursor: pointer; changed has-hover => { if (self.has-hover) { root.hovered(); } else { root.left(); } }
         pointer-event(e) => { if (e.kind == PointerEventKind.down) { root.ctrl = e.modifiers.control; root.shift = e.modifiers.shift;
             if (e.button == PointerEventButton.right) { root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } } }
         clicked => { if (root.picking || root.ctrl || root.shift) { root.pick(root.shift); } else { root.opened(); } } }
@@ -121,7 +121,7 @@ export component ShelfView inherits Rectangle {
     in property <int> have-minutes;
     in-out property <length> scroll <=> list.content-y;
     in property <bool> picking;
-    callback open(int); callback hover(int); callback need(int); callback pick(int, bool); callback menu(int, length, length);
+    callback open(int); callback hover(int); callback unhover(int); callback need(int); callback pick(int, bool); callback menu(int, length, length);
     list := ListView {
         for s in root.shelves: Rectangle {
             height: root.spines ? 372px : root.cover-width * 1.5 + 84px;
@@ -129,9 +129,9 @@ export component ShelfView inherits Rectangle {
             Rectangle { x: 28px; width: parent.width - 56px; y: root.spines ? 340px : root.cover-width * 1.5 + 17px; height: 1px; background: T.glass.with-alpha(0.35); }
             Rectangle { x: 28px; width: parent.width - 56px; y: root.spines ? 341px : root.cover-width * 1.5 + 18px; height: 7px; background: @linear-gradient(180deg, T.glass.with-alpha(0.13) 0%, transparent 100%); }
             if !root.spines: HorizontalLayout { x: 40px; y: 10px; spacing: root.gap; alignment: start; height: root.cover-width * 1.5 + 66px;
-                for c in s.cards: Cover { card: c; w: root.cover-width; dimmed: root.have-minutes > 0 && (c.left > root.have-minutes || c.left == 0); picking: root.picking; pick(r) => { root.pick(c.id, r); } menu(x, y) => { root.menu(c.id, x, y); } opened => { root.open(c.id); } hovered => { root.hover(c.id); } need => { root.need(c.id); } } }
+                for c in s.cards: Cover { card: c; w: root.cover-width; dimmed: root.have-minutes > 0 && (c.left > root.have-minutes || c.left == 0); picking: root.picking; pick(r) => { root.pick(c.id, r); } menu(x, y) => { root.menu(c.id, x, y); } opened => { root.open(c.id); } hovered => { root.hover(c.id); } left => { root.unhover(c.id); } need => { root.need(c.id); } } }
             if root.spines: HorizontalLayout { x: 40px; y: 10px; alignment: start; height: 330px;
-                for c in s.cards: Spine { card: c; dimmed: root.have-minutes > 0 && (c.left > root.have-minutes || c.left == 0); picking: root.picking; pick(r) => { root.pick(c.id, r); } menu(x, y) => { root.menu(c.id, x, y); } opened => { root.open(c.id); } hovered => { root.hover(c.id); } } }
+                for c in s.cards: Spine { card: c; dimmed: root.have-minutes > 0 && (c.left > root.have-minutes || c.left == 0); picking: root.picking; pick(r) => { root.pick(c.id, r); } menu(x, y) => { root.menu(c.id, x, y); } opened => { root.open(c.id); } hovered => { root.hover(c.id); } left => { root.unhover(c.id); } } }
         }
     }
 }
