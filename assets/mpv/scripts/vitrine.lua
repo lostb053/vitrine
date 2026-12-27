@@ -305,7 +305,7 @@ end
 -- keys ------------------------------------------------------------------
 -- The list shows the keys that really do these things, so changes in input.conf show up too.
 local KEY = { SPACE = 'Space', LEFT = '←', RIGHT = '→', UP = '↑', DOWN = '↓', PGUP = 'Page Up', PGDWN = 'Page Down', TAB = 'Tab', ESC = 'Esc', ENTER = 'Enter', BS = 'Backspace', DEL = 'Delete', INS = 'Insert', HOME = 'Home', END = 'End',
-  [','] = '< ,', ['.'] = '> .', ['<'] = 'Shift < ,', ['>'] = 'Shift > .' }
+  [','] = '<', ['.'] = '>', ['<'] = 'Shift <', ['>'] = 'Shift >' }
 local function key_name(k)
   local mods, last = k:match('^(.+%+)(.+)$'); if not last then mods, last = '', k end
   if last:match('^%u$') then mods = mods .. 'Shift+' end

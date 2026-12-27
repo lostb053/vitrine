@@ -2,6 +2,11 @@
 
 What's new in each version, newest first. The text of a release is taken from here.
 
+## 1.5.1
+
+**Fixed**
+- In the player's list of keys, the `<` and `>` keys now show as `<` and `>` (and `Shift <` / `Shift >`) instead of `< ,` and `> .`.
+
 ## 1.5.0
 
 **New**
