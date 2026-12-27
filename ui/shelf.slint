@@ -28,10 +28,10 @@ component Picked inherits Rectangle {
 
 /// A frosted pane in front of a poster, with a word or two on it.
 component Frost inherits Rectangle {
-    in property <string> says; in property <length> size: 15px;
-    background: #a9c4bbb0;
+    in property <string> says; in property <length> size: 15px; in property <color> ink: #0d1413; in property <color> tint: #a9c4bbb0;
+    background: root.tint;
     Rectangle { background: @linear-gradient(115deg, #ffffff50 0%, transparent 35%, #ffffff30 60%, transparent 100%); }
-    Text { width: parent.width - 20px; x: 10px; vertical-alignment: center; height: 100%; horizontal-alignment: center; wrap: word-wrap; text: root.says; font-family: T.data; font-size: root.size; color: #0d1413; }
+    Text { width: parent.width - 20px; x: 10px; vertical-alignment: center; height: 100%; horizontal-alignment: center; wrap: word-wrap; text: root.says; font-family: T.data; font-size: root.size; color: root.ink; }
 }
 
 component Cover inherits Rectangle {
@@ -62,7 +62,7 @@ component Cover inherits Rectangle {
         if root.card.ready: Image { width: 100%; height: 100%; source: root.card.poster; image-fit: cover; image-rendering: smooth; }
         // titles whose drive is away, and watched ones until you point at them
         if root.card.offline: Frost { says: "Connect " + root.card.drive; }
-        if root.card.done && !root.card.offline: Frost { says: "Watched"; size: 19px; opacity: root.clear ? 0 : 1; animate opacity { duration: T.glide; easing: Curve.soft; } }
+        if root.card.done && !root.card.offline: Frost { says: "Watched"; size: 19px; ink: white; tint: #4c625bc4; opacity: root.clear ? 0 : 1; animate opacity { duration: T.glide; easing: Curve.soft; } }
         // glass reflection
         Rectangle { opacity: root.lit ? 0.22 : 0; background: @linear-gradient(118deg, #ffffff 0%, transparent 30%); animate opacity { duration: T.glide; easing: Curve.soft; } }
         if root.card.done: Tick { x: parent.width - self.width - 8px; y: 8px; opacity: root.clear || root.card.offline ? 1 : 0; animate opacity { duration: T.glide; easing: Curve.soft; } }
