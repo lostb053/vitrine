@@ -409,9 +409,9 @@ local function read_facts()
   local s = by.sub
   f.sub = s and { join(language(s), codec(s)), join(s.external and 'file beside the video' or 'in the video file', s.title) } or { 'Off', '' }
   local bytes = mp.get_property_number('file-size')
-  f.file = { join(size(bytes), (mp.get_property('filename') or ''):match('%.(%w+)$'), bytes and p.dur > 0 and mbps(bytes * 8 / p.dur) .. ' on average'), mp.get_property('filename') or '' }
+  f.file = { join(size(bytes), (mp.get_property('filename') or ''):upper():match('%.(%w+)$'), bytes and p.dur > 0 and mbps(bytes * 8 / p.dur) .. ' on average'), mp.get_property('filename') or '' }
   local hw = mp.get_property('hwdec-current'); local lost = mp.get_property_number('frame-drop-count', 0) + mp.get_property_number('decoder-frame-drop-count', 0); local hz = mp.get_property_number('display-fps')
-  f.work = { hw and hw ~= '' and hw ~= 'no' and 'Decoded by the graphics card' or 'Decoded by the processor', join(hw ~= 'no' and hw, hz and string.format('%.4g Hz screen', hz), lost == 0 and 'no frames dropped' or lost == 1 and '1 frame dropped' or string.format('%d frames dropped', lost)) }
+  f.work = { hw and hw ~= '' and hw ~= 'no' and 'Decoded by the graphics card' or 'Decoded by the processor', join(hw ~= 'no' and hw, hz and hz > 0 and string.format('%.4g Hz screen', hz), lost == 0 and 'no frames dropped' or lost == 1 and '1 frame dropped' or string.format('%d frames dropped', lost)) }
   if not p.pause then
     rates[#rates + 1] = mp.get_property_number('video-bitrate', 0); if #rates > RATES then table.remove(rates, 1) end
   end
