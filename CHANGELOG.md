@@ -2,6 +2,15 @@
 
 What's new in each version, newest first. The text of a release is taken from here.
 
+## 1.6.0
+
+**New**
+- **See the poster large.** Click the poster on the page of a film or show to see all of it, as large as the window allows. Click again or press Esc to close it. To pick another one, point at the poster and click "Change poster" at its lower edge.
+- Posters are kept in a higher resolution for this. For titles that are on the shelf already, Vitrine fetches the larger picture the first time you open it.
+
+**Under the hood**
+- All libraries are up to date, and those that only Linux needs are no longer listed where that was possible.
+
 ## 1.5.1
 
 **Fixed**

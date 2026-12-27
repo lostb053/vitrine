@@ -1288,7 +1288,7 @@ serde_core 1.0.230  (MIT OR Apache-2.0)  https://github.com/serde-rs/serde
 serde_json 1.0.157  (MIT OR Apache-2.0)  https://github.com/serde-rs/json
 smol_str 0.2.2  (MIT OR Apache-2.0)  https://github.com/rust-analyzer/smol_str
 spin_on 0.1.1  (Apache-2.0 OR MIT)
-thiserror 2.0.21  (MIT OR Apache-2.0)  https://github.com/dtolnay/thiserror
+thiserror 2.0.24  (MIT OR Apache-2.0)  https://github.com/dtolnay/thiserror
 utf8-zero 0.8.1  (MIT OR Apache-2.0)  https://github.com/algesten/utf8-zero
 zmij 1.0.23  (MIT)  https://github.com/dtolnay/zmij
 
@@ -1315,6 +1315,35 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+================================================================================
+adler32furious 0.1.2  (MIT OR Apache-2.0)  https://github.com/srijs/adler32furious
+
+MIT License
+
+Copyright 2026 adler32furious contributors
+Copyright 2016 Eric Biggers
+Copyright 2024 Google LLC
+
+Permission is hereby granted, free of charge, to any person
+obtaining a copy of this software and associated documentation files
+(the "Software"), to deal in the Software without restriction,
+including without limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of the Software,
+and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ================================================================================
 aho-corasick 1.1.5  (Unlicense OR MIT)  https://github.com/BurntSushi/aho-corasick
@@ -2449,8 +2478,8 @@ limitations under the License.
 ~~~~
 
 ================================================================================
-clipboard-win 5.5.0  (BSL-1.0)  https://github.com/DoumanAsh/clipboard-win
-error-code 3.4.0  (BSL-1.0)  https://github.com/DoumanAsh/error-code
+clipboard-win 5.5.1  (BSL-1.0)  https://github.com/DoumanAsh/clipboard-win
+error-code 3.4.1  (BSL-1.0)  https://github.com/DoumanAsh/error-code
 xxhash-rust 0.8.21  (BSL-1.0)  https://github.com/DoumanAsh/xxhash-rust
 
 Boost Software License - Version 1.0 - August 17th, 2003
@@ -3508,7 +3537,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ================================================================================
-field-offset 0.3.7  (MIT OR Apache-2.0)  https://github.com/Diggsey/rust-field-offset
+field-offset 0.3.8  (MIT OR Apache-2.0)  https://github.com/Diggsey/rust-field-offset
 
 MIT License
 
@@ -3606,7 +3635,7 @@ Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
 ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
 
 ================================================================================
-flate2 1.1.11  (MIT OR Apache-2.0)  https://github.com/rust-lang/flate2-rs
+flate2 1.2.0  (MIT OR Apache-2.0)  https://github.com/rust-lang/flate2-rs
 
 Copyright (c) 2014-2026 Alex Crichton
 
@@ -4978,7 +5007,7 @@ SOFTWARE.
 
 ================================================================================
 moxcms 0.8.2  (BSD-3-Clause OR Apache-2.0)  https://github.com/awxkee/moxcms.git
-pxfm 0.2.2  (BSD-3-Clause OR Apache-2.0)  https://github.com/awxkee/pxfm
+pxfm 0.2.4  (BSD-3-Clause OR Apache-2.0)  https://github.com/awxkee/pxfm
 
                                  Apache License
                            Version 2.0, January 2004
@@ -6418,7 +6447,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ================================================================================
-siphasher 1.0.5  (MIT OR Apache-2.0)  https://github.com/jedisct1/rust-siphash
+siphasher 1.0.6  (MIT OR Apache-2.0)  https://github.com/jedisct1/rust-siphash
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -6436,6 +6465,36 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
+sirocco 0.4.3  (MIT OR Apache-2.0)  https://github.com/srijs/sirocco
+
+MIT License
+
+Copyright 2016 Eric Biggers
+Copyright 2024 Google LLC
+Copyright 2026 sirocco contributors
+(the first two from libdeflate, from which parts of this are derived)
+
+Permission is hereby granted, free of charge, to any person
+obtaining a copy of this software and associated documentation files
+(the "Software"), to deal in the Software without restriction,
+including without limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of the Software,
+and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ================================================================================
@@ -7343,7 +7402,7 @@ untrusted 0.9.0  (ISC)  https://github.com/briansmith/untrusted
 // OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ================================================================================
-ureq 3.6.0  (MIT OR Apache-2.0)  https://github.com/algesten/ureq
+ureq 3.6.1  (MIT OR Apache-2.0)  https://github.com/algesten/ureq
 
 MIT License
 
@@ -7368,7 +7427,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ================================================================================
-ureq-proto 0.7.2  (MIT OR Apache-2.0)  https://github.com/algesten/ureq-proto
+ureq-proto 0.7.3  (MIT OR Apache-2.0)  https://github.com/algesten/ureq-proto
 
 Copyright 2022 Martin Algesten
 
@@ -7501,7 +7560,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ================================================================================
-webbrowser 1.2.8  (MIT OR Apache-2.0)  https://github.com/amodm/webbrowser-rs
+webbrowser 1.2.9  (MIT OR Apache-2.0)  https://github.com/amodm/webbrowser-rs
 
 The MIT License (MIT)
 
@@ -8005,8 +8064,8 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 
 ================================================================================
-zune-core 0.5.5  (MIT OR Apache-2.0 OR Zlib)  https://github.com/etemesi254/zune-image
-zune-jpeg 0.5.17  (MIT OR Apache-2.0 OR Zlib)  https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg
+zune-core 0.5.6  (MIT OR Apache-2.0 OR Zlib)  https://github.com/etemesi254/zune-image
+zune-jpeg 0.5.19  (MIT OR Apache-2.0 OR Zlib)  https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg
 
 MIT License
 

@@ -28,7 +28,7 @@ enum Pending { None, Delete(Vec<Doomed>, String), Rename(i64), Place(i64), Tab(i
 
 struct Ui {
     app: App, cx: Cx, tabs: Vec<Tab>, tab: i64, query: String, entries: Vec<Entry>, order: Vec<i64>, rows: Vec<Rc<VecModel<Card>>>, at: HashMap<i64, (usize, usize)>, cols: usize, sig: u64,
-    images: HashMap<i64, (String, Image)>, lru: VecDeque<i64>, asked: HashSet<i64>, decode: crossbeam_channel::Sender<(i64, String)>, wants: Vec<i64>, selected: i64, glow: String,
+    images: HashMap<i64, (String, Image)>, lru: VecDeque<i64>, asked: HashSet<i64>, /** Posters whose large copy was looked for already. */ large_asked: HashSet<String>, decode: crossbeam_channel::Sender<(i64, String)>, wants: Vec<i64>, selected: i64, glow: String,
     entry: i64, season: i32, row: row::Row, drives: drives::State, week: week::State, lines: lines::State, screen: screen::Screen, /** The video fills the screen. */ filled: bool, pending: Pending, found: Vec<meta::Candidate>, search_no: u64, have_seen: bool, host: Option<isize>, player: Option<Arc<Player>>, toast_no: u64, seed: u64, picked: HashSet<i64>, anchor: i64, /** Opened full screen and never been a window yet. */ unsized_yet: bool,
 }
 thread_local! { static UI: RefCell<Option<Ui>> = const { RefCell::new(None) }; }
@@ -58,7 +58,7 @@ pub fn run(paths: Paths) -> Result<()> {
     app.set_sections(strs(settings::SECTIONS));
     let last: i64 = db.get("tab").parse().unwrap_or(1);
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64);
-    let mut u = Ui { app: app.clone_strong(), cx: cx.clone(), tabs: vec![], tab: last, query: String::default(), entries: vec![], order: vec![], rows: vec![], at: HashMap::new(), cols: 0, sig: 0, images: HashMap::new(), lru: VecDeque::new(), asked: HashSet::new(), decode: dtx, wants: vec![],
+    let mut u = Ui { app: app.clone_strong(), cx: cx.clone(), tabs: vec![], tab: last, query: String::default(), entries: vec![], order: vec![], rows: vec![], at: HashMap::new(), cols: 0, sig: 0, images: HashMap::new(), lru: VecDeque::new(), asked: HashSet::new(), large_asked: HashSet::new(), decode: dtx, wants: vec![],
         selected: 0, glow: String::default(), entry: 0, season: -1, row: row::Row::default(), drives: drives::State::default(), week: week::State::default(), lines: lines::State::default(), screen: screen::Screen::new(paths.screen()), filled: false, pending: Pending::None, found: vec![], search_no: 0, have_seen: false, host: None, player: None, toast_no: 0, seed, picked: HashSet::new(), anchor: 0, unsized_yet: db.on("fullscreen") };
     u.look(); u.reload();
     UI.with(|c| *c.borrow_mut() = Some(u));
@@ -217,6 +217,21 @@ impl Ui {
         self.touch(id); if self.app.get_page() == "week" { self.show_week(); } self.show_lines();
         while self.lru.len() > KEEP { let Some(old) = self.lru.pop_front() else { break }; self.images.remove(&old); self.touch(old); }
         if self.app.get_page() == "info" && id == self.entry { let mut i = self.app.get_info(); i.poster.clone_from(&self.images[&id].1); self.app.set_info(i); }
+    }
+    /// Shows the poster of the open title as large as the window allows. One without a large copy is shown as it is until that has been fetched.
+    fn enlarge(&mut self) {
+        let Some(e) = self.entries.iter().find(|e| e.id == self.entry && !e.poster.is_empty()).cloned() else { return };
+        let art = self.cx.paths.art(); let large = art.join(meta::large_name(&e.poster));
+        let here = large.is_file().then(|| Image::load_from_path(&large).ok()).flatten();
+        if here.is_none() && self.large_asked.insert(e.poster.clone()) {
+            let d = self.db();
+            std::thread::spawn(move || match meta::fetch_large(&d, &art, &e) {
+                Ok(true) => later(move |u| if u.entry == e.id && u.app.get_poster_open() { if let Ok(i) = Image::load_from_path(&large) { u.app.set_large(i); } }),
+                Ok(false) => {}
+                Err(x) => { note(&format!("large poster for {}: {x:#}", e.title)); later(move |u| { u.large_asked.remove(&e.poster); }); }
+            });
+        }
+        self.app.set_large(here.unwrap_or_else(|| self.app.get_info().poster)); self.app.set_poster_open(true);
     }
     fn touch(&mut self, id: i64) { if let (Some((r, i)), Some(e)) = (self.at.get(&id).copied(), self.entries.iter().find(|e| e.id == id)) { let c = self.card(e); self.rows[r].set_row_data(i, c); } }
     fn select(&mut self, id: i64, scroll: bool) {
@@ -758,6 +773,7 @@ fn wire_info(app: &App) {
     app.on_toggle_season(|s, w| { ui(|u| { let n = format!("{} season {s}", u.app.get_info().title); let f = u.files_of(Some(s)); u.mark(f, n, w); }); });
     app.on_toggle_all(|w| { ui(|u| { let n = u.app.get_info().title.to_string(); let f = u.files_of(None).into_iter().filter(|f| f.kind != "extra").collect(); u.mark(f, n, w); }); });
     app.on_fix_match(|| { ui(|u| if let Ok(Some(e)) = u.db().entry(u.entry) { u.app.set_dlg_input(e.title.into()); u.app.set_dlg_input2(e.year.map(|y| y.to_string()).unwrap_or_default().into()); u.ask("match", "Which title is this?", "Your choice is kept, even when titles are looked up again.", "", "", Pending::None); u.search_match(); }); });
+    app.on_enlarge(|| { ui(|u| u.enlarge()); });
     app.on_pick_poster(|| { ui(|u| { let (id, d, art) = (u.entry, u.db(), u.cx.paths.art()); std::thread::spawn(move || if let Some(f) = rfd::FileDialog::new().add_filter("Images", &["jpg", "jpeg", "png", "webp"]).pick_file() { let r = std::fs::read(&f).map_err(anyhow::Error::from).and_then(|b| meta::save_poster(&d, &art, id, &b)); later(move |u| { if u.ok(r).is_some() { u.changed(); u.need(id); } }); }); }); });
     app.on_deepen(|| { ui(|u| { let f = u.files_of(None); u.deepen(&f); }); });
     app.on_show_file(|i| { ui(|u| if let Some(f) = u.files_of(None).into_iter().find(|f| f.id == i64::from(i)) { if f.online { explore(&f.path(), true); } else { u.say("The drive isn't connected."); } }); });

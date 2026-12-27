@@ -93,7 +93,7 @@ fn tmdb_meta(db: &Db, id: &str, kind: &str, seasons: &[i32]) -> Result<Meta> {
     let v = tmdb(db, &format!("/{k}/{id}"), &[("append_to_response", "credits,external_ids")])?;
     let mut m = Meta { provider: "TMDB".into(), id: id.into(), title: s(&v[if k == "movie" { "title" } else { "name" }]), year: year(&v[if k == "movie" { "release_date" } else { "first_air_date" }]),
         plot: s(&v["overview"]), genres: names(&v["genres"], "name", 4), people: names(&v["credits"]["cast"], "name", 8), status: s(&v["status"]), rating: v["vote_average"].as_f64().filter(|r| *r > 0.0),
-        poster: tmdb_img(&v["poster_path"], "w500"), backdrop: tmdb_img(&v["backdrop_path"], "w1280"), tvdb: v["external_ids"]["tvdb_id"].as_i64(), tmdb: v["id"].as_i64(), imdb: s(&v["external_ids"]["imdb_id"]), episodes: vec![] };
+        poster: tmdb_img(&v["poster_path"], "w780"), backdrop: tmdb_img(&v["backdrop_path"], "w1280"), tvdb: v["external_ids"]["tvdb_id"].as_i64(), tmdb: v["id"].as_i64(), imdb: s(&v["external_ids"]["imdb_id"]), episodes: vec![] };
     if k == "tv" { m.episodes = tmdb_seasons(db, id, &v, seasons)?; }
     Ok(m)
 }
@@ -328,27 +328,64 @@ pub fn apply(db: &Db, art: &Path, e: &Entry, m: &Meta, state: &str, file: &Optio
 
 pub fn download(url: &str) -> Result<Vec<u8>> { Ok(HTTP.get(url).call()?.body_mut().with_config().limit(40 << 20).read_to_vec()?) }
 
-/// Poster at shelf size, plus its accent colour and a tiny pre-blurred copy used as light.
+const SHELF: (u32, u32) = (360, 540);
+/// More than most screens show, and still a small file.
+const LARGE: (u32, u32) = (1400, 2100);
+/// Fills the shape that posters have on the shelf. What sticks out is cut off evenly.
+fn shelf_size(img: &image::RgbImage) -> image::RgbImage {
+    let (w, h) = SHELF;
+    let scale = (w as f32 / img.width() as f32).max(h as f32 / img.height() as f32);
+    let big = image::imageops::resize(img, (img.width() as f32 * scale).ceil() as u32, (img.height() as f32 * scale).ceil() as u32, image::imageops::FilterType::Lanczos3);
+    image::imageops::crop_imm(&big, (big.width() - w) / 2, (big.height() - h) / 2, w, h).to_image()
+}
+fn write_jpeg(to: &Path, img: &image::RgbImage) -> Result<()> {
+    let mut f = std::io::BufWriter::new(std::fs::File::create(to)?);
+    img.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut f, 88))?; Ok(())
+}
+/// The whole picture, for a look at it up close. One that is no larger than on the shelf isn't kept twice.
+fn save_large(art: &Path, poster: &str, img: &image::RgbImage) -> Result<bool> {
+    if img.width() <= SHELF.0 && img.height() <= SHELF.1 { return Ok(false); }
+    let to = art.join(large_name(poster));
+    if img.width() <= LARGE.0 && img.height() <= LARGE.1 { write_jpeg(&to, img)?; } else { write_jpeg(&to, &image::DynamicImage::ImageRgb8(img.clone()).resize(LARGE.0, LARGE.1, image::imageops::FilterType::Lanczos3).to_rgb8())?; }
+    Ok(true)
+}
+/// Whether both show the same, whatever their size and quality.
+fn same_picture(a: &image::RgbImage, b: &image::RgbImage) -> bool {
+    let small = |i: &image::RgbImage| image::imageops::resize(&shelf_size(i), 24, 36, image::imageops::FilterType::Triangle).into_raw();
+    let (a, b) = (small(a), small(b));
+    a.iter().zip(&b).map(|(x, y)| u64::from(x.abs_diff(*y))).sum::<u64>() < 8 * a.len() as u64
+}
+/// Fetches the large copy of a poster that was saved before there were any. Only if it is the same picture: the person may have chosen another.
+pub fn fetch_large(db: &Db, art: &Path, e: &Entry) -> Result<bool> {
+    let url = match e.provider.as_str() {
+        "TMDB" | "TVmaze" | "AniList" => details(db, &e.provider, &e.provider_id, &e.kind, &[])?.poster,
+        _ => { let ses = Session::new(db); let file = db.files(e.id)?.first().map(MediaFile::path); match file.and_then(|f| ses.owner(e, &f)) { Some((a, v)) => a.meta(v)?.poster, None => String::default() } }
+    };
+    if url.is_empty() { return Ok(false); }
+    let img = image::load_from_memory(&download(&url)?)?.to_rgb8();
+    if !same_picture(&image::open(art.join(&e.poster))?.to_rgb8(), &img) { return Ok(false); }
+    save_large(art, &e.poster, &img)
+}
+
+/// Poster at shelf size and a large copy, plus its accent colour and a tiny pre-blurred copy used as light.
 pub fn save_poster(db: &Db, art: &Path, id: i64, bytes: &[u8]) -> Result<()> {
     std::fs::create_dir_all(art)?;
     let img = image::load_from_memory(bytes)?.to_rgb8();
     let stamp = now();
-    let (w, h) = (360u32, 540u32);
-    let scale = (w as f32 / img.width() as f32).max(h as f32 / img.height() as f32);
-    let big = image::imageops::resize(&img, (img.width() as f32 * scale).ceil() as u32, (img.height() as f32 * scale).ceil() as u32, image::imageops::FilterType::Lanczos3);
-    let p = image::imageops::crop_imm(&big, (big.width() - w) / 2, (big.height() - h) / 2, w, h).to_image();
+    let p = shelf_size(&img);
     let name = format!("{id}-{stamp}.jpg");
-    let mut f = std::io::BufWriter::new(std::fs::File::create(art.join(&name))?);
-    p.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut f, 88))?;
+    write_jpeg(&art.join(&name), &p)?;
+    if let Err(e) = save_large(art, &name, &img) { crate::note(&format!("large poster {name}: {e:#}")); }
     let tiny = image::imageops::resize(&p, 24, 36, image::imageops::FilterType::Triangle);
     let color = accent(&tiny);
     let glow = image::imageops::blur(&image::imageops::resize(&tiny, 96, 54, image::imageops::FilterType::CatmullRom), 9.0);
     glow.save(art.join(format!("{id}-{stamp}-glow.png")))?;
     let old: String = { let c = db.lock(); let o = c.query_row("SELECT poster FROM entries WHERE id=?1", [id], |r| r.get(0)).unwrap_or_default(); c.execute("UPDATE entries SET poster=?2,color=?3 WHERE id=?1", params![id, name, color])?; o };
-    if !old.is_empty() && old != name { let _ = std::fs::remove_file(art.join(&old)); let _ = std::fs::remove_file(art.join(glow_name(&old))); }
+    if !old.is_empty() && old != name { let _ = std::fs::remove_file(art.join(&old)); let _ = std::fs::remove_file(art.join(glow_name(&old))); let _ = std::fs::remove_file(art.join(large_name(&old))); }
     Ok(())
 }
 pub fn glow_name(poster: &str) -> String { poster.replace(".jpg", "-glow.png") }
+pub fn large_name(poster: &str) -> String { poster.replace(".jpg", "-large.jpg") }
 fn save_backdrop(db: &Db, art: &Path, id: i64, bytes: &[u8]) -> Result<()> {
     let img = image::load_from_memory(bytes)?; let name = format!("{id}-back.jpg");
     let mut f = std::io::BufWriter::new(std::fs::File::create(art.join(&name))?);
@@ -391,6 +428,23 @@ mod tests {
         db.lock().execute("INSERT INTO episodes(entry_id,season,episode,title,aired) VALUES(1,0,2,'The Long Thaw','2020-02-14')", []).unwrap();
         release_dates(&db, false).unwrap(); let f = db.files(1).unwrap(); let film = f.iter().find(|f| f.kind == "movie").unwrap(); assert_eq!(film.released, "2020-02-14");
         assert_eq!(crate::order::line(&f).iter().map(|s| s.f.id).collect::<Vec<_>>(), [1, 2, 4, 5, 3]);
+        drop(db); let _ = std::fs::remove_dir_all(d);
+    }
+    #[test] fn large_posters() {
+        let d = std::env::temp_dir().join(format!("vitrine-large-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); let db = Db::open(&d.join("v.db")).unwrap(); let art = d.join("art");
+        db.lock().execute_batch(include_str!("../tests/library-1.0.5.sql").split_once("INSERT INTO tabs").map(|x| format!("INSERT INTO tabs{}", x.1)).unwrap().as_str()).unwrap();
+        let poster = || db.lock().query_row("SELECT poster FROM entries WHERE id=1", [], |r| r.get::<_, String>(0)).unwrap();
+        let picture = |w: u32, h: u32, turned: bool| image::RgbImage::from_fn(w, h, |x, y| { let (a, b) = ((x * 255 / w) as u8, (y * 255 / h) as u8); image::Rgb(if turned { [b, a, 200] } else { [a, b, 40] }) });
+        let bytes = |i: &image::RgbImage| { let mut v = std::io::Cursor::new(vec![]); i.write_to(&mut v, image::ImageFormat::Png).unwrap(); v.into_inner() };
+        let size = |p: &str| image::image_dimensions(art.join(p)).unwrap();
+        // Larger than any screen: the shelf's copy stays small, and the large one keeps its shape.
+        save_poster(&db, &art, 1, &bytes(&picture(2000, 3000, false))).unwrap(); let first = poster();
+        assert_eq!((size(&first), size(&large_name(&first))), ((360, 540), (1400, 2100)));
+        // Another one takes its place. A small one has no large copy.
+        let small = "1-1.jpg"; db.lock().execute("UPDATE entries SET poster=?1 WHERE id=1", [small]).unwrap(); std::fs::rename(art.join(&first), art.join(small)).unwrap(); std::fs::rename(art.join(large_name(&first)), art.join(large_name(small))).unwrap();
+        save_poster(&db, &art, 1, &bytes(&picture(300, 450, false))).unwrap(); let next = poster();
+        assert!(next != small && !art.join(small).exists() && !art.join(large_name(small)).exists() && art.join(&next).exists() && !art.join(large_name(&next)).exists());
+        assert!(same_picture(&picture(360, 540, false), &picture(780, 1170, false)) && !same_picture(&picture(360, 540, false), &picture(780, 1170, true)));
         drop(db); let _ = std::fs::remove_dir_all(d);
     }
     fn c(t: &str, y: i32) -> Candidate { Candidate { title: t.into(), year: Some(y), ..Default::default() } }

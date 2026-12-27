@@ -1,0 +1,5 @@
+[advisories]
+# zbus talks to other programs on Linux. Slint's window library lists it for that, and Vitrine is only built for
+# Windows, where it is not compiled. Slint 1.19 can't use a fixed version (6.9).
+# Remove this once it can.
+ignore = ["RUSTSEC-2026-0724"]
