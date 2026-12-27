@@ -25,7 +25,8 @@ To update, open **Settings > Updates and backup** and choose **Check for updates
 - Each tab pools any number of folders across any number of drives.
 - View covers, or spines whose thickness shows runtime or size.
 - "I have 45 minutes" dims everything that doesn't fit.
-- Unplugged drives stay on the shelf behind frosted glass. Drives are recognised by volume, not letter.
+- Watched titles stand behind frosted glass, which clears when you point at one or select it.
+- Unplugged drives stay on the shelf behind frosted glass too. Drives are recognised by volume, not letter.
 - **This week** shows, day by day, which episodes came in, which are still to come, and which ones you don't have.
 - **Find a line** (Ctrl+L) searches what was said in everything you've watched and plays it from there. Lines come from the subtitles and stay on your PC. Subtitles that are pictures can't be searched.
 - **Drives** shows every drive as a cabinet: how full it is, what is on it, and when an unplugged one was last seen.
@@ -44,7 +45,9 @@ To update, open **Settings > Updates and backup** and choose **Check for updates
 - Play queues the whole show from where you left off, with films and specials where they came out. Drag one to watch it somewhere else, or use its menu or Ctrl and the arrow keys.
 - When the next episode is missing or on an unplugged drive, Vitrine says so and offers the next one that is there.
 - Every episode is tracked separately. Skipping to the end doesn't count as watching.
-- `[` and `]` change the speed in steps of 0.1.
+- Press K in the player for a list of its keys. They are also in [KEYS.md](KEYS.md).
+- The mouse wheel changes what it is over: the position on the seek bar, the speed, audio, subtitles or chapter. Anywhere else it changes the volume.
+- Press I for the media info: picture, sound, subtitles, file, and how playback is going.
 - Press C where a scene starts and again where it ends, and it's saved as a video of its own, beside the film and in its original quality. It can start a few seconds before your mark, because an exact copy can only begin at certain frames.
 - A small card says when a film has a scene during or after the credits. This needs a TMDB key.
 - In full screen, the screen's refresh rate can follow the film, and HDR can be turned on for HDR films. Both are in **Settings > Video** and off at first.

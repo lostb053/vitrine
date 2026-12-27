@@ -11,6 +11,7 @@ local W, H, S = 1280, 720, 1
 local mx, my, inside = -1, -1, false
 local visible, last_move, hot, dirty = 0, 0, {}, true
 local menu, scroll, dragging, thumb, last_ask = nil, 0, nil, nil, -1
+local panel = nil -- 'info' or 'keys': unlike a menu, these don't hold the controls on screen
 local skipped_card, sub_base = nil, nil
 local scene, saving, fly = nil, nil, nil -- the scene being marked, what became of the last one, and its way from the seek bar to the shelf
 local shelf = {} -- the scenes saved while this player is open
@@ -69,10 +70,10 @@ local function icon(name, cx, cy, act, k)
   if o then box(cx - 19, cy - 19, cx + 19, cy + 19, INK, .14, 19) end
   shape(cx - 12 * k, cy - 12 * k, I[name], o and accent or INK, 1, k)
 end
-local function chip(xr, cy, label, act, on)
+local function chip(xr, cy, label, act, on, extra)
   local w = 18 + #label * 8
   local b = { xr - w, cy - 15, xr, cy + 15 }
-  local o = add(b, act)
+  local o = add(b, act, extra)
   if o or on then box(b[1], b[2], b[3], b[4], INK, .14, 8) end
   text((b[1] + b[3]) / 2, cy, 5, label == '×' and 26 or 17, label, (o or on) and accent or INK)
   return xr - w - 4
@@ -200,26 +201,31 @@ end)
 
 -- menus -----------------------------------------------------------------
 local LANG = { eng = 'English', en = 'English', jpn = 'Japanese', ja = 'Japanese', hin = 'Hindi', hi = 'Hindi', chi = 'Chinese', zho = 'Chinese', zh = 'Chinese', kor = 'Korean', spa = 'Spanish', fre = 'French', fra = 'French', ger = 'German', deu = 'German', por = 'Portuguese', ita = 'Italian', rus = 'Russian', ara = 'Arabic', tam = 'Tamil', tel = 'Telugu' }
-local function rows()
+local CHANNELS = { [1] = 'Mono', [2] = 'Stereo', [6] = '5.1', [7] = '6.1', [8] = '7.1' }
+local function channels(n) return n and (CHANNELS[n] or n .. ' ch') end
+local CODEC = { HDMV_PGS_SUBTITLE = 'PGS', DVD_SUBTITLE = 'VobSub', SUBRIP = 'SRT', H264 = 'H.264', EAC3 = 'E-AC3', TRUEHD = 'TrueHD', OPUS = 'Opus', VORBIS = 'Vorbis' }
+local function codec(t) local c = (t.codec or ''):upper(); return CODEC[c] or (c:find('^PCM') and 'PCM') or c end
+local function language(t) return LANG[t.lang or ''] or t.lang or ('Track ' .. t.id) end
+local function rows(kind)
   local r = {}
-  if menu == 'audio' or menu == 'sub' then
-    if menu == 'sub' then r[1] = { 'Off', '', not mp.get_property_number('sid'), function() mp.set_property('sid', 'no'); remember('sub', 'no') end } end
-    for _, t in ipairs(p.tracks) do if t.type == menu then
+  if kind == 'audio' or kind == 'sub' then
+    if kind == 'sub' then r[1] = { 'Off', '', not mp.get_property_number('sid'), function() mp.set_property('sid', 'no'); remember('sub', 'no') end, set = function() mp.set_property('sid', 'no') end, lang = 'no' } end
+    for _, t in ipairs(p.tracks) do if t.type == kind then
       local d = {}
       if t.title and t.title ~= '' then d[#d + 1] = t.title end
-      if t['demux-channel-count'] then d[#d + 1] = ({ [1] = 'Mono', [2] = 'Stereo', [6] = '5.1', [8] = '7.1' })[t['demux-channel-count']] or (t['demux-channel-count'] .. ' ch') end
-      if t.codec then d[#d + 1] = t.codec:upper():gsub('HDMV_PGS_SUBTITLE', 'PGS'):gsub('SUBRIP', 'SRT') end
-      r[#r + 1] = { LANG[t.lang or ''] or t.lang or ('Track ' .. t.id), table.concat(d, ' · '), t.selected, function()
-        mp.set_property(menu == 'audio' and 'aid' or 'sid', t.id)
-        if t.lang then remember(menu, t.lang) end
-      end }
+      d[#d + 1] = channels(t['demux-channel-count'])
+      if t.codec then d[#d + 1] = codec(t) end
+      r[#r + 1] = { language(t), table.concat(d, ' · '), t.selected, function()
+        mp.set_property(kind == 'audio' and 'aid' or 'sid', t.id)
+        if t.lang then remember(kind, t.lang) end
+      end, set = function() mp.set_property(kind == 'audio' and 'aid' or 'sid', t.id) end, lang = t.lang }
     end end
-  elseif menu == 'speed' then
+  elseif kind == 'speed' then
     for _, v in ipairs { .5, .75, 1, 1.25, 1.5, 1.75, 2, 2.5 } do r[#r + 1] = { v .. '×', v == 1 and 'Normal' or '', math.abs(p.speed - v) < .01, function() mp.set_property_number('speed', v) end } end
-  elseif menu == 'chapters' then
+  elseif kind == 'chapters' then
     local cur = current_chapter()
     for i, c in ipairs(p.chapters) do r[#r + 1] = { (c.title and c.title ~= '') and c.title or ('Chapter ' .. i), hms(c.time), c == cur, function() mp.commandv('seek', c.time, 'absolute+exact') end } end
-  elseif menu == 'episodes' then
+  elseif kind == 'episodes' then
     local function name(q) return not data.shelf and q.title or q.season < 0 and q.show or q.show .. (q.title ~= '' and '  ·  ' .. q.title or '') end
     for i, q in ipairs(data.queue) do r[#r + 1] = { q.label, name(q), i - 1 == p.idx, function() mp.set_property_number('playlist-pos', i - 1) end, q.watched } end
   end
@@ -228,14 +234,15 @@ end
 local TITLES = { audio = 'Audio', sub = 'Subtitles', speed = 'Speed', chapters = 'Chapters', episodes = 'Up next' }
 local function menu_page() return math.max(3, math.floor((H - 210) / 44)) end
 local function open(m)
+  if panel == 'keys' then panel = nil end
   if menu == m then menu = nil else
     menu = m; scroll = 0
-    for i, r in ipairs(rows()) do if r[3] then scroll = math.max(0, i - math.ceil(menu_page() / 2)) end end
+    for i, r in ipairs(rows(m)) do if r[3] then scroll = math.max(0, i - math.ceil(menu_page() / 2)) end end
   end
   last_move = mp.get_time(); dirty = true
 end
 local function draw_menu()
-  local r, page = rows(), menu_page()
+  local r, page = rows(menu), menu_page()
   scroll = math.max(0, math.min(scroll, #r - page))
   local n = math.min(page, math.max(#r, 1))
   local w = menu == 'episodes' and (data.shelf and 560 or 400) or 320
@@ -259,6 +266,194 @@ local function draw_menu()
     local h = n * 44; local b = h * page / #r; local t = y1 + 46 + (h - b) * scroll / (#r - page)
     box(x2 - 5, t, x2 - 2, t + b, DIM, .7, 1)
   end
+end
+
+-- the wheel on the seek bar and the buttons --------------------------------
+-- A language is only kept once the wheel has come to rest, so the ones it passes leave no trace.
+local settle
+local function forget_wheel() if settle then settle:kill(); settle = nil end end
+-- One row up or down in the list that a button opens, without going round at the ends.
+local function step(kind, d)
+  if kind ~= 'chapters' then p.tracks = mp.get_property_native('track-list') or p.tracks end
+  local r, at = rows(kind), nil
+  for i, e in ipairs(r) do if e[3] then at = i end end
+  local e = r[at and at - d or 1]
+  if not e then return end
+  if not e.set then e[4](); return end
+  e.set(); forget_wheel()
+  settle = mp.add_timeout(.6, function() settle = nil; if e.lang then remember(kind, e.lang) end end)
+end
+local function current(kind)
+  for _, e in ipairs(rows(kind)) do if e[3] then return e[1] .. ((e[2] or '') ~= '' and '  ·  ' .. e[2] or '') end end
+end
+local WHEEL = {
+  seek = { wheel = function(d) mp.commandv('seek', d * 5) end },
+  speed = { wheel = function(d) mp.set_property_number('speed', math.max(.25, math.min(4, math.floor((p.speed + d * .1) * 100 + .5) / 100))) end, tip = function() return string.format('Speed %g×', p.speed) end },
+}
+for _, kind in ipairs { 'audio', 'sub', 'chapters' } do WHEEL[kind] = { wheel = function(d) step(kind, d) end, tip = function() return current(kind) end } end
+-- What a button is set to, just above it.
+local function draw_tip()
+  for i = 1, #hot do
+    local b = hot[i]; local s = b.extra and b.extra.tip and over(b) and b.extra.tip()
+    if s then
+      s = clip(s, 48); local _, n = s:gsub('[^\128-\191]', ''); local w = n * 7.8 + 24; local cx = math.max(w / 2 + 28, math.min(W - w / 2 - 28, (b[1] + b[3]) / 2))
+      box(cx - w / 2, b[2] - 36, cx + w / 2, b[2] - 6, WALL, .97, 8); text(cx, b[2] - 21, 5, 16, s, INK); return
+    end
+  end
+end
+
+-- keys ------------------------------------------------------------------
+-- The list shows the keys that really do these things, so changes in input.conf show up too.
+local KEY = { SPACE = 'Space', LEFT = '←', RIGHT = '→', UP = '↑', DOWN = '↓', PGUP = 'Page Up', PGDWN = 'Page Down', TAB = 'Tab', ESC = 'Esc', ENTER = 'Enter', BS = 'Backspace', DEL = 'Delete', INS = 'Insert', HOME = 'Home', END = 'End',
+  [','] = '< ,', ['.'] = '> .', ['<'] = 'Shift < ,', ['>'] = 'Shift > .' }
+local function key_name(k)
+  local mods, last = k:match('^(.+%+)(.+)$'); if not last then mods, last = '', k end
+  if last:match('^%u$') then mods = mods .. 'Shift+' end
+  return (mods:gsub('%+', ' ')) .. (KEY[last] or (#last == 1 and last:upper()) or last)
+end
+local bound
+local function read_keys()
+  bound = {}
+  for _, b in ipairs(mp.get_property_native('input-bindings') or {}) do
+    local old = bound[b.key]
+    if b.priority >= 0 and (not old or b.priority >= old.priority) then bound[b.key] = { priority = b.priority, cmd = b.cmd:gsub('%s+#.*$', ''):gsub('%s+', ' '):gsub('^ ', ''):gsub(' $', '') } end
+  end
+end
+-- The key for a command: the usual one if it still does that, or another one that does.
+local function key_for(cmd, usual)
+  if not bound then read_keys() end
+  if bound[usual] and bound[usual].cmd == cmd then return key_name(usual) end
+  local all = {}
+  for k, b in pairs(bound) do if b.cmd == cmd then all[#all + 1] = k end end
+  table.sort(all); return all[1] and key_name(all[1])
+end
+local KEYS = {
+  { { 'Play', { 'Play or pause', { 'cycle pause', 'SPACE' } }, { 'Back or forward 5 seconds', { 'seek -5', 'LEFT' }, { 'seek 5', 'RIGHT' } }, { 'Back or forward 30 seconds', { 'seek -30', 'Shift+LEFT' }, { 'seek 30', 'Shift+RIGHT' } },
+      { 'One frame back or forward', { 'frame-back-step', '<' }, { 'frame-step', '>' } }, { 'Slower or faster', { 'add speed -0.1', '[' }, { 'add speed 0.1', ']' } } },
+    { 'Go to', { 'Previous or next video', { 'playlist-prev', ',' }, { 'playlist-next', '.' } }, { 'Previous or next chapter', { 'add chapter -1', 'PGUP' }, { 'add chapter 1', 'PGDWN' } }, { 'Skip the intro', { 'script-binding vitrine/skip', 'TAB' } }, { 'Episodes', { 'script-binding vitrine/episodes', 'e' } } } },
+  { { 'Sound and picture', { 'Louder or quieter', { 'add volume 5', 'UP' }, { 'add volume -5', 'DOWN' } }, { 'Mute', { 'cycle mute', 'm' } }, { 'Audio or subtitles', { 'script-binding vitrine/audio', 'a' }, { 'script-binding vitrine/subs', 's' } }, { 'Smooth out colour bands', { 'cycle deband', 'b' } }, { 'Full screen', { 'cycle fullscreen', 'f' } } },
+    { 'More', { 'Media info', { 'script-binding vitrine/info', 'i' } }, { 'This list', { 'script-binding vitrine/keys', 'k' } }, { 'Mark and save a scene', { 'script-binding vitrine/scene', 'c' } }, { 'Take a picture', { 'screenshot', 'Ctrl+s' } }, { 'Close the player', { 'script-message vitrine-close', 'q' } } } },
+}
+local function draw_keys()
+  local w, h = math.min(940, W - 56), 476; local x1, y1 = (W - w) / 2, math.max(20, (H - h) / 2); local x2 = x1 + w
+  box(-80, -80, W + 80, H + 80, '000000', .55)
+  box(x1, y1, x2, y1 + h, WALL, .96, 14)
+  text(x1 + 28, y1 + 36, 4, 27, 'Keys', INK, 1, DISPLAY)
+  local half = (w - 56 - 40) / 2
+  for col, groups in ipairs(KEYS) do
+    local l = x1 + 28 + (col - 1) * (half + 40); local y = y1 + 76
+    for _, g in ipairs(groups) do
+      text(l, y, 4, 16, g[1], accent); y = y + 26
+      for i = 2, #g do
+        local x = l + half; local any
+        for k = #g[i], 2, -1 do
+          local name = key_for(g[i][k][1], g[i][k][2])
+          if name then
+            local _, n = name:gsub('[^\128-\191]', ''); local cw = math.max(28, n * 7.6 + 16); any = true
+            box(x - cw, y - 11, x, y + 13, INK, .1, 6); box(x - cw, y - 12, x, y + 11, '2E3322', 1, 6); text(x - cw / 2, y, 5, 15, name, INK); x = x - cw - 6
+          end
+        end
+        text(l, y, 4, 17, g[i][1], INK, any and 1 or .4); y = y + 30
+      end
+      y = y + 14
+    end
+  end
+  text(x1 + 28, y1 + h - 26, 4, 15, 'Mouse wheel: volume, or whatever it is over: seek bar, speed, audio, subtitles, chapters', DIM)
+  -- On top of everything, so any click closes it.
+  add({ 0, 0, W, H }, function() panel = nil end)
+  local o = over { x2 - 44, y1 + 18, x2 - 12, y1 + 50 }
+  if o then box(x2 - 44, y1 + 18, x2 - 12, y1 + 50, INK, .14, 16) end
+  text(x2 - 28, y1 + 33, 5, 24, '×', INK)
+end
+
+-- media info ------------------------------------------------------------
+local facts = nil -- read once a second while the view is open
+local rates = {} -- how much data the picture took, second by second
+local RATES = 60
+local function join(...)
+  local out = {}
+  for i = 1, select('#', ...) do local v = select(i, ...); if v and v ~= '' then out[#out + 1] = v end end
+  return table.concat(out, '  ·  ')
+end
+local function mbps(v) if v and v > 0 then return v >= 1e6 and string.format('%.1f Mbps', v / 1e6) or string.format('%.0f kbps', v / 1e3) end end
+local function size(v) if v and v > 0 then return v >= 2 ^ 30 and string.format('%.1f GB', v / 2 ^ 30) or string.format('%.0f MB', v / 2 ^ 20) end end
+local function sharpness(w, h) return (w >= 3800 or h >= 2100) and '4K' or (w >= 2500 or h >= 1400) and '1440p' or (w >= 1900 or h >= 1060) and '1080p' or (w >= 1270 or h >= 700) and '720p' or h .. 'p' end
+local function depth(v)
+  local f = v['hw-pixelformat'] or v.pixelformat or ''
+  return tonumber(f:match('^p0(1%d)') or f:match('p(1%d)[lb]?e?$')) or f ~= '' and 8 or nil
+end
+local function range(v, t)
+  if t['dolby-vision-profile'] then return 'Dolby Vision' end
+  return v.gamma == 'pq' and 'HDR10' or v.gamma == 'hlg' and 'HLG' or 'SDR'
+end
+local function picture_facts(f, t)
+  local v = mp.get_property_native('video-params') or {}
+  if not v.w then f.video = { 'No picture', '' }; return end
+  local bits, light = depth(v), range(v, t)
+  local shown = mp.get_property('video-target-params/gamma')
+  local fps = mp.get_property_number('container-fps')
+  f.badges = { sharpness(v.w, v.h), light, codec(t) .. (bits and bits > 8 and ' ' .. bits .. '-bit' or '') }
+  f.video = { join(v.w .. ' × ' .. v.h, fps and string.format('%.4g fps', fps), bits and bits .. '-bit'), join(codec(t), light ~= 'SDR' and shown and shown ~= 'pq' and shown ~= 'hlg' and light .. ' shown in SDR' or light, mbps(mp.get_property_number('video-bitrate'))) }
+end
+local function sound_facts(f, t)
+  local a, out = mp.get_property_native('audio-params') or {}, mp.get_property_native('audio-out-params') or {}
+  local n = t['demux-channel-count'] or a['channel-count']
+  f.audio = { join(language(t), channels(n), codec(t)), join(a.samplerate and string.format('%g kHz', a.samplerate / 1000), mbps(mp.get_property_number('audio-bitrate')), out['channel-count'] and out['channel-count'] ~= n and 'played as ' .. channels(out['channel-count']), t.title) }
+  if f.badges then f.badges[#f.badges + 1] = join(channels(n)) end
+end
+local function read_facts()
+  local f, by = { at = mp.get_time() }, {}
+  for _, t in ipairs(mp.get_property_native('track-list') or {}) do if t.selected and not by[t.type] then by[t.type] = t end end
+  if by.video then picture_facts(f, by.video) else f.video = { 'No picture', '' } end
+  if by.audio then sound_facts(f, by.audio) else f.audio = { 'Off', '' } end
+  local s = by.sub
+  f.sub = s and { join(language(s), codec(s)), join(s.external and 'file beside the video' or 'in the video file', s.title) } or { 'Off', '' }
+  local bytes = mp.get_property_number('file-size')
+  f.file = { join(size(bytes), (mp.get_property('filename') or ''):match('%.(%w+)$'), bytes and p.dur > 0 and mbps(bytes * 8 / p.dur) .. ' on average'), mp.get_property('filename') or '' }
+  local hw = mp.get_property('hwdec-current'); local lost = mp.get_property_number('frame-drop-count', 0) + mp.get_property_number('decoder-frame-drop-count', 0); local hz = mp.get_property_number('display-fps')
+  f.work = { hw and hw ~= '' and hw ~= 'no' and 'Decoded by the graphics card' or 'Decoded by the processor', join(hw ~= 'no' and hw, hz and string.format('%.4g Hz screen', hz), lost == 0 and 'no frames dropped' or lost == 1 and '1 frame dropped' or string.format('%d frames dropped', lost)) }
+  if not p.pause then
+    rates[#rates + 1] = mp.get_property_number('video-bitrate', 0); if #rates > RATES then table.remove(rates, 1) end
+  end
+  facts = f; dirty = true
+end
+local function mind_info() if panel == 'info' and (not facts or mp.get_time() - facts.at >= 1) then read_facts() end end
+local function draw_rates(x1, x2, y)
+  local most = 1; for _, v in ipairs(rates) do most = math.max(most, v) end
+  local w = (x2 - x1) / RATES
+  for i = 1, RATES do
+    local v = rates[i - (RATES - #rates)]
+    box(x2 - (RATES - i + 1) * w, y - (v and math.max(2, 30 * v / most) or 2), x2 - (RATES - i) * w - 2, y, v and accent or INK, v and .35 + .65 * i / RATES or .12, 1)
+  end
+end
+-- Stands at the upper left and stays while the film goes on.
+local function draw_info(y1)
+  if not facts then return end
+  local x1, w = 28, 470; local x2, y2 = x1 + w, y1 + 424
+  add({ x1, y1, x2, y2 }, function() end)
+  box(x1, y1, x2, y2, WALL, .9, 14)
+  text(x1 + 20, y1 + 30, 4, 24, 'Media info', INK, 1, DISPLAY)
+  if add({ x2 - 44, y1 + 14, x2 - 12, y1 + 46 }, function() panel = nil end) then box(x2 - 44, y1 + 14, x2 - 12, y1 + 46, INK, .14, 16) end
+  text(x2 - 28, y1 + 29, 5, 24, '×', INK)
+  local x = x1 + 20
+  for i, b in ipairs(facts.badges or {}) do if b ~= '' then
+    local bw = #b * 8.4 + 20
+    box(x, y1 + 54, x + bw, y1 + 80, i == 1 and accent or INK, i == 1 and 1 or .12, 7); text(x + bw / 2, y1 + 67, 5, 16, b, i == 1 and WALL or INK); x = x + bw + 6
+  end end
+  local y = y1 + 108
+  for _, r in ipairs { { 'Picture', facts.video }, { 'Sound', facts.audio }, { 'Subtitles', facts.sub }, { 'File', facts.file }, { 'Playing', facts.work } } do
+    text(x1 + 20, y, 4, 16, r[1], accent)
+    text(x1 + 112, y, 4, 18, clip(r[2][1], 40), INK)
+    if r[2][2] ~= '' then text(x1 + 112, y + 20, 4, 15, clip(r[2][2], 49), DIM) end
+    y = y + 50
+  end
+  draw_rates(x1 + 20, x2 - 20, y2 - 20)
+  text(x1 + 20, y2 - 62, 4, 14, 'Data for the picture, last minute', DIM)
+end
+local function show_panel(name)
+  panel = panel ~= name and name or nil; menu = nil; facts = nil; rates = {}
+  if panel == 'keys' then read_keys() end
+  mind_info(); dirty = true
 end
 
 -- main draw -------------------------------------------------------------
@@ -343,44 +538,7 @@ local function draw_fly(y2)
   local l, r = a + (tx - a) * k, b + (tx + 5 - b) * k; local top = y - 5 + (ty - y + 5) * k - up; local tall = 10 + 12 * k
   box(l, top, r, top + tall, accent, .35, 2, 8); box(l, top, r, top + tall, accent, 1, 1)
 end
-local function draw()
-  dirty = false
-  hot = {}
-  ass = assdraw.ass_new()
-  local real = visible
-  local q, nxt = item(), item(p.idx + 1)
-
-  -- prompts are visible even when the controls are hidden
-  visible = 1
-  local ch, ch_end = current_chapter(); local kind = chapter_kind(ch)
-  local lift = real > 0 and 128 or 40
-  local left = p.dur - p.pos
-  local carded = false
-  if kind == 'intro' and p.dur > 0 and not menu then
-    local b = { W - 188, H - lift - 44, W - 28, H - lift }
-    local o = add(b, do_skip); box(b[1], b[2], b[3], b[4], o and accent or WALL, o and 1 or .85, 22)
-    text((b[1] + b[3]) / 2, (b[2] + b[4]) / 2, 5, 19, 'Skip ' .. ((ch.title or ''):lower():find('recap') and 'recap' or 'intro'), o and WALL or INK)
-  elseif nxt and data.autoplay and not menu and p.dur > 60 and (left <= data.upnext or kind == 'credits') and left > 0 and skipped_card ~= p.idx then
-    carded = true
-    local b = { W - 388, H - lift - 84, W - 28, H - lift }
-    local o = add(b, function() mp.commandv('playlist-next') end)
-    box(b[1], b[2], b[3], b[4], WALL, .92, 14)
-    box(b[1], b[4] - 3, b[1] + (b[3] - b[1]) * math.max(0, 1 - left / math.max(data.upnext, 1)), b[4], accent, 1)
-    text(b[1] + 20, b[2] + 24, 4, 15, 'Next: ' .. nxt.label .. ((nxt.gap or '') ~= '' and '  ·  ' .. nxt.gap or ''), DIM)
-    local name = nxt.title ~= '' and nxt.title or nxt.label
-    if q and nxt.entry ~= q.entry then name = nxt.show end
-    text(b[1] + 20, b[2] + 52, 4, 21, clip(name, 30), o and accent or INK, 1, DISPLAY)
-    if add({ b[3] - 34, b[2] + 4, b[3] - 6, b[2] + 32 }, function() skipped_card = p.idx end) then box(b[3] - 34, b[2] + 4, b[3] - 6, b[2] + 32, INK, .14, 14) end
-    text(b[3] - 20, b[2] + 17, 5, 20, '×', INK)
-  end
-  local low = 138
-  if scene then draw_scene(low); low = low + 56 end
-  if saving then draw_saving(low) end
-  if fly then draw_fly(low) end
-  if note and not menu then draw_note(lift + (carded and 96 or 0)) end
-  visible = real
-  if visible <= 0 then hide_thumb(); ov.res_x, ov.res_y, ov.data = W, H, ass.text; ov:update(); return end
-
+local function draw_controls(q, left)
   box(-80, H - 120, W + 80, H + 80, '000000', .78, 0, 40)
   box(-80, -80, W + 80, 60, '000000', .6, 0, 40)
   -- top: back, title
@@ -397,7 +555,7 @@ local function draw()
   -- seek bar, cut at chapters
   local x1, x2, y = 28, W - 28, H - 92
   bar = { x1, y - 12, x2, y + 12 }
-  local on = add({ x1, y - 12, x2, y + 12 }, 'seek') or dragging == 'seek'
+  local on = add({ x1, y - 12, x2, y + 12 }, 'seek', WHEEL.seek) or dragging == 'seek'
   local h = on and 4 or 2.5
   local frac = p.dur > 0 and p.pos / p.dur or 0
   local cuts = { 0 }
@@ -463,12 +621,54 @@ local function draw()
   icon('full', W - 48, cy, function() mp.commandv('cycle', 'fullscreen') end, .85)
   local x = W - 78
   if #data.queue > 1 then x = chip(x, cy, data.shelf and 'Queue' or 'Episodes', function() open('episodes') end, menu == 'episodes') end
-  if #p.chapters > 1 then x = chip(x, cy, 'Chapters', function() open('chapters') end, menu == 'chapters') end
-  x = chip(x, cy, 'Subtitles', function() open('sub') end, menu == 'sub')
-  x = chip(x, cy, 'Audio', function() open('audio') end, menu == 'audio')
-  x = chip(x, cy, (p.speed == 1 and '1' or string.format('%g', p.speed)) .. 'x', function() open('speed') end, menu == 'speed')
+  if #p.chapters > 1 then x = chip(x, cy, 'Chapters', function() open('chapters') end, menu == 'chapters', WHEEL.chapters) end
+  x = chip(x, cy, 'Subtitles', function() open('sub') end, menu == 'sub', WHEEL.sub)
+  x = chip(x, cy, 'Audio', function() open('audio') end, menu == 'audio', WHEEL.audio)
+  x = chip(x, cy, (p.speed == 1 and '1' or string.format('%g', p.speed)) .. 'x', function() open('speed') end, menu == 'speed', WHEEL.speed)
   if p.dur > 0 then chip(x, cy, 'Scene', scene_key, scene ~= nil) end
-  if menu then draw_menu() end
+  if menu then draw_menu() else draw_tip() end
+end
+local function draw()
+  dirty = false
+  hot = {}
+  ass = assdraw.ass_new()
+  local real = visible
+  local q, nxt = item(), item(p.idx + 1)
+
+  -- prompts are visible even when the controls are hidden
+  visible = 1
+  local ch, ch_end = current_chapter(); local kind = chapter_kind(ch)
+  local lift = real > 0 and 128 or 40
+  local left = p.dur - p.pos
+  local carded = false
+  if kind == 'intro' and p.dur > 0 and not menu then
+    local key = key_for('script-binding vitrine/skip', 'TAB')
+    local say = (key and 'Press ' .. key .. ' to skip ' or 'Skip ') .. ((ch.title or ''):lower():find('recap') and 'recap' or 'intro')
+    local b = { W - 28 - 34 - #say * 8.4, H - lift - 44, W - 28, H - lift }
+    local o = add(b, do_skip); box(b[1], b[2], b[3], b[4], o and accent or WALL, o and 1 or .85, 22)
+    text((b[1] + b[3]) / 2, (b[2] + b[4]) / 2, 5, 19, say, o and WALL or INK)
+  elseif nxt and data.autoplay and not menu and p.dur > 60 and (left <= data.upnext or kind == 'credits') and left > 0 and skipped_card ~= p.idx then
+    carded = true
+    local b = { W - 388, H - lift - 84, W - 28, H - lift }
+    local o = add(b, function() mp.commandv('playlist-next') end)
+    box(b[1], b[2], b[3], b[4], WALL, .92, 14)
+    box(b[1], b[4] - 3, b[1] + (b[3] - b[1]) * math.max(0, 1 - left / math.max(data.upnext, 1)), b[4], accent, 1)
+    text(b[1] + 20, b[2] + 24, 4, 15, 'Next: ' .. nxt.label .. ((nxt.gap or '') ~= '' and '  ·  ' .. nxt.gap or ''), DIM)
+    local name = nxt.title ~= '' and nxt.title or nxt.label
+    if q and nxt.entry ~= q.entry then name = nxt.show end
+    text(b[1] + 20, b[2] + 52, 4, 21, clip(name, 30), o and accent or INK, 1, DISPLAY)
+    if add({ b[3] - 34, b[2] + 4, b[3] - 6, b[2] + 32 }, function() skipped_card = p.idx end) then box(b[3] - 34, b[2] + 4, b[3] - 6, b[2] + 32, INK, .14, 14) end
+    text(b[3] - 20, b[2] + 17, 5, 20, '×', INK)
+  end
+  local low = 138
+  if scene then draw_scene(low); low = low + 56 end
+  if saving then draw_saving(low) end
+  if fly then draw_fly(low) end
+  if note and not menu then draw_note(lift + (carded and 96 or 0)) end
+  if panel == 'info' then draw_info(low - 48) end
+  visible = real
+  if visible > 0 then draw_controls(q, left) else hide_thumb() end
+  if panel == 'keys' then hide_thumb(); visible = 1; draw_keys(); visible = real end
   ov.res_x, ov.res_y, ov.data = W, H, ass.text
   ov:update()
 end
@@ -488,7 +688,7 @@ mp.add_periodic_timer(1 / 30, function()
       sub_base = mp.get_property_number('sub-pos', 100); mp.set_property_number('sub-pos', math.min(sub_base, 82))
     elseif visible == 0 and sub_base then mp.set_property_number('sub-pos', sub_base); sub_base = nil end
   end
-  mind_note(); mind_scene()
+  mind_note(); mind_scene(); mind_info()
   if dirty then draw() end
 end)
 
@@ -508,7 +708,7 @@ mp.observe_property('mouse-pos', 'native', function(_, m)
   if (dragging == 'from' or dragging == 'to') and scene and scene.b then scene_drag(false) end
   if dragging == 'volume' then mp.set_property_number('volume', math.max(0, math.min(100, (mx - bar.v1) / (bar.v2 - bar.v1) * 100))) end
 end)
-local function obs(name, kind, f) mp.observe_property(name, kind, function(_, v) f(v); if visible > 0 or name == 'time-pos' then dirty = true end end) end
+local function obs(name, kind, f) mp.observe_property(name, kind, function(_, v) f(v); if visible > 0 or panel then dirty = true end end) end
 local last_draw = 0
 mp.observe_property('time-pos', 'number', function(_, v)
   p.pos = v or 0
@@ -520,7 +720,7 @@ obs('volume-max', 'number', function(v) p.vol_max = v or 100 end)
 obs('volume', 'number', function(v) p.vol = v or 0; last_move = mp.get_time() end)
 obs('mute', 'bool', function(v) p.mute = v end)
 obs('speed', 'number', function(v) p.speed = v or 1 end)
-obs('playlist-pos', 'number', function(v) p.idx = v or 0; accent = (item() or {}).accent or GLASS; menu = nil; last_ask = -1; hide_thumb(); thumb = nil; last_move = mp.get_time() end)
+obs('playlist-pos', 'number', function(v) p.idx = v or 0; accent = (item() or {}).accent or GLASS; menu = nil; forget_wheel(); facts = nil; rates = {}; last_ask = -1; hide_thumb(); thumb = nil; last_move = mp.get_time() end)
 obs('chapter-list', 'native', function(v) p.chapters = v or {} end)
 obs('track-list', 'native', function(v) p.tracks = v or {} end)
 obs('demuxer-cache-time', 'number', function(v) p.cache = v or 0 end)
@@ -557,15 +757,21 @@ mp.add_forced_key_binding('MBTN_LEFT_DBL', 'dbl', function()
   mp.commandv('cycle', 'fullscreen')
 end)
 local function wheel(d, name)
-  mp.add_forced_key_binding(name, name, function() if menu then scroll = scroll - d; dirty = true else mp.commandv('add', 'volume', d * 5) end end)
+  mp.add_forced_key_binding(name, name, function()
+    if panel == 'keys' then return end
+    for i = #hot, 1, -1 do if hot[i].extra and hot[i].extra.wheel and over(hot[i]) then hot[i].extra.wheel(d); last_move = mp.get_time(); dirty = true; return end end
+    if menu then scroll = scroll - d; dirty = true else mp.commandv('add', 'volume', d * 5) end
+  end)
 end
 wheel(1, 'WHEEL_UP'); wheel(-1, 'WHEEL_DOWN')
 mp.add_forced_key_binding('ESC', 'escape', function()
-  if menu then menu = nil; dirty = true elseif scene then scene_off() elseif mp.get_property_bool('fullscreen') and not data.full then mp.set_property_bool('fullscreen', false) else mp.commandv('script-message', 'vitrine-close') end
+  if panel then panel = nil; dirty = true elseif menu then menu = nil; dirty = true elseif scene then scene_off() elseif mp.get_property_bool('fullscreen') and not data.full then mp.set_property_bool('fullscreen', false) else mp.commandv('script-message', 'vitrine-close') end
 end)
 mp.add_key_binding(nil, 'audio', function() open('audio') end)
 mp.add_key_binding(nil, 'subs', function() open('sub') end)
 mp.add_key_binding(nil, 'episodes', function() open('episodes') end)
-mp.add_key_binding(nil, 'skip', do_skip)
+mp.add_key_binding('TAB', 'skip', do_skip)
+mp.add_key_binding('i', 'info', function() show_panel('info') end)
+mp.add_key_binding('k', 'keys', function() show_panel('keys') end)
 mp.add_key_binding('c', 'scene', scene_key)
 mp.register_event('file-loaded', function() skipped_card = nil; note = nil; fly = nil; if scene then scene_off() end; last_move = mp.get_time(); dirty = true end)

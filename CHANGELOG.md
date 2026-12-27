@@ -2,6 +2,20 @@
 
 What's new in each version, newest first. The text of a release is taken from here.
 
+## 1.5.0
+
+**New**
+- **Watched titles are frosted.** On the shelf, a cover you've watched stands behind frosted glass that says "Watched". The glass clears when you point at the cover or select it. Spines keep their tick, because the glass would hide their titles.
+- **Media info.** Press I in the player to see the resolution, HDR, codecs, bitrates, languages and file size, and whether frames are being dropped. It stays open while the film goes on. Press I again or Esc to close it.
+- **All keys at a glance.** Press K in the player for a list. If you changed keys in `input.conf`, it shows yours.
+- **The mouse wheel does more.** Over the seek bar it goes back and forward, and over the speed, audio, subtitles and chapters buttons it changes them. Pointing at one of those buttons shows what it's set to. Everywhere else it's still the volume.
+
+**Changed keys**
+- Page Up goes to the previous chapter and Page Down to the next one. It was the other way round.
+- `,` and `.` (the keys with `<` and `>`) go to the previous and next video. With Shift they go one frame back or forward, which is what they did without it before.
+- Tab skips the intro, and the button says so: "Press Tab to skip intro". It was I before.
+- If you edited `input.conf` yourself, Vitrine leaves your file alone, so add the new keys there or use "Reset player to defaults".
+
 ## 1.4.4
 
 **Better**
