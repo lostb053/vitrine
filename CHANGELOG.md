@@ -2,6 +2,11 @@
 
 What's new in each version, newest first. The text of a release is taken from here.
 
+## 1.6.1
+
+**Changed**
+- **The shelf lets go of a poster.** When the pointer leaves, the last poster no longer stays lifted and lit, and the line at the bottom clears. With the arrow keys, the first press shows where you are.
+
 ## 1.6.0
 
 **New**
