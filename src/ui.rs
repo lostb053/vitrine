@@ -236,7 +236,7 @@ impl Ui {
         self.app.set_large(here.unwrap_or_else(|| self.app.get_info().poster)); self.app.set_poster_open(true);
     }
     fn touch(&mut self, id: i64) { if let (Some((r, i)), Some(e)) = (self.at.get(&id).copied(), self.entries.iter().find(|e| e.id == id)) { let c = self.card(e); self.rows[r].set_row_data(i, c); } }
-    fn light(&mut self, id: i64) {
+    fn light_card(&mut self, id: i64) {
         let old = std::mem::replace(&mut self.lit, id);
         if old != id { self.touch(old); self.touch(id); }
         self.placard();
@@ -250,10 +250,10 @@ impl Ui {
     /// Lets go of a title the pointer has left. One with its menu open stays lit until that closes, and one lit by the keys stays lit.
     fn settle(&mut self) {
         if self.app.get_page() != "shelf" || self.app.get_menu().row_count() > 0 { return; }
-        self.light(if stays_lit(self.lit, self.over, self.keyed) { self.lit } else { 0 });
+        self.light_card(if stays_lit(self.lit, self.over, self.keyed) { self.lit } else { 0 });
     }
     fn select(&mut self, id: i64, scroll: bool) {
-        self.selected = id; self.keyed = scroll; self.light(id);
+        self.selected = id; self.keyed = scroll; self.light_card(id);
         if scroll { if let Some((r, _)) = self.at.get(&id) {
             let row = if self.app.get_spines() { 372.0 } else { self.app.get_cover_width() * 1.5 + 84.0 }; let (top, view, y) = (*r as f32 * row, self.app.get_shelf_height(), -self.app.get_shelf_scroll());
             if top < y { self.app.invoke_scroll_to(-top); } else if top + row > y + view { self.app.invoke_scroll_to(-(top + row - view)); }
