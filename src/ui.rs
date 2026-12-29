@@ -530,27 +530,33 @@ impl Ui {
     /// Loads a title as if its page were open, so the page's own actions work from the shelf.
     fn target(&mut self, id: i64) { self.entry = id; self.season = -1; self.show_info(); }
     fn accept(&mut self) {
-        let d = self.db(); let p = std::mem::replace(&mut self.pending, Pending::None);
-        match p {
+        match std::mem::replace(&mut self.pending, Pending::None) {
             Pending::Delete(jobs, what) => { self.run_delete(jobs, what); return; }
-            Pending::Rename(id) => { if !self.rename_file(id) { self.pending = Pending::Rename(id); return; } }
+            Pending::Rename(id) => if !self.rename_file(id) { self.pending = Pending::Rename(id); return; },
             Pending::Place(id) => if !self.order_after(id) { self.pending = Pending::Place(id); return; },
+            Pending::Quit => { let _ = slint::quit_event_loop(); return; }
+            Pending::Restart => if self.restart() { return; },
+            Pending::Leave(to) => { if !self.save_file() { self.pending = Pending::Leave(to); return; } self.app.set_dialog("".into()); self.app.invoke_focus_shelf(); self.go(to); return; }
+            Pending::Poster(id, url, got) => if !self.take_poster(id, url, got) { return; },
+            p => self.carry_out(p),
+        }
+        self.app.set_dialog("".into()); self.changed(); self.app.invoke_focus_shelf();
+    }
+    /// What was agreed to, where the question can close whatever comes of it.
+    fn carry_out(&mut self, p: Pending) {
+        match p {
             Pending::Tab(id) => self.drop_tab(id),
             Pending::Folder(id) => self.drop_folder(id),
             Pending::Move(p) => self.start_move(*p),
             Pending::Play(id) => self.play(Some(id), false),
-            Pending::Arr(id) => { let r = arr::remove(&d, &id); self.ok(r); self.section(7); }
-            Pending::Quit => { let _ = slint::quit_event_loop(); return; }
+            Pending::Arr(id) => { let r = arr::remove(&self.db(), &id); self.ok(r); self.section(7); }
             Pending::Lines => self.forget_lines(),
             Pending::Reset => self.reset_player(),
             Pending::Restore(p) => self.restore_backup(&p),
             Pending::Update(v) => self.fetch_update(v),
-            Pending::Restart => if self.restart() { return; },
-            Pending::Leave(to) => { if !self.save_file() { self.pending = Pending::Leave(to); return; } self.app.set_dialog("".into()); self.app.invoke_focus_shelf(); self.go(to); return; }
-            Pending::Poster(id, url, got) => if !self.take_poster(id, url, got) { return; },
-            Pending::None => {}
+            // `accept` sees to these, because their question may have to stay open.
+            Pending::None | Pending::Delete(..) | Pending::Rename(_) | Pending::Place(_) | Pending::Quit | Pending::Restart | Pending::Leave(_) | Pending::Poster(..) => {}
         }
-        self.app.set_dialog("".into()); self.changed(); self.app.invoke_focus_shelf();
     }
     /// False when the new name can't be used, so that it can be changed.
     fn rename_file(&mut self, id: i64) -> bool {
