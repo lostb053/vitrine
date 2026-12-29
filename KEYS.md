@@ -39,7 +39,7 @@ Press **K** while something plays to see these in the player. That list shows th
 | Key | What it does |
 | --- | --- |
 | I | Media info |
-| O, or the menu key | Options: shape and size of the picture, sound output, timing of sound and subtitles, second subtitles, repeat |
+| O, or the menu key | Options: aspect ratio and size of the picture, sound output, timing of sound and subtitles, second subtitles, repeat |
 | K | The list of keys |
 | C | Mark where a scene starts, then where it ends, then save it. Enter works for the last two as well |
 | Ctrl + S | Save a picture of the video to the desktop |

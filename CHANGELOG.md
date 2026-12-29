@@ -11,7 +11,7 @@ What's new in each version, newest first. The text of a release is taken from he
 - **Look for updates once a week**, if you turn it on in Settings, Updates and backup. The shelf then says when a new version is out. Nothing is downloaded until you say so.
 - **You decide about posters.** If you chose a poster yourself and another one turns up, Vitrine shows both and asks which one you want.
 - **Always update player files**, off at first. With it on, Vitrine's newer player files replace the ones you edited, and yours go to the backups folder.
-- **An Options button in the player**, with what used to need a key or mpv's own menu: fill the screen, the picture's shape, colour bands, a picture of the video, sound output, the timing of sound and subtitles, second subtitles, repeat, media info and the keys.
+- **An Options button in the player**, with what used to need a key or mpv's own menu: fill the screen, the aspect ratio, colour bands, a picture of the video, sound output, the timing of sound and subtitles, second subtitles, repeat, media info and the keys.
 - **A menu for episodes and files.** Right-click one, or press the menu key.
 
 **Changed**

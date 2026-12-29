@@ -42,6 +42,7 @@ const SHIPPED: &[(&str, &[&str])] = &[
         "7d8a2b2e7043c202a6962df7581f9c5ced3f6a786692b902ba86ab68e098ec92",
         "33147e7ac2338058dfc46086dc8e85f29eae2ee3faa61888cf05bfad2c28ec49",
         "b3f6c4d73f4d9d6bcd1c1494354f22b0928dadc691a5291b1fd74e253e281887",
+        "d48498732bbc051906e9d7dd9a33e39a56d7125311ff9b8b095104acc039753a",
     ]),
 ];
 

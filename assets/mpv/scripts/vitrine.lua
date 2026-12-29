@@ -252,7 +252,7 @@ local function rows(kind)
   end
   return r
 end
-local TITLES = { audio = 'Audio', sub = 'Subtitles', speed = 'Speed', chapters = 'Chapters', episodes = 'Up next', second = 'Second subtitles', device = 'Sound output', shape = 'Shape of the picture', more = 'Options' }
+local TITLES = { audio = 'Audio', sub = 'Subtitles', speed = 'Speed', chapters = 'Chapters', episodes = 'Up next', second = 'Second subtitles', device = 'Sound output', shape = 'Aspect ratio', more = 'Options' }
 -- The lists that the menu button's menu leads to.
 local UNDER = { second = true, device = true, shape = true }
 local function menu_page() return math.max(3, math.floor((H - 210) / 44)) end
@@ -275,7 +275,7 @@ local function options()
   local subs = 0; for _, t in ipairs(p.tracks) do if t.type == 'sub' then subs = subs + 1 end end
   local r = { { head = 'Picture' },
     { 'Fill the screen', on = mp.get_property_number('panscan', 0) > 0, go = function(on) mp.set_property_number('panscan', on and 0 or 1) end },
-    { 'Shape', to = 'shape' },
+    { 'Aspect ratio', to = 'shape' },
     { 'Smooth out colour bands', on = mp.get_property_bool('deband'), go = function() mp.commandv('cycle', 'deband') end },
     { 'Take a picture', key = { 'screenshot', 'Ctrl+s' }, go = function() mp.commandv('screenshot') end, close = true },
     { head = 'Sound and subtitles' }, { 'Sound output', to = 'device' }, { 'Sound timing', step = SOUND_DELAY } }
