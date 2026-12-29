@@ -28,7 +28,8 @@ Vitrine connects to these services straight from your PC. Like any website, each
 - **AniList**: titles on anime and mixed shelves, any title you search for with "Fix match", and its numbers for the ones it found.
 - **Picture servers** of these services, or the ones Sonarr and Radarr name: which poster or background to download.
 - **Your own Sonarr and Radarr**, only if you set them up: their key, and requests about your titles. When you move or delete a title in Vitrine, it can tell them.
-- **GitHub**, only when you check for updates, update Vitrine or mpv, or open the changelog, and once a week if you turn on "Look for updates once a week" (it's off at first): a request for the release information or the file. GitHub counts downloads, and anyone can see that number.
+- **SourceForge**, only when you update mpv: a request for the file. It counts downloads, and passes the request on to one of its mirrors.
+- **GitHub**, only when you check for updates, update Vitrine, or open the changelog, and once a week if you turn on "Look for updates once a week" (it's off at first): a request for the release information or the file. GitHub counts downloads, and anyone can see that number.
 
 Titles come from the names of your files and folders. If Vitrine can't tell which part is the title, it may look up the whole name, also for a home video. The videos themselves, your watch history and the lines from subtitles are never sent to anyone.
 

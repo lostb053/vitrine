@@ -297,7 +297,7 @@ local function current(kind)
 end
 local WHEEL = {
   volume = { wheel = function(d) mp.commandv('add', 'volume', d * 5) end },
-  speed = { wheel = function(d) mp.set_property_number('speed', math.max(.25, math.min(4, math.floor((p.speed + d * .1) * 100 + .5) / 100))) end, tip = function() return string.format('Speed %g×', p.speed) end, right = function() open('speed') end },
+  speed = { wheel = function(d) mp.set_property_number('speed', math.max(.25, math.min(4, math.floor((p.speed + d * .1) * 100 + .5) / 100))) end, tip = function() return string.format('Speed %g×', p.speed) end, right = function() mp.set_property_number('speed', 1) end },
 }
 for _, kind in ipairs { 'audio', 'sub', 'chapters' } do WHEEL[kind] = { wheel = function(d) step(kind, d) end, tip = function() return current(kind) end } end
 -- What a button is set to, just above it.
@@ -633,7 +633,7 @@ local function draw_controls(q, left)
   if #p.chapters > 1 then x = chip(x, cy, 'Chapters', function() open('chapters') end, menu == 'chapters', WHEEL.chapters) end
   x = chip(x, cy, 'Subtitles', function() open('sub') end, menu == 'sub', WHEEL.sub)
   x = chip(x, cy, 'Audio', function() open('audio') end, menu == 'audio', WHEEL.audio)
-  x = chip(x, cy, (p.speed == 1 and '1' or string.format('%g', p.speed)) .. 'x', function() if menu == 'speed' then menu = nil end; mp.set_property_number('speed', 1) end, menu == 'speed', WHEEL.speed)
+  x = chip(x, cy, (p.speed == 1 and '1' or string.format('%g', p.speed)) .. 'x', function() open('speed') end, menu == 'speed', WHEEL.speed)
   if p.dur > 0 then chip(x, cy, 'Scene', scene_key, scene ~= nil) end
   if menu then draw_menu() else draw_tip() end
 end
@@ -765,10 +765,11 @@ mp.add_forced_key_binding('MBTN_LEFT_DBL', 'dbl', function()
   for i = 1, #hot do if over(hot[i]) then return end end
   mp.commandv('cycle', 'fullscreen')
 end)
--- Only a left click plays or pauses. A right click opens the list of a button whose left click does something else.
+-- A right click plays or pauses wherever the mouse is, apart from the speed, which it sets back to normal.
 mp.add_forced_key_binding('MBTN_RIGHT', 'right', function()
   if panel == 'keys' then return end
-  for i = #hot, 1, -1 do if over(hot[i]) then local f = hot[i].extra and hot[i].extra.right; if f then f(); dirty = true end; return end end
+  for i = #hot, 1, -1 do if hot[i].extra and hot[i].extra.right and over(hot[i]) then hot[i].extra.right(); dirty = true; return end end
+  mp.commandv('cycle', 'pause')
 end)
 local function wheel(d, name)
   mp.add_forced_key_binding(name, name, function()

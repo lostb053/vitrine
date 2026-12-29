@@ -6,8 +6,7 @@ State on 29 December 2026. Branch `audit-decisions`, pull request 18. Not merged
 
 | | |
 | --- | --- |
-| Done | Findings 1 to 20, the four decisions below, and the player's mouse controls |
-| Agreed, not started | 21, 23 and 24 |
+| Done | Findings 1 to 21, 23 and 24, the four decisions below, and the player's mouse controls |
 | Not wanted if it means signing by hand | 22 |
 | Last commit with every check passed on real Windows | `33d264b` |
 
@@ -33,10 +32,10 @@ Numbers are those of the audit. "Now" is what 1.7.0 does.
 | 18 | Small ones: sort menu, arrows, wording, red delete, number limits | Done, apart from the shelf picture in the readme, which still shows the old look |
 | 19 | The window can freeze | Slow work runs in the background, and reading has its own connection |
 | 20 | One slow job holds up all others | Up to four at a time (`src/hands.rs`, `src/worker.rs`) |
-| 21 | Any change scans every drive again | **To do:** scan only the folder that changed |
+| 21 | Any change scans every drive again | Only the folder that changed is scanned, also for files still being copied (`Changed` in `src/worker.rs`) |
 | 22 | Updates are only as safe as the GitHub account | Open, see below |
-| 23 | The same goes for mpv's builds | **To do:** each Vitrine version names the mpv build it was tested with |
-| 24 | API keys can travel unencrypted | **To do:** a warning, and an offer to remove old backups |
+| 23 | The same goes for mpv's builds | Each Vitrine version names one build and its checksum (`MPV` in `src/update.rs`) |
+| 24 | API keys can travel unencrypted | A note under such an address (`arr::exposed`), and a button to remove old backups with readable keys |
 
 ## Decisions by the owner
 
@@ -45,13 +44,12 @@ Numbers are those of the audit. "Now" is what 1.7.0 does.
 - 8: also an option that updates player files even if they were edited, off at first.
 - 20: several workers, four at most.
 - 22: no builds that have to be signed by hand.
-- Player: the wheel goes back or forward 5 seconds, a left click plays or pauses, and a left click on the speed resets it. Chosen along with that: the wheel changes the volume over the volume bar and speaker, a right click on the speed shows the list, and a right click elsewhere does nothing.
+- Player: the wheel goes back or forward 5 seconds, a right click plays or pauses, and a right click on the speed resets it. Chosen along with that: the wheel changes the volume over the volume bar and speaker, and a left click still plays or pauses too.
 
-## Notes for what is left
+## Notes
 
-- **21:** `scan::scan` takes a shelf, not a folder. The watcher in `src/worker.rs` throws away which path changed, so it has to pass on the folder. A file moved between two folders must still be recognised: it is matched with one marked missing, so both folders have to be scanned first. Scans at the start, by hand and after a rename can stay complete.
-- **23:** the builds come from `zhongfly/mpv-winbuild`, which only keeps those of the last 30 days. A pinned link would therefore stop working, so the build has to be kept somewhere lasting, such as a release of this repository. mpv and FFmpeg are GPL and LGPL, so check what passing them on requires, and update the licence texts and privacy policy.
-- **24:** warn for `http://` addresses outside the home network, without blocking them. Backups from before 1.2.12 can hold readable keys. Newer ones are encrypted for the Windows account.
+- **mpv:** zhongfly's builds are deleted after 30 days, so a fixed one can't be named there. The builds of shinchiro, one of those mpv.io links to, go back years on SourceForge. For a newer mpv, test that build and change name and checksum in `MPV`.
+- **Mouse in the player:** the commit "The mouse in the player" also holds most of finding 21.
 - Changing a file in `assets/mpv` needs a new checksum at the end of its list in `SHIPPED`. A test prints it.
 - DeepSource fails the pull request when a function has more than about 25 paths.
 
@@ -72,4 +70,5 @@ Still required before a release:
 - [ ] The poster question with a real TMDB key
 - [ ] Sonarr and Radarr: rename, delete and move
 - [ ] The look with the normal renderer, at 100% and 150% scaling
-- [ ] 21, 23 and 24, once they are built
+- [ ] Updating mpv from Settings, and going back to the previous one
+- [ ] A change in one folder leaves sleeping drives asleep

@@ -16,9 +16,10 @@ What's new in each version, newest first. The text of a release is taken from he
 **Changed**
 - One click plays an episode. Enter opens or plays what is lit, in Drives as well.
 - Everything can be reached with Tab, and a ring shows where you are. Esc always closes what is open. Ctrl+F searches from every page, and Down or Enter goes to the first result.
+- Updates to mpv now bring the version that this Vitrine was tested with, checked against a checksum built into Vitrine, instead of whatever came out last. They come from shinchiro's builds, one of those that mpv.io links to. A newer mpv you already have stays.
 - Updates download while you go on. Vitrine waits until nothing is playing, moving or being saved before it asks to restart.
 - Scanning, looking up titles, episode lists and reading runtimes run side by side, up to four at a time, so a new folder shows up sooner.
-- In the player, the mouse wheel goes back or forward 5 seconds. Over the volume bar or the speaker it changes the volume. A left click plays or pauses, and a right click no longer does. A left click on the speed sets it back to normal, and a right click there shows the list.
+- In the player, the mouse wheel goes back or forward 5 seconds. Over the volume bar or the speaker it changes the volume. A right click on the speed sets it back to normal. Anywhere else it plays or pauses, like a left click on the picture.
 - The volume bar in the player goes up to the loudest volume you allow, with a notch at 100%.
 - `-` and `+` change the speed in the player, because `[` and `]` are hard to reach on many keyboards. The list of keys shows the keys as you press them.
 - Shelves are moved with the same arrows as the sources, and the sort menu opens under its button.

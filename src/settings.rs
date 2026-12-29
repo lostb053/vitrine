@@ -96,7 +96,7 @@ pub fn rows(db: &Db, section: i32, mpv: &str, lacks: (bool, bool), held: &str, o
             tog("arr_delete", "Also remove titles there when I delete them", "This only sets the starting position of the switch in the delete window."),
         ]); v }
         "Updates and backup" => { let mut v = vec![
-            btn("mpv-update", "mpv", &format!("Vitrine's own copy: {mpv}"), "Update mpv"), btn("mpv-rollback", "Previous mpv", "Goes back to the build used before the last update.", "Go back"),
+            btn("mpv-update", "mpv", &format!("Vitrine's own copy: {mpv}.{}", if update::mpv_behind(db) { " Update gets the one that this version of Vitrine was tested with." } else { "" }), "Update mpv"), btn("mpv-rollback", "Previous mpv", "Goes back to the build used before the last update.", "Go back"),
             btn("app-update", "Vitrine", &format!("Version {}", env!("CARGO_PKG_VERSION")), "Check for updates"),
             tog("update_check", "Look for updates once a week", "Asks GitHub for the newest version number and shows it on the shelf. Nothing is downloaded until you say so."),
             tog("player_force", "Always update player files", &if held.is_empty() { "A player file you edited normally stays as it is. With this on, Vitrine's newer version replaces it, and yours goes to the backups folder.".to_string() } else { format!("Held back because you edited it: {held}. With this on, Vitrine's newer version replaces it, and yours goes to the backups folder.") }), btn("changelog", "Changelog", "What's new in each version.", "Read it"),
@@ -109,7 +109,7 @@ pub fn rows(db: &Db, section: i32, mpv: &str, lacks: (bool, bool), held: &str, o
             btn("privacy", "Privacy policy", "What Vitrine keeps on this PC and what it sends.", "Read it"),
             btn("licences", "Third-party licences", "The libraries built into Vitrine, with their licences in full.", "Read them"),
             btn("web https://github.com/mpv-player/mpv", "mpv and FFmpeg", "Separate programs that Vitrine runs. They aren't part of it and keep their own licences, the GPL and LGPL.", "mpv source"),
-            btn("web https://github.com/zhongfly/mpv-winbuild", "mpv for Windows", "Updates to mpv come from zhongfly's builds, which include FFmpeg.", "Builds"),
+            btn("web https://sourceforge.net/projects/mpv-player-windows/", "mpv for Windows", "Updates to mpv come from shinchiro's builds, which include FFmpeg.", "Builds"),
             btn("web https://www.tvmaze.com", "TVmaze", "Show details, shared under CC BY-SA.", "Open TVmaze"),
             btn("web https://anilist.co", "AniList", "Anime details.", "Open AniList"),
         ],

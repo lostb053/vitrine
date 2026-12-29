@@ -658,7 +658,7 @@ impl Ui {
         match k {
             "rematch" => { let _ = self.cx.jobs.send(Job::Rematch); self.say("Looking titles up again."); }
             k if k.starts_with("arr-") => self.act_arr(k),
-            "mpv-update" => { if self.player.is_some() { return; } self.background("Checking mpv…", move || match update::mpv_check(&d)? { None => Ok("mpv is already up to date.".into()), Some(_) => update::mpv_update(&d, &p) }) }
+            "mpv-update" => { if self.player.is_some() { return; } self.background("Checking mpv…", move || update::mpv_update(&d, &p)) }
             "mpv-rollback" => self.background("Switching…", move || update::mpv_rollback(&d, &p)),
             "app-update" => self.find_update(), "changelog" => self.open_changelog(), "privacy" => self.open_privacy(),
             "licences" => { if self.app.get_licences().row_count() == 0 { self.app.set_licences(model(licence_lines())); } self.app.set_page("licences".into()); }

@@ -1,4 +1,4 @@
-//! Vitrine's private mpv (install, update, roll back, reset) and the app's own updates, both from GitHub releases.
+//! Vitrine's private mpv (install, update, roll back, reset) and the app's own updates, from SourceForge and GitHub.
 use crate::db::Db;
 use crate::mpv::NO_WINDOW;
 use anyhow::{anyhow, bail, Context, Result};
@@ -8,7 +8,10 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const MPV_REPO: &str = "zhongfly/mpv-winbuild";
+/// The mpv build this version of Vitrine was tested with, and its checksum. Only this one is ever downloaded, so nobody can slip in another. To move on, test a newer build and change both.
+const MPV: (&str, &str) = ("mpv-x86_64-20261108-git-55d3feb45c", "465faafbf90527421ccc304870f02e59f3f47d3361a6f526ef95f40f8f2c2459");
+/// The builds of shinchiro, one of those mpv.io links to. They are kept for years, so an older Vitrine still finds its own.
+const MPV_FROM: &str = "https://downloads.sourceforge.net/project/mpv-player-windows/64bit";
 /// "owner/name" of the repository that publishes Vitrine itself.
 pub const APP_REPO: &str = "lostb053/vitrine";
 
@@ -36,6 +39,7 @@ const SHIPPED: &[(&str, &[&str])] = &[
         "b88bb2913dac68fbbb3eca197c0a2e2afd0079a3d0298ea3073d4df21ad07b26",
         "64ff100fc218be6ae14ca5975af200365de35596ff12cfd8b619728fed2de5f0",
         "7d8a2b2e7043c202a6962df7581f9c5ced3f6a786692b902ba86ab68e098ec92",
+        "33147e7ac2338058dfc46086dc8e85f29eae2ee3faa61888cf05bfad2c28ec49",
     ]),
 ];
 
@@ -158,23 +162,19 @@ fn fetch(url: &str, digest: &str, to: &Path) -> Result<()> {
     let want = digest.strip_prefix("sha256:").ok_or_else(|| anyhow!("GitHub lists no checksum for this download, so it was not used."))?;
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(900))).user_agent("Vitrine").build().into();
     let b = agent.get(url).call()?.body_mut().with_config().limit(400 << 20).read_to_vec()?;
-    if !hash(&b).eq_ignore_ascii_case(want) { bail!("The download was damaged (checksum mismatch). Nothing was changed."); }
+    if !hash(&b).eq_ignore_ascii_case(want) { bail!("The download was damaged or isn't the right file (checksum mismatch). Nothing was changed."); }
     std::fs::create_dir_all(to.parent().unwrap())?; std::fs::write(to, b)?; Ok(())
 }
 
-/// Name of a newer build, if there is one.
-pub fn mpv_check(db: &Db) -> Result<Option<String>> {
-    let r = release(MPV_REPO)?; let re = regex::Regex::new(r"^mpv-x86_64-\d{8}-git-[0-9a-f]+\.7z$")?;
-    let (n, ..) = asset(&r, &re).ok_or_else(|| anyhow!("The latest mpv release has no Windows build yet."))?;
-    let n = n.trim_end_matches(".7z").to_string();
-    Ok((n != db.get("mpv_slot")).then_some(n))
-}
+/// The day a build was made, as in `mpv-x86_64-20261108-git-55d3feb45c`. Nothing for a copy of somebody's own mpv.
+fn built(name: &str) -> u32 { name.split('-').find(|p| p.len() == 8).and_then(|p| p.parse().ok()).unwrap_or(0) }
+/// Whether the copy in use is older than the build this Vitrine was tested with. A newer one, from when Vitrine took whatever came out last, stays.
+pub fn mpv_behind(db: &Db) -> bool { built(&db.get("mpv_slot")) < built(MPV.0) }
+/// Gets the build this Vitrine was tested with, if it is newer than the one in use.
 pub fn mpv_update(db: &Db, p: &Paths) -> Result<String> {
-    let r = release(MPV_REPO)?; let re = regex::Regex::new(r"^mpv-x86_64-\d{8}-git-[0-9a-f]+\.7z$")?;
-    let (n, url, dig) = asset(&r, &re).ok_or_else(|| anyhow!("The latest mpv release has no Windows build yet."))?;
-    let name = n.trim_end_matches(".7z").to_string(); let old = db.get("mpv_slot");
-    if name == old { return Ok("mpv is already up to date.".into()); }
-    let arc = p.cache().join(n); fetch(url, dig, &arc)?;
+    let (name, old) = (MPV.0.to_string(), db.get("mpv_slot"));
+    if !mpv_behind(db) { return Ok("mpv is already up to date.".into()); }
+    let arc = p.cache().join(format!("{name}.7z")); fetch(&format!("{MPV_FROM}/{name}.7z"), &format!("sha256:{}", MPV.1), &arc)?;
     let to = p.mpv().join(&name); std::fs::create_dir_all(&to)?;
     let tar = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32").join("tar.exe");
     let o = Command::new(tar).arg("-xf").arg(&arc).arg("-C").arg(&to).creation_flags(NO_WINDOW).output()?;
@@ -236,6 +236,12 @@ mod tests {
         // Untouched, only with the other line endings and with no note of who wrote it.
         db.put("player_force", "0").unwrap(); std::fs::write(&f, now.replace("\r\n", "\n").replace('\n', "\r\n")).unwrap(); db.put("shipped.input.conf", "").unwrap(); assert!(held(&db, &p).is_empty()); ensure_config(&db, &p).unwrap(); assert_eq!(read(), now);
         drop(db); let _ = std::fs::remove_dir_all(d);
+    }
+    #[test] fn mpv_only_moves_forward() {
+        assert_eq!((built(MPV.0), built("copied"), built(""), built("mpv-x86_64-20270101-git-0a1b2c3d4e")), (20_261_108, 0, 0, 20_270_101)); assert!(MPV.1.len() == 64 && MPV.1.bytes().all(|b| b.is_ascii_hexdigit()));
+        let d = std::env::temp_dir().join(format!("vitrine-mpv-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); let p = Paths { data: d.clone() }; let db = Db::open(&p.db()).unwrap(); assert!(mpv_behind(&db));
+        for (n, behind) in [("copied", true), ("mpv-x86_64-20260101-git-0a1b2c3d4e", true), (MPV.0, false), ("mpv-x86_64-20270101-git-0a1b2c3d4e", false)] { db.put("mpv_slot", n).unwrap(); assert_eq!(mpv_behind(&db), behind, "{n}"); }
+        assert_eq!(mpv_update(&db, &p).unwrap(), "mpv is already up to date."); drop(db); let _ = std::fs::remove_dir_all(d);
     }
     #[test] fn versions() { assert!(newer("0.10.0", "0.9.9") && !newer("1.0.0", "1.0.0") && !newer("", "0.1.0")); }
 }

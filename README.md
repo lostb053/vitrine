@@ -128,7 +128,7 @@ $env:UPDATE_LICENCES=1; cargo test --test licences
 
 Vitrine is under the [MIT licence](LICENSE). The libraries built into it keep their own, listed in [assets/third-party.txt](assets/third-party.txt) and in **Settings > About**.
 
-[mpv](https://github.com/mpv-player/mpv) and [FFmpeg](https://ffmpeg.org) are separate programs under the GPL and LGPL. They aren't included: Vitrine copies your own mpv, or downloads [zhongfly's build](https://github.com/zhongfly/mpv-winbuild) when you ask.
+[mpv](https://github.com/mpv-player/mpv) and [FFmpeg](https://ffmpeg.org) are separate programs under the GPL and LGPL. They aren't included: Vitrine copies your own mpv, or downloads the [shinchiro build](https://sourceforge.net/projects/mpv-player-windows/) that this version was tested with, when you ask.
 
 ## Credits
 
