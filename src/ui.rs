@@ -827,14 +827,15 @@ fn wire_shelf(app: &App) {
     app.on_win_act(|a| { later(move |u| u.window(&a)); });
     app.on_resized(|| { let _ = slint::invoke_from_event_loop(|| { ui(|u| { u.fill(); if u.app.get_page() == "info" { u.lay_order(); } u.show_drives(); u.show_week(); }); }); });
 }
+fn file_act(a: &App, i: i32, k: &str) {
+    match k { "play" => a.invoke_play(i), "restart" => { ui(|u| u.play(Some(i64::from(i)), true)); } "watched" => a.invoke_toggle_file(i, true), "unwatched" => a.invoke_toggle_file(i, false), "rename" => a.invoke_rename_file(i), "reveal" => a.invoke_show_file(i), "delete" => a.invoke_remove_file(i), _ => {} }
+}
 fn menu_act(a: &App, k: &str) {
     let id = i64::from(a.get_menu_for());
     if let Some(b) = k.strip_prefix("bulk ") { a.invoke_bulk(b.into()); return; }
     if let Some((f, t)) = k.strip_prefix("move ").and_then(|m| m.split_once('|')) { ui(|u| u.ask_move(id, f, t)); return; }
     if let Some(b) = k.strip_prefix("loose ") { ui(|u| u.order_act(id, b)); return; }
-    if let Some(b) = k.strip_prefix("file ") {
-        let i = id as i32; match b { "play" => a.invoke_play(i), "restart" => { ui(|u| u.play(Some(id), true)); } "watched" => a.invoke_toggle_file(i, true), "unwatched" => a.invoke_toggle_file(i, false), "rename" => a.invoke_rename_file(i), "reveal" => a.invoke_show_file(i), "delete" => a.invoke_remove_file(i), _ => {} } return;
-    }
+    if let Some(b) = k.strip_prefix("file ") { file_act(a, id as i32, b); return; }
     match k { "open" => { ui(|u| u.open(id)); return; } "select" => { ui(|u| u.pick(id, false)); return; } "unmove" => { ui(|u| u.take_back(id)); return; } "moves" => { ui(|u| u.move_menu(id)); return; } _ => { ui(|u| u.target(id)); } }
     match k { "play" => a.invoke_play(0), "restart" => a.invoke_play_start(), "watched" => a.invoke_toggle_all(true), "unwatched" => a.invoke_toggle_all(false), "list" => { ui(|u| { let _ = u.cx.jobs.send(Job::List(id)); u.say("Refreshing the episode list…"); }); } "fix" => a.invoke_fix_match(), "reveal" => a.invoke_reveal(), "delete" => a.invoke_remove_entry(), _ => {} }
 }

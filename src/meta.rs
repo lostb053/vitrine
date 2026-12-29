@@ -207,6 +207,10 @@ pub fn reorder(db: &Db, key: &str, by: isize) -> String {
     v.join(",")
 }
 
+/// The TMDB title that Sonarr or Radarr has for something.
+fn by_number(db: &Db, show: bool, v: &Value, seasons: &[i32]) -> Option<Meta> {
+    let id = v["tmdbId"].as_i64().filter(|i| *i > 0)?; tmdb_meta(db, &id.to_string(), if show { "show" } else { "movie" }, seasons).ok()
+}
 /// Asks the sources in order; the first that is sure wins. Otherwise the closest guess is offered for checking.
 fn best(db: &Db, ses: &Session, e: &Entry, file: Option<&Path>, tab_kind: &str, seasons: &[i32]) -> Result<Option<(Meta, &'static str)>> {
     let anime = tab_kind == "anime" || tab_kind == "mixed";
@@ -226,9 +230,7 @@ fn best(db: &Db, ses: &Session, e: &Entry, file: Option<&Path>, tab_kind: &str, 
             "anilist" if !anime => continue,
             "tvmaze" if e.kind == "movie" => continue,
             // Sonarr and Radarr know the exact TMDB title, which beats searching by name.
-            "tmdb" => if let Some((a, id)) = own.and_then(|(a, v)| Some((a, v["tmdbId"].as_i64().filter(|i| *i > 0)?))) {
-                if let Ok(m) = tmdb_meta(db, &id.to_string(), if a.sonarr { "show" } else { "movie" }, seasons) { return Ok(Some((m, "auto"))); }
-            },
+            "tmdb" => if let Some(m) = own.and_then(|(a, v)| by_number(db, a.sonarr, v, seasons)) { return Ok(Some((m, "auto"))); },
             _ => {}
         }
         let c = found.get_or_insert_with(|| search(db, &e.title, e.year, &e.kind, anime));
@@ -318,20 +320,21 @@ pub fn apply(db: &Db, art: &Path, e: &Entry, m: &Meta, state: &str, file: &Optio
         for x in &m.episodes { if x.episode > 0 { t.execute("INSERT OR REPLACE INTO episodes VALUES(?1,?2,?3,?4,?5,?6)", params![e.id, x.season, x.episode, x.title, x.plot, x.aired])?; hour(&t, e.id, x)?; } }
         t.commit()?;
     }
-    let was = posters(db, e.id);
-    if was.own {
-        // The person chose the poster, so they're asked before another takes its place. Not about the same picture, nor twice about one they didn't want.
-        if !m.poster.is_empty() && m.poster != was.declined && m.poster != was.offer {
-            let same = download(&m.poster).ok().and_then(|b| image::load_from_memory(&b).ok()).zip(image::open(art.join(&was.name)).ok()).is_some_and(|(a, b)| same_picture(&a.to_rgb8(), &b.to_rgb8()));
-            db.lock().execute(if same { "UPDATE entries SET declined=?2,offer='' WHERE id=?1" } else { "UPDATE entries SET offer=?2 WHERE id=?1" }, params![e.id, m.poster])?;
-        }
-        if !m.backdrop.is_empty() { if let Ok(b) = download(&m.backdrop) { save_backdrop(db, art, e.id, &b)?; } }
-        return Ok(());
+    if !offer_poster(db, art, e, m)? {
+        let poster = if m.poster.is_empty() { file.as_deref().and_then(local_poster).and_then(|p| std::fs::read(p).ok()) } else { download(&m.poster).map_err(|x| crate::note(&format!("poster for {}: {x:#}", m.title))).ok() };
+        if let Some(b) = poster { save_poster(db, art, e.id, &b)?; db.lock().execute("UPDATE entries SET poster_url=?2 WHERE id=?1", params![e.id, m.poster])?; }
     }
-    let poster = if m.poster.is_empty() { file.as_deref().and_then(local_poster).and_then(|p| std::fs::read(p).ok()) } else { download(&m.poster).map_err(|x| crate::note(&format!("poster for {}: {x:#}", m.title))).ok() };
-    if let Some(b) = poster { save_poster(db, art, e.id, &b)?; db.lock().execute("UPDATE entries SET poster_url=?2 WHERE id=?1", params![e.id, m.poster])?; }
     if !m.backdrop.is_empty() { if let Ok(b) = download(&m.backdrop) { save_backdrop(db, art, e.id, &b)?; } }
     Ok(())
+}
+/// Whether the person chose the poster. Then they're asked before another takes its place: not about the same picture, nor twice about one they didn't want.
+fn offer_poster(db: &Db, art: &Path, e: &Entry, m: &Meta) -> Result<bool> {
+    let was = posters(db, e.id); if !was.own { return Ok(false); }
+    if !m.poster.is_empty() && m.poster != was.declined && m.poster != was.offer {
+        let same = download(&m.poster).ok().and_then(|b| image::load_from_memory(&b).ok()).zip(image::open(art.join(&was.name)).ok()).is_some_and(|(a, b)| same_picture(&a.to_rgb8(), &b.to_rgb8()));
+        db.lock().execute(if same { "UPDATE entries SET declined=?2,offer='' WHERE id=?1" } else { "UPDATE entries SET offer=?2 WHERE id=?1" }, params![e.id, m.poster])?;
+    }
+    Ok(true)
 }
 
 pub fn download(url: &str) -> Result<Vec<u8>> { Ok(HTTP.get(url).call()?.body_mut().with_config().limit(40 << 20).read_to_vec()?) }
