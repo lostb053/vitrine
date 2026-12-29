@@ -2,6 +2,36 @@
 
 What's new in each version, newest first. The text of a release is taken from here.
 
+## 1.7.0
+
+**New**
+- **Your watch history belongs to the episode.** It used to belong to the file. Now a better copy, a file you add again later or a second copy on another drive is already marked, and removing a shelf or folder doesn't lose anything. Vitrine keeps a copy of your library as it was before in the backups folder.
+- **A playing shelf keeps your place** when you add a title to it. It no longer starts from the beginning.
+- **A new shelf asks what it holds** before you add folders. No names are looked up online before you've chosen.
+- **Look for updates once a week**, if you turn it on in Settings, Updates and backup. The shelf then says when a new version is out. Nothing is downloaded until you say so.
+- **You decide about posters.** If you chose a poster yourself and another one turns up, Vitrine shows both and asks which one you want.
+- **Always update player files**, off at first. With it on, Vitrine's newer player files replace the ones you edited, and yours go to the backups folder.
+- **A menu for episodes and files.** Right-click one, or press the menu key.
+
+**Changed**
+- One click plays an episode. Enter opens or plays what is lit, in Drives as well.
+- Everything can be reached with Tab, and a ring shows where you are. Esc always closes what is open. Ctrl+F searches from every page, and Down or Enter goes to the first result.
+- Updates download while you go on. Vitrine waits until nothing is playing, moving or being saved before it asks to restart.
+- Scanning, looking up titles, episode lists and reading runtimes run side by side, up to four at a time, so a new folder shows up sooner.
+- The volume bar in the player goes up to the loudest volume you allow, with a notch at 100%.
+- `-` and `+` change the speed in the player, because `[` and `]` are hard to reach on many keyboards. The list of keys shows the keys as you press them.
+- Shelves are moved with the same arrows as the sources, and the sort menu opens under its button.
+
+**Fixed**
+- Renaming, moving or deleting "Dune" no longer takes the subtitles of "Dune Part Two" along.
+- When a service doesn't answer or there's no internet, titles are tried again after a few minutes instead of a week. Vitrine also keeps to the pace each service allows.
+- Files that are still being copied or downloaded are read once they're complete, and one that couldn't be read gets more chances.
+- What you type in Settings is saved when you go to another page or close Vitrine. Player files ask whether to save.
+- A player file that isn't plain text is no longer shown as empty, and saving always goes to the file you opened.
+- Player files you never edited are always recognised, so they keep getting updates.
+- "Skip intro" and the next episode card no longer fall for chapter names that only contain such a word.
+- Settings refuse numbers that make no sense, and Vitrine no longer freezes for a moment when it renames, prepares to delete or opens Updates and backup.
+
 ## 1.6.1
 
 **Changed**

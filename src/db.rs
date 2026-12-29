@@ -312,6 +312,14 @@ mod tests {
     use super::*;
     /// The tables as version 1.0.5 made them, with a little invented history.
     const OLD: &str = include_str!("../tests/library-1.0.5.sql");
+    #[test] fn a_restored_backup_is_seen_at_once() {
+        let d = std::env::temp_dir().join(format!("vitrine-restore-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); let db = Db::open(&d.join("v.db")).unwrap();
+        db.add_tab("Before", "movies").unwrap(); let copy = db.backup(&d.join("b"), 10).unwrap(); db.add_tab("After", "shows").unwrap(); assert_eq!(db.tabs().unwrap().len(), 2);
+        db.replace(&Connection::open(&copy).unwrap()).unwrap(); assert_eq!(db.tabs().unwrap().iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Before"]);
+        // Reading goes on while something is being written.
+        { let c = db.lock(); c.execute_batch("BEGIN IMMEDIATE; UPDATE tabs SET name='Halfway'").unwrap(); assert_eq!(db.tabs().unwrap()[0].name, "Before"); c.execute_batch("COMMIT").unwrap(); } assert_eq!(db.tabs().unwrap()[0].name, "Halfway");
+        drop(db); let _ = std::fs::remove_dir_all(d);
+    }
     #[test] fn opens_a_1_0_5_library() {
         let d = std::env::temp_dir().join(format!("vitrine-old-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); std::fs::create_dir_all(&d).unwrap();
         Connection::open(d.join("v.db")).unwrap().execute_batch(OLD).unwrap();

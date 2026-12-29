@@ -2,14 +2,14 @@
 
 Vitrine is a free, open-source Windows app by lostb053. It keeps your library on your PC. It has no account, no server of its own, no ads and no usage tracking, and it never sends anything about you or your library to its developer.
 
-This applies to Vitrine 1.3.0 and later. Last changed on 26 December 2026.
+This applies to Vitrine 1.7.0 and later. Last changed on 29 December 2026.
 
 ## What is kept on your PC
 
 Everything is in `%LOCALAPPDATA%\Vitrine`, or in the `data` folder of a portable copy:
 
 - **Your library.** The folders you added, the names, sizes and dates of the video files in them, and the names and sizes of your drives.
-- **What you watched.** How far you got, what is finished and when you last watched it, the audio and subtitle languages you picked, and where each shelf was left.
+- **What you watched.** How far you got, what is finished and when you last watched it, the audio and subtitle languages you picked, and where each shelf was left. This stays when a file, folder or shelf is gone, so that it's still marked if you add it again.
 - **Names you matched by hand**, and the title each stands for, so files like them are recognized. They stay when the files are gone. "Undo" in Activity removes the ones it lists.
 - **Details of your titles.** Descriptions, cast, ratings, episode lists, posters and backgrounds.
 - **Lines from subtitles** of what you watch, so you can search them. You can turn this off or clear them in Settings > Subtitles.
@@ -28,7 +28,7 @@ Vitrine connects to these services straight from your PC. Like any website, each
 - **AniList**: titles on anime and mixed shelves, any title you search for with "Fix match", and its numbers for the ones it found.
 - **Picture servers** of these services, or the ones Sonarr and Radarr name: which poster or background to download.
 - **Your own Sonarr and Radarr**, only if you set them up: their key, and requests about your titles. When you move or delete a title in Vitrine, it can tell them.
-- **GitHub**, only when you check for updates, update Vitrine or mpv, or open the changelog: a request for the release information or the file. GitHub counts downloads, and anyone can see that number.
+- **GitHub**, only when you check for updates, update Vitrine or mpv, or open the changelog, and once a week if you turn on "Look for updates once a week" (it's off at first): a request for the release information or the file. GitHub counts downloads, and anyone can see that number.
 
 Titles come from the names of your files and folders. If Vitrine can't tell which part is the title, it may look up the whole name, also for a home video. The videos themselves, your watch history and the lines from subtitles are never sent to anyone.
 
@@ -38,7 +38,7 @@ Links in Settings open in your browser, where the website's own policy applies.
 
 ## Your choices
 
-- To send no titles at all, set a shelf to "Files only" before you add folders to it.
+- To send no titles at all, set a shelf to "Files only". Vitrine asks what a new shelf holds before you can add folders to it, so nothing is looked up before you've chosen.
 - Remove the TMDB key, or the Sonarr and Radarr addresses, in Settings, and Vitrine stops contacting them.
 - Uninstalling leaves your library where it is, in case you come back. To erase everything, delete the folder named above. Settings > Updates and backup opens it.
 

@@ -4,7 +4,7 @@ use anyhow::Result;
 use crossbeam_channel::{Receiver, Sender};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -134,7 +134,9 @@ fn identify(cx: &Cx, rematch: bool, t: &Voice) -> Result<()> {
         t.status(format!("Finding titles, {} of {total}", (i + 1).min(total)));
         let mut l = last.lock().unwrap(); if l.elapsed() > Duration::from_millis(1200) { *l = Instant::now(); t.changed(); }
     }); });
-    let open = open.into_inner(); if open > 0 { again(&mut LATER.lock().unwrap().1, 15 * 60); if rematch { t.say(format!("{open} of {total} titles couldn't be looked up, because a service didn't answer. Vitrine tries again later.")); } }
+    // First after a quarter of an hour, then less and less often, in case a service is gone for days.
+    static SILENT: AtomicU32 = AtomicU32::new(0);
+    let open = open.into_inner(); if open == 0 { SILENT.store(0, Ordering::Relaxed); } else { again(&mut LATER.lock().unwrap().1, (15 * 60) << SILENT.fetch_add(1, Ordering::Relaxed).min(5)); if rematch { t.say(format!("{open} of {total} titles couldn't be looked up, because a service didn't answer. Vitrine tries again later.")); } }
     ses.note(&cx.db)?; t.changed();
     Ok(())
 }

@@ -921,7 +921,7 @@ fn drive_view(x: &App, g: &dyn Fn(usize) -> String, n: i32, l: &str) -> bool {
 }
 #[cfg(debug_assertions)] fn key_named(n: &str) -> SharedString {
     use slint::platform::Key;
-    match n { "ctrl" => Key::Control.into(), "shift" => Key::Shift.into(), "del" => Key::Delete.into(), "tab" => Key::Tab.into(), "enter" => Key::Return.into(), "left" => Key::LeftArrow.into(), "right" => Key::RightArrow.into(), "esc" => Key::Escape.into(), "space" => " ".into(), "above" => Key::UpArrow.into(), "below" => Key::DownArrow.into(), "next" => Key::PageDown.into(), k => k.into() }
+    match n { "ctrl" => Key::Control.into(), "shift" => Key::Shift.into(), "del" => Key::Delete.into(), "tab" => Key::Tab.into(), "enter" => Key::Return.into(), "left" => Key::LeftArrow.into(), "right" => Key::RightArrow.into(), "esc" => Key::Escape.into(), "space" => " ".into(), "above" => Key::UpArrow.into(), "below" => Key::DownArrow.into(), "next" => Key::PageDown.into(), "menu" => Key::Menu.into(), k => k.into() }
 }
 #[cfg(debug_assertions)]
 fn drive_input(x: &App, g: &dyn Fn(usize) -> String, l: &str) -> bool {
