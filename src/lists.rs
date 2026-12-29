@@ -37,7 +37,7 @@ fn resting(entry: i64, now: i64) -> bool { FAILED.lock().get(&entry).is_some_and
 pub fn wanted(db: &Db, all: bool) -> Result<Vec<Entry>> {
     let kinds: std::collections::HashMap<i64, String> = db.tabs()?.into_iter().map(|t| (t.id, t.kind)).collect(); let now = now(); let mut out = vec![];
     for e in db.entries(None)? {
-        if e.kind == "movie" || !e.online || e.provider_id.is_empty() || kinds.get(&e.tab_id).is_none_or(|k| k == "plain") { continue; }
+        if e.kind == "movie" || !e.online || e.provider_id.is_empty() || kinds.get(&e.tab_id).is_none_or(|k| k == "plain" || k.is_empty()) { continue; }
         let g = gaps(db, e.id, now)?; let on = airing(&e.status); if if all { on || g.any } else { !resting(e.id, now) && due(on, &g, e.listed, now) } { out.push(e); }
     }
     Ok(out)

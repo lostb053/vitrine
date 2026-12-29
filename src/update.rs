@@ -13,6 +13,27 @@ const MPV_REPO: &str = "zhongfly/mpv-winbuild";
 pub const APP_REPO: &str = "lostb053/vitrine";
 
 const FILES: &[(&str, &str)] = &[("mpv.conf", include_str!("../assets/mpv/mpv.conf")), ("input.conf", include_str!("../assets/mpv/input.conf")), ("scripts/vitrine.lua", include_str!("../assets/mpv/scripts/vitrine.lua"))];
+/// The checksum of every version of these files that Vitrine ever came with, oldest first, so that one nobody touched is always recognised. A changed file gets a new line here; a test says which.
+const SHIPPED: &[(&str, &[&str])] = &[
+    ("mpv.conf", &[
+        "171dad8e7bdf4cb00581e5375eb49cf0a1ab69553612e2e51429280e21140880",
+    ]),
+    ("input.conf", &[
+        "9270cefd39baff5d64ea69a66f3d9f657609437462cd0721f39df995dce68619",
+        "74dc769ed8748120970a5365f7fb315fafd828200386fda058353177f22e1274",
+        "c6f2fd2b3b7da9fe5477722a530359d825446086c8dad5b87d06c1d8ac789fd4",
+    ]),
+    ("scripts/vitrine.lua", &[
+        "f2876541ab61d10a11c6447c7e959f30e386c194aa73e676ec391fd03550b788",
+        "4321b39b2a87148253468272906b83c7dee031cd6f4d55ca77251bfc2d98f687",
+        "d1dc19ffaa94e7c06668d4410662fa7a33131184ad722d663fd6f44587d14e0c",
+        "a4af293faa3c93fb21d2d8baf20146b782a03f471a4b372aeed62ef511e256fd",
+        "2b3663e68f08509524c28abd0231ba9599c05bad4772fae93ac5d6e4b005f400",
+        "b637f699ee7efe1ead3b181a4c4fae73d14e1c5978b496abf04c6911a8e4cc3a",
+        "4b8318b1d79fb3a57486c284784d390dba44fd39c3ec42713667ce6d9b2a5675",
+        "b88bb2913dac68fbbb3eca197c0a2e2afd0079a3d0298ea3073d4df21ad07b26",
+    ]),
+];
 
 pub struct Paths { pub data: PathBuf }
 impl Paths {
@@ -34,15 +55,28 @@ impl Paths {
     pub fn lines(&self) -> PathBuf { self.data.join("lines.db") }
     pub fn errors(&self) -> PathBuf { self.data.join("errors.log") }
 }
+/// The same file with Windows' line endings is still the same file.
+fn text_hash(b: &[u8]) -> String { hash(String::from_utf8_lossy(b).replace("\r\n", "\n").as_bytes()) }
 fn hash(b: &[u8]) -> String { Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect() }
 
-/// Writes missing config files, and refreshes ones the person has not edited.
+fn untouched(db: &Db, n: &str, there: &[u8]) -> bool { let (raw, text) = (hash(there), text_hash(there)); let was = db.get(&format!("shipped.{n}")); raw == was || text == was || SHIPPED.iter().any(|(x, v)| *x == n && v.contains(&text.as_str())) }
+/// Player files that Vitrine has a newer version of, but the person edited.
+pub fn held(db: &Db, p: &Paths) -> Vec<&'static str> {
+    FILES.iter().filter(|(n, body)| { let was = db.get(&format!("shipped.{n}")); was != hash(body.as_bytes()) && was != text_hash(body.as_bytes()) && std::fs::read(p.config().join(n)).is_ok_and(|b| !untouched(db, n, &b)) }).map(|x| x.0).collect()
+}
+/// Writes missing config files, and refreshes ones the person has not edited. With "player_force" on, edited ones are refreshed too, and a copy of them is kept.
 pub fn ensure_config(db: &Db, p: &Paths) -> Result<()> {
+    let held = if db.on("player_force") { held(db, p) } else { vec![] };
+    if !held.is_empty() {
+        let to = p.backups().join(format!("player-files-{}", jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S")));
+        for n in &held { let t = to.join(n); std::fs::create_dir_all(t.parent().unwrap())?; std::fs::copy(p.config().join(n), t)?; }
+        db.log("Updated", &format!("Player files: {}", held.join(", ")), &format!("Your edited versions are in {}", to.display()), 0, "")?;
+    }
     for (n, body) in FILES {
-        let f = p.config().join(n); let k = format!("shipped.{n}");
+        let f = p.config().join(n);
         std::fs::create_dir_all(f.parent().unwrap())?;
-        let untouched = std::fs::read(&f).ok().is_none_or(|b| hash(&b) == db.get(&k));
-        if untouched { std::fs::write(&f, body)?; db.put(&k, &hash(body.as_bytes()))?; }
+        let there = match std::fs::read(&f) { Ok(b) => Some(b), Err(e) if e.kind() == std::io::ErrorKind::NotFound => None, Err(e) => return Err(e).with_context(|| format!("reading {n}")) };
+        if there.as_ref().is_none_or(|b| held.contains(n) || untouched(db, n, b)) { if there.as_deref() != Some(body.as_bytes()) { std::fs::write(&f, body)?; } db.put(&format!("shipped.{n}"), &text_hash(body.as_bytes()))?; }
     }
     write_managed(db, p)
 }
@@ -167,13 +201,37 @@ pub fn app_check() -> Result<Option<Update>> {
     Ok(Some(Update { name: n.into(), url: url.into(), digest: digest.into(), version }))
 }
 pub fn newer(a: &str, b: &str) -> bool { let p = |s: &str| s.split('.').map(|x| x.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>(); p(a) > p(b) }
-/// Downloads the verified installer and starts it; the caller then closes the app, and the installer opens the new one.
-pub fn app_update(p: &Paths, u: &Update) -> Result<()> {
+/// Downloads the installer, unless it's here already, and verifies it. Starts nothing.
+pub fn app_download(p: &Paths, u: &Update) -> Result<()> {
     // Without an uninstaller beside it this copy was unpacked or built by hand, and the installer would put a second one elsewhere.
     if !std::env::current_exe()?.with_file_name("unins000.exe").is_file() { bail!("This copy wasn't put here by the installer. Download the new one from github.com/{APP_REPO}/releases."); }
-    let to = p.cache().join(&u.name); fetch(&u.url, &u.digest, &to)?;
+    let to = p.cache().join(&u.name); if verified(&to, &u.digest) { Ok(()) } else { fetch(&u.url, &u.digest, &to) }
+}
+fn verified(f: &Path, digest: &str) -> bool { digest.strip_prefix("sha256:").is_some_and(|w| std::fs::read(f).is_ok_and(|b| hash(&b).eq_ignore_ascii_case(w))) }
+/// Starts the installer; the caller then closes the app, and the installer opens the new one.
+pub fn app_start(p: &Paths, u: &Update) -> Result<()> {
+    // It may have waited here for hours, so it's checked once more.
+    let to = p.cache().join(&u.name); if !verified(&to, &u.digest) { let _ = std::fs::remove_file(&to); bail!("The download was damaged. Check for updates again."); }
     Command::new(&to).args(["/SILENT", "/CLOSEAPPLICATIONS", "/UPDATE=1"]).spawn().context("The installer did not start")?; Ok(())
 }
 
 #[cfg(test)]
-mod tests { use super::*; #[test] fn versions() { assert!(newer("0.10.0", "0.9.9") && !newer("1.0.0", "1.0.0") && !newer("", "0.1.0")); } }
+mod tests {
+    use super::*;
+    #[test] fn every_shipped_file_is_known() { for (n, body) in FILES { let h = text_hash(body.as_bytes()); assert!(SHIPPED.iter().any(|(x, v)| x == n && v.last() == Some(&h.as_str())), "add {h} to SHIPPED for {n}"); } }
+    #[test] fn player_files_stay_up_to_date() {
+        let d = std::env::temp_dir().join(format!("vitrine-files-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); let p = Paths { data: d.clone() }; let db = Db::open(&p.db()).unwrap();
+        let f = p.config().join("input.conf"); let read = || std::fs::read_to_string(&f).unwrap(); let now = FILES[1].1;
+        ensure_config(&db, &p).unwrap(); assert_eq!(read(), now); assert!(held(&db, &p).is_empty());
+        // An edit of today's version stays, and nothing is held back.
+        std::fs::write(&f, "mine").unwrap(); ensure_config(&db, &p).unwrap(); assert_eq!(read(), "mine"); assert!(held(&db, &p).is_empty());
+        // Then Vitrine brings a newer one.
+        db.put("shipped.input.conf", "older").unwrap(); ensure_config(&db, &p).unwrap(); assert_eq!(read(), "mine"); assert_eq!(held(&db, &p), ["input.conf"]);
+        db.put("player_force", "1").unwrap(); ensure_config(&db, &p).unwrap(); assert_eq!(read(), now); assert!(held(&db, &p).is_empty());
+        let kept = std::fs::read_dir(p.backups()).unwrap().flatten().map(|e| e.path().join("input.conf")).find(|f| f.is_file()).unwrap(); assert_eq!(std::fs::read_to_string(kept).unwrap(), "mine");
+        // Untouched, only with the other line endings and with no note of who wrote it.
+        db.put("player_force", "0").unwrap(); std::fs::write(&f, now.replace("\r\n", "\n").replace('\n', "\r\n")).unwrap(); db.put("shipped.input.conf", "").unwrap(); assert!(held(&db, &p).is_empty()); ensure_config(&db, &p).unwrap(); assert_eq!(read(), now);
+        drop(db); let _ = std::fs::remove_dir_all(d);
+    }
+    #[test] fn versions() { assert!(newer("0.10.0", "0.9.9") && !newer("1.0.0", "1.0.0") && !newer("", "0.1.0")); }
+}

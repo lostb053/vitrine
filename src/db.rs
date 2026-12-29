@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[derive(Clone)]
-pub struct Db { c: Arc<Mutex<Connection>> }
+pub struct Db { c: Arc<Mutex<Connection>>, /** Only reads, so that the interface never waits for something that writes for long. */ r: Arc<Mutex<Connection>> }
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS tabs(id INTEGER PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, pos INTEGER NOT NULL DEFAULT 0,
@@ -45,14 +45,22 @@ CREATE TABLE IF NOT EXISTS history(title TEXT NOT NULL, item TEXT NOT NULL, seas
 CREATE INDEX IF NOT EXISTS history_file ON history(file);
 "#;
 /// Columns that later versions added, as (table, column, definition). Older libraries and backups get them when they are opened.
-const ADDED: &[(&str, &str, &str)] = &[("files", "released", "TEXT NOT NULL DEFAULT ''"), ("entries", "arr", "TEXT NOT NULL DEFAULT ''"), ("entries", "arr_item", "INTEGER NOT NULL DEFAULT 0"), ("entries", "listed", "INTEGER NOT NULL DEFAULT 0")];
+const ADDED: &[(&str, &str, &str)] = &[("files", "released", "TEXT NOT NULL DEFAULT ''"), ("entries", "arr", "TEXT NOT NULL DEFAULT ''"), ("entries", "arr_item", "INTEGER NOT NULL DEFAULT 0"), ("entries", "listed", "INTEGER NOT NULL DEFAULT 0"),
+    ("files", "again", "INTEGER NOT NULL DEFAULT 0"), ("entries", "own_poster", "INTEGER NOT NULL DEFAULT 0"), ("entries", "offer", "TEXT NOT NULL DEFAULT ''"), ("entries", "declined", "TEXT NOT NULL DEFAULT ''"), ("entries", "poster_url", "TEXT NOT NULL DEFAULT ''")];
 fn migrate(c: &mut Connection) -> Result<()> {
     c.execute_batch(SCHEMA)?;
     for (table, column, def) in ADDED {
         let there: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)", [table, column], |r| r.get(0))?;
         if !there { c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {def}"))?; }
     }
-    seal_keys(c)?; crate::history::fill(c)
+    seal_keys(c)?; mark_own_posters(c)?; crate::history::fill(c)
+}
+/// Older versions didn't note which posters somebody chose. Those were saved well away from the time the details were.
+fn mark_own_posters(c: &Connection) -> Result<()> {
+    if c.query_row("SELECT EXISTS(SELECT 1 FROM settings WHERE k='posters_marked')", [], |r| r.get(0))? { return Ok(()); }
+    let all: Vec<(i64, String, i64)> = c.prepare("SELECT id,poster,tried FROM entries WHERE poster!=''")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+    for (id, name, tried) in all { if name.trim_end_matches(".jpg").rsplit('-').next().and_then(|s| s.parse::<i64>().ok()).is_some_and(|t| (t - tried).abs() > 600) { c.execute("UPDATE entries SET own_poster=1 WHERE id=?1", [id])?; } }
+    c.execute("INSERT INTO settings VALUES('posters_marked','1')", [])?; Ok(())
 }
 /// Encrypts the API keys that an older version stored as they are.
 fn seal_keys(c: &Connection) -> Result<()> {
@@ -81,7 +89,7 @@ pub struct Entry {
     // totals over the entry's present files
     pub size: i64, pub duration: f64, pub count: i64, pub watched: i64, pub started: bool, pub added: i64, pub modified: i64, pub last_watched: i64,
     pub online: bool, pub drives: String, pub shortest_left: f64, /** Unfinished files, added up as fractions of one. */ pub partly: f64, pub seasons: i64,
-    /** Which Sonarr or Radarr manages it, and its number there. */ pub arr: String, pub arr_item: i64, /** When its episode list was last fetched. */ pub listed: i64,
+    /** Which Sonarr or Radarr manages it, and its number there. */ pub arr: String, pub arr_item: i64, /** When its episode list was last fetched. */ pub listed: i64, /** Another poster for it, to be had there, while the person's own one stays. */ pub offer: String,
 }
 #[allow(dead_code)] // the whole row, used or not
 #[derive(Debug, Clone, Default)]
@@ -103,7 +111,7 @@ const ENTRY_SQL: &str = "SELECT e.id,e.tab_id,e.title,e.sort_title,e.year,e.kind
  SUM(f.size),SUM(f.duration),SUM(f.kind!='extra'),SUM(f.watched AND f.kind!='extra'),MAX(f.position>0 OR f.watched),MAX(f.added),MAX(f.mtime),MAX(f.last_watched),
  MAX(d.online),GROUP_CONCAT(DISTINCT substr(d.path,1,2)||CASE WHEN d.label!='' THEN ' '||d.label ELSE '' END),
  COALESCE(MIN(CASE WHEN f.watched=0 AND f.kind!='extra' AND f.duration>0 THEN f.duration-f.position END),MIN(f.duration)),COUNT(DISTINCT CASE WHEN f.season>0 THEN f.season END),
- COALESCE(SUM(CASE WHEN f.watched=0 AND f.kind!='extra' AND f.duration>0 THEN MIN(1.0,f.position/f.duration) END),0.0),e.arr,e.arr_item,e.listed
+ COALESCE(SUM(CASE WHEN f.watched=0 AND f.kind!='extra' AND f.duration>0 THEN MIN(1.0,f.position/f.duration) END),0.0),e.arr,e.arr_item,e.listed,e.offer
  FROM entries e JOIN files f ON f.entry_id=e.id AND f.missing=0 JOIN folders d ON d.id=f.folder_id ";
 
 fn entry(r: &Row) -> rusqlite::Result<Entry> {
@@ -117,7 +125,7 @@ fn entry(r: &Row) -> rusqlite::Result<Entry> {
 fn totals(e: &mut Entry, r: &Row) -> rusqlite::Result<()> {
     e.size = r.get(21)?; e.duration = r.get(22)?; e.count = r.get(23)?; e.watched = r.get(24)?; e.started = r.get(25)?; e.added = r.get(26)?;
     e.modified = r.get(27)?; e.last_watched = r.get(28)?; e.online = r.get(29)?; e.drives = r.get(30)?; #[cfg(debug_assertions)] { e.drives = crate::disks::relabel(std::mem::take(&mut e.drives)); }
-    e.shortest_left = r.get::<_, Option<f64>>(31)?.unwrap_or(0.0); e.seasons = r.get(32)?; e.partly = r.get(33)?; e.arr = r.get(34)?; e.arr_item = r.get(35)?; e.listed = r.get(36)?;
+    e.shortest_left = r.get::<_, Option<f64>>(31)?.unwrap_or(0.0); e.seasons = r.get(32)?; e.partly = r.get(33)?; e.arr = r.get(34)?; e.arr_item = r.get(35)?; e.listed = r.get(36)?; e.offer = r.get(37)?;
     Ok(())
 }
 const FILE_SQL: &str = "SELECT f.id,f.entry_id,f.folder_id,d.path,f.rel,f.size,f.mtime,f.added,f.kind,f.season,f.episode,f.episode_end,
@@ -143,15 +151,21 @@ impl Db {
         // History moves from the files to their episodes only once, so the library as it was is kept.
         if crate::history::is_old(&c)? { seal_keys(&c)?; let to = path.with_file_name("backups"); if let Err(e) = copy(&c, &to, "vitrine-before-1.7") { crate::note(&format!("backup before the update: {e:#}")); } }
         migrate(&mut c)?;
-        Ok(Self { c: Arc::new(Mutex::new(c)) })
+        let r = Connection::open(path)?; r.execute_batch("PRAGMA busy_timeout=5000; PRAGMA query_only=ON;")?;
+        Ok(Self { c: Arc::new(Mutex::new(c)), r: Arc::new(Mutex::new(r)) })
     }
     pub fn lock(&self) -> MutexGuard<'_, Connection> { self.c.lock() }
-    /// Brings a library that was just copied in, perhaps from an older version, up to date.
-    pub fn upgrade(&self) -> Result<()> { migrate(&mut self.lock()) }
+    #[cfg(test)] pub fn upgrade(&self) -> Result<()> { migrate(&mut self.lock()) }
+    fn look(&self) -> MutexGuard<'_, Connection> { self.r.lock() }
+    /// Replaces everything with another library, perhaps from an older version, and brings it up to date.
+    pub fn replace(&self, from: &Connection) -> Result<()> {
+        let (mut c, _still) = (self.lock(), self.look());
+        rusqlite::backup::Backup::new(from, &mut c)?.run_to_completion(500, std::time::Duration::ZERO, None)?; migrate(&mut c)
+    }
 
     // ---- settings
     pub fn get(&self, k: &str) -> String {
-        let v = self.lock().query_row("SELECT v FROM settings WHERE k=?1", [k], |r| r.get(0)).optional().ok().flatten().unwrap_or_else(|| default(k).to_string());
+        let v = self.look().query_row("SELECT v FROM settings WHERE k=?1", [k], |r| r.get(0)).optional().ok().flatten().unwrap_or_else(|| default(k).to_string());
         if secret::is(k) { secret::open(&v).unwrap_or_default() } else { v }
     }
     pub fn on(&self, k: &str) -> bool { self.get(k) == "1" }
@@ -163,11 +177,13 @@ impl Db {
 
     // ---- tabs and folders
     pub fn tabs(&self) -> Result<Vec<Tab>> {
-        let c = self.lock();
+        let c = self.look();
         let mut s = c.prepare("SELECT id,name,kind,view,sort,desc FROM tabs ORDER BY pos,id")?;
         let v = s.query_map([], |r| Ok(Tab { id: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, view: r.get(3)?, sort: r.get(4)?, desc: r.get(5)? }))?.collect::<Result<_, _>>()?;
         Ok(v)
     }
+    /// What the shelf of a title holds.
+    pub fn kind_of(&self, entry: i64) -> Result<String> { Ok(self.look().query_row("SELECT t.kind FROM entries e JOIN tabs t ON t.id=e.tab_id WHERE e.id=?1", [entry], |r| r.get(0)).optional()?.unwrap_or_default()) }
     pub fn add_tab(&self, name: &str, kind: &str) -> Result<i64> {
         let c = self.lock();
         let (sort, desc) = if kind == "mixed" { ("added", 1) } else { ("title", 0) };
@@ -189,7 +205,7 @@ impl Db {
     }
     pub fn remove_tab(&self, id: i64) -> Result<()> { self.lock().execute("DELETE FROM tabs WHERE id=?1", [id])?; Ok(()) }
     pub fn folders(&self, tab: Option<i64>) -> Result<Vec<Folder>> {
-        let c = self.lock();
+        let c = self.look();
         let mut s = c.prepare("SELECT id,tab_id,path,volume,label,online FROM folders WHERE ?1 IS NULL OR tab_id=?1 ORDER BY id")?;
         let v = s.query_map([tab], |r| Ok(Folder { id: r.get(0)?, tab_id: r.get(1)?, path: r.get(2)?, volume: r.get(3)?, label: r.get(4)?, online: r.get(5)? }))?.collect::<Result<_, _>>()?;
         Ok(v)
@@ -204,16 +220,16 @@ impl Db {
 
     // ---- entries and files
     pub fn entries(&self, tab: Option<i64>) -> Result<Vec<Entry>> {
-        let c = self.lock();
+        let c = self.look();
         let mut s = c.prepare_cached(&format!("{ENTRY_SQL} WHERE ?1 IS NULL OR e.tab_id=?1 GROUP BY e.id"))?;
         let v = s.query_map([tab], entry)?.collect::<Result<_, _>>()?; Ok(v)
     }
     pub fn entry(&self, id: i64) -> Result<Option<Entry>> {
-        Ok(self.lock().query_row(&format!("{ENTRY_SQL} WHERE e.id=?1 GROUP BY e.id"), [id], entry).optional()?)
+        Ok(self.look().query_row(&format!("{ENTRY_SQL} WHERE e.id=?1 GROUP BY e.id"), [id], entry).optional()?)
     }
     /// Files in viewing order: seasons, then films by year, specials, extras.
     pub fn files(&self, entry: i64) -> Result<Vec<MediaFile>> {
-        let c = self.lock();
+        let c = self.look();
         let mut s = c.prepare_cached(&format!("{FILE_SQL} WHERE f.entry_id=?1 AND f.missing=0
           ORDER BY CASE WHEN f.kind='extra' THEN 3 WHEN f.season=0 THEN 2 WHEN f.kind='movie' THEN 1 ELSE 0 END, f.season, f.episode, f.year, f.rel, f.size DESC"))?;
         let mut v: Vec<MediaFile> = s.query_map([entry], file)?.collect::<Result<_, _>>()?;
@@ -233,9 +249,9 @@ impl Db {
         if let Some(p) = to { t.execute("INSERT INTO places(entry_id,item,file,season,episode,rank) VALUES(?1,?2,?3,?4,?5,?6)", params![f.entry_id, item, f.id, p.season, p.episode, p.rank])?; }
         t.commit()?; Ok(())
     }
-    pub fn file(&self, id: i64) -> Result<Option<MediaFile>> { Ok(self.lock().query_row(&format!("{FILE_SQL} WHERE f.id=?1"), [id], file).optional()?) }
+    pub fn file(&self, id: i64) -> Result<Option<MediaFile>> { Ok(self.look().query_row(&format!("{FILE_SQL} WHERE f.id=?1"), [id], file).optional()?) }
     /// Every episode the lists know of, and those that were watched and then deleted.
-    pub fn listing(&self, entry: i64) -> Result<crate::next::Known> { let c = self.lock(); let mut s = c.prepare_cached("SELECT season,episode,aired FROM episodes WHERE entry_id=?1 ORDER BY season,episode")?; let v = s.query_map([entry], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+    pub fn listing(&self, entry: i64) -> Result<crate::next::Known> { let c = self.look(); let mut s = c.prepare_cached("SELECT season,episode,aired FROM episodes WHERE entry_id=?1 ORDER BY season,episode")?; let v = s.query_map([entry], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
         let over = crate::history::watched(&c, entry)?.into_iter().map(|(s, e)| (s, e, e)).collect();
         Ok(crate::next::Known { rows: v, over })
     }

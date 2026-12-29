@@ -29,8 +29,11 @@ fn order(db: &Db) -> crate::Setting {
         ..row("sources", "Where details come from", "The first source that's sure about a title wins. Use \"Look up again\" below to apply a new order to titles you already have. Matches you made yourself always stay.", "order", String::default(), "") }
 }
 
-/// `lacks`: what the screen can't do, as (it only has one rate, it doesn't have HDR).
-pub fn rows(db: &Db, section: i32, mpv: &str, lacks: (bool, bool)) -> Vec<crate::Setting> {
+/// The smallest and largest number a setting takes.
+pub fn range(k: &str) -> Option<(f64, f64)> { Some(match k { "upnext" => (0.0, 600.0), "threshold" => (50.0, 99.0), "mpv.volmax" => (100.0, 400.0), "mpv.subsize" => (10.0, 120.0), "mpv.subpos" => (0.0, 150.0), _ => return None }) }
+
+/// `lacks`: what the screen can't do, as (it only has one rate, it doesn't have HDR). `held`: player files that are older than Vitrine's, because the person edited them.
+pub fn rows(db: &Db, section: i32, mpv: &str, lacks: (bool, bool), held: &str) -> Vec<crate::Setting> {
     let g = |k: &str| if k.starts_with("mpv.") { update::mpv_get(db, k) } else { db.get(k) };
     let tog = |k: &str, l: &str, h: &str| row(k, l, h, "toggle", g(k), "");
     let txt = |k: &str, l: &str, h: &str, ph: &str| row(k, l, h, "text", g(k), ph);
@@ -93,7 +96,9 @@ pub fn rows(db: &Db, section: i32, mpv: &str, lacks: (bool, bool)) -> Vec<crate:
         ]); v }
         "Updates and backup" => vec![
             btn("mpv-update", "mpv", &format!("Vitrine's own copy: {mpv}"), "Update mpv"), btn("mpv-rollback", "Previous mpv", "Goes back to the build used before the last update.", "Go back"),
-            btn("app-update", "Vitrine", &format!("Version {}", env!("CARGO_PKG_VERSION")), "Check for updates"), btn("changelog", "Changelog", "What's new in each version.", "Read it"),
+            btn("app-update", "Vitrine", &format!("Version {}", env!("CARGO_PKG_VERSION")), "Check for updates"),
+            tog("update_check", "Look for updates once a week", "Asks GitHub for the newest version number and shows it on the shelf. Nothing is downloaded until you say so."),
+            tog("player_force", "Always update player files", &if held.is_empty() { "A player file you edited normally stays as it is. With this on, Vitrine's newer version replaces it, and yours goes to the backups folder.".to_string() } else { format!("Held back because you edited it: {held}. With this on, Vitrine's newer version replaces it, and yours goes to the backups folder.") }), btn("changelog", "Changelog", "What's new in each version.", "Read it"),
             btn("backup", "Library backup", "Made automatically once a day. The newest 10 are kept.", "Back up now"), btn("restore", "Restore a backup", "Replaces the library, history and settings with an earlier copy.", "Choose backup"),
             btn("open-data", "Data folder", "Library, posters, player files and backups.", "Open"),
         ],

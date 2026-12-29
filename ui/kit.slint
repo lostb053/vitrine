@@ -40,6 +40,9 @@ component WinBtn inherits Rectangle {
     t := TouchArea { clicked => { root.clicked(); } }
 }
 
+/// What is being typed into a settings field, so that it can be saved when the page goes away under it.
+export global Draft { in-out property <string> key; in-out property <string> value; }
+
 /// Minimise, full screen and close: the app has no title bar.
 export component WinBtns inherits HorizontalLayout {
     in property <bool> full;

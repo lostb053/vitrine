@@ -1,4 +1,4 @@
-import { T, Curve, Btn, Quiet, Label, Data, Title, Segments, Field, Toggle, WinBtns, Grip, PlayBtn } from "kit.slint";
+import { T, Curve, Btn, Quiet, Label, Data, Title, Segments, Field, Toggle, WinBtns, Grip, PlayBtn, Draft } from "kit.slint";
 import { Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine, MenuItem, OrderPiece, OrderTick } from "types.slint";
 import { ShelfView } from "shelf.slint";
 import { InfoView } from "info.slint";
@@ -7,7 +7,7 @@ import { WeekView, Week, WeekDay, WeekSpace } from "week.slint";
 import { LinesView, Said, LineHit, LineWord } from "lines.slint";
 import { ChangelogView, PrivacyView, Changelog, Release, Change } from "changelog.slint";
 import { SettingsView, LogView, LicencesView, Dialog } from "pages.slint";
-export { T, Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine, MenuItem, OrderPiece, OrderTick, Drives, DriveCase, DriveSpine, Week, WeekDay, WeekSpace, Said, LineHit, LineWord, Changelog, Release, Change }
+export { T, Draft, Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine, MenuItem, OrderPiece, OrderTick, Drives, DriveCase, DriveSpine, Week, WeekDay, WeekSpace, Said, LineHit, LineWord, Changelog, Release, Change }
 
 component Menu inherits Rectangle {
     in property <[string]> options; in property <int> current;
@@ -41,7 +41,7 @@ export component App inherits Window {
 
     in-out property <string> page: "shelf"; // shelf | info | drives | week | lines | settings | log | licences | changelog | privacy
     in-out property <string> home: "shelf"; // where a title's page goes back to
-    function go-back() { if (root.page == "info") { root.page = root.home; root.home = "shelf"; } else if (root.page == "licences" || root.page == "changelog" || root.page == "privacy") { root.page = "settings"; root.focus-shelf(); } else if (root.page == "drives" || root.page == "week" || root.page == "lines") { root.page = "shelf"; } else { root.page = root.before; } if (root.page == "shelf") { root.focus-shelf(); } }
+    function go-back() { if (root.page == "info") { root.page = root.home; root.home = "shelf"; } else if (root.page == "licences" || root.page == "changelog" || root.page == "privacy") { root.page = "settings"; root.focus-shelf(); } else if (root.page == "drives" || root.page == "week" || root.page == "lines") { root.page = "shelf"; } else if (root.page == "settings") { root.leave-settings(); return; } else { root.page = root.before; } if (root.page == "shelf") { root.focus-shelf(); } }
     in-out property <string> before: "shelf";
     in property <bool> playing; in property <bool> full;
     in-out property <[MenuItem]> menu; property <length> menu-x; property <length> menu-y; in property <int> menu-for;
@@ -58,7 +58,7 @@ export component App inherits Window {
     in property <image> glow; in property <bool> glow-on: true; in property <image> glow-old;
     in property <bool> glow-flip;
     in property <string> plate-title; in property <string> plate-line; in property <string> plate-more;
-    in property <string> status; in property <int> review-count; in property <bool> need-key;
+    in property <string> status; in property <int> review-count; in property <int> poster-count; in property <string> update-note; in property <bool> need-key;
     in property <string> toast;
     in property <string> empty-title; in property <string> empty-text; in property <string> empty-action;
 
@@ -68,9 +68,11 @@ export component App inherits Window {
     pure callback order-hint(length) -> string;
     callback order-grab(length) -> bool; callback order-drag(length); callback order-drop(bool); callback order-tap(length); callback order-key(string) -> bool; callback order-menu(int);
     in property <[string]> sections; in-out property <int> section; in property <[Setting]> settings; in property <[TabEdit]> tab-edits;
-    in property <[string]> files; in-out property <int> file; in-out property <string> body; in-out property <bool> body-dirty;
+    in property <[string]> files; in-out property <int> file; in-out property <string> body; in-out property <bool> body-dirty; in property <string> file-note; in property <bool> file-shut;
     in property <[LogLine]> lines; in property <[string]> licences;
     in-out property <string> dialog; in property <string> dlg-heading; in property <string> dlg-message; in property <string> dlg-warning; in property <string> dlg-action; in property <bool> dlg-arr-offer; in property <string> dlg-arr-label;
+    in property <string> dlg-other; in property <string> dlg-cancel-label; in property <image> dlg-old; in property <image> dlg-new; in property <string> dlg-note;
+    callback dlg-other-act(); callback leave-settings(); callback check-posters(); callback update-act();
     in-out property <bool> dlg-arr; in-out property <string> dlg-input; in-out property <string> dlg-input2; in property <[Found]> found; in property <bool> searching;
     in-out property <string> query <=> search.text;
 
@@ -180,6 +182,8 @@ export component App inherits Window {
                         if Drives.moving != "": VerticalLayout { alignment: center; Quiet { text: Drives.moving + ", " + Drives.moving-more; on: true; clicked => { root.open-drives(); } } }
                         if root.need-key: VerticalLayout { alignment: center; Quiet { text: "Add a key for movie posters"; on: true; clicked => { root.section = 1; root.open-settings(); } } }
                         if root.review-count > 0: VerticalLayout { alignment: center; Quiet { text: "Check " + root.review-count + (root.review-count == 1 ? " match" : " matches"); on: true; clicked => { root.review(); } } }
+                        if root.poster-count > 0: VerticalLayout { alignment: center; Quiet { text: "Check " + root.poster-count + (root.poster-count == 1 ? " poster" : " posters"); on: true; clicked => { root.check-posters(); } } }
+                        if root.update-note != "": VerticalLayout { alignment: center; Quiet { text: root.update-note; on: true; clicked => { root.update-act(); } } }
                         VerticalLayout { alignment: center; Quiet { text: "Scan now"; clicked => { root.scan(); } } } } }
             }
             if root.empty-title != "": VerticalLayout { width: 560px; height: 260px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; spacing: 14px; alignment: center;
@@ -196,8 +200,8 @@ export component App inherits Window {
             back => { root.go-back(); } play(i) => { root.play(i); } play-start => { root.play-start(); } pick-season(i) => { root.pick-season(i); }
             toggle(i, w) => { root.toggle-file(i, w); } toggle-season(i, w) => { root.toggle-season(i, w); } toggle-all(w) => { root.toggle-all(w); }
             fix => { root.fix-match(); } poster => { root.pick-poster(); } enlarge => { root.enlarge(); root.focus-shelf(); } reveal => { root.reveal(); } rename(i) => { root.rename-file(i); } remove-file(i) => { root.remove-file(i); } remove-season(i) => { root.remove-season(i); } remove-entry => { root.remove-entry(); } }
-        if root.page == "settings": SettingsView { sections: root.sections; section <=> root.section; settings: root.settings; tabs: root.tab-edits; files: root.files; file <=> root.file; body <=> root.body; body-dirty: root.body-dirty;
-            back => { root.page = root.before; root.focus-shelf(); } pick(i) => { root.pick-section(i); } change(k, v) => { root.change(k, v); } act(k) => { root.act(k); }
+        if root.page == "settings": SettingsView { sections: root.sections; section: root.section; settings: root.settings; tabs: root.tab-edits; files: root.files; file: root.file; body <=> root.body; body-dirty: root.body-dirty; file-note: root.file-note; file-shut: root.file-shut;
+            back => { root.leave-settings(); } pick(i) => { root.pick-section(i); } change(k, v) => { root.change(k, v); } act(k) => { root.act(k); }
             add-tab => { root.add-tab(); } name-tab(i, n) => { root.name-tab(i, n); } kind-tab(i, k) => { root.kind-tab(i, k); } move-tab(i, d) => { root.move-tab(i, d); } remove-tab(i) => { root.remove-tab(i); } add-folder(i) => { root.add-folder(i); } remove-folder(i) => { root.remove-folder(i); }
             pick-file(i) => { root.pick-file(i); } save-file => { root.save-file(); } edited => { root.body-dirty = true; } }
         if root.page == "drives": dv := DrivesView { back => { root.go-back(); } tapped(x, y, ax, ay, menu) => { root.menu-x = ax; root.menu-y = ay; Drives.tap(x, y, menu); } property <bool> free: root.menu.length == 0 && root.dialog == ""; changed free => { if (self.free) { self.grab-focus(); } } }
@@ -209,7 +213,7 @@ export component App inherits Window {
         if root.page == "log": LogView { lines: root.lines; back => { root.page = root.before; root.focus-shelf(); } undo(i) => { root.undo(i); } errors => { root.open-errors(); } }
         if root.menu.length > 0: TouchArea { pointer-event(e) => { if (e.kind == PointerEventKind.down) { root.menu = []; } } scroll-event(e) => { root.menu = []; accept } }
         if root.menu.length > 0: CardMenu { x: min(root.menu-x, root.width - self.width - 8px); y: min(root.menu-y, root.height - self.height - 8px); items: root.menu; act(k) => { root.menu = []; root.menu-act(k); } }
-        if root.dialog != "": Dialog { kind: root.dialog; heading: root.dlg-heading; message: root.dlg-message; warning: root.dlg-warning; action: root.dlg-action; offer-arr: root.dlg-arr-offer; arr-label: root.dlg-arr-label; arr <=> root.dlg-arr; input <=> root.dlg-input; input2 <=> root.dlg-input2; found: root.found; searching: root.searching;
+        if root.dialog != "": Dialog { kind: root.dialog; heading: root.dlg-heading; message: root.dlg-message; warning: root.dlg-warning; action: root.dlg-action; offer-arr: root.dlg-arr-offer; arr-label: root.dlg-arr-label; arr <=> root.dlg-arr; input <=> root.dlg-input; input2 <=> root.dlg-input2; found: root.found; searching: root.searching; cancel-label: root.dlg-cancel-label; other: root.dlg-other; old-poster: root.dlg-old; new-poster: root.dlg-new; poster-note: root.dlg-note; other-act => { root.dlg-other-act(); }
             cancel => { root.dlg-cancel(); root.dialog = ""; root.focus-shelf(); } confirm => { root.dlg-accept(); } search => { root.dlg-search(); } choose(i) => { root.dlg-choose(i); } }
         if root.page == "info": Rectangle { background: #050908e8; opacity: root.poster-open ? 1 : 0; visible: self.opacity > 0; animate opacity { duration: T.quick; easing: Curve.soft; }
             // A small picture is not blown up until it is all blur.

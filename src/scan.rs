@@ -76,7 +76,7 @@ pub fn scan(db: &Db, only_tab: Option<i64>, mut progress: impl FnMut(&str)) -> R
     let moving = crate::moving::in_between(db)?; let settled = |f: &Folder, v: Vec<Seen>| -> Vec<Seen> { if moving.is_empty() { v } else { v.into_iter().filter(|x| !moving.contains(&crate::moving::low(&Path::new(&f.path).join(&x.rel)))).collect() } };
     // One thread per folder; they are usually on different drives.
     let walked: Vec<(Folder, Vec<Seen>, bool)> = std::thread::scope(|s| {
-        let hs: Vec<_> = online.into_iter().map(|f| s.spawn(move || { let (v, ok) = walk(&f.path); (f, v, ok) })).collect();
+        let hs: Vec<_> = online.into_iter().map(|f| s.spawn(move || { let (v, ok) = { let _h = crate::hands::scan(&f.path); walk(&f.path) }; (f, v, ok) })).collect();
         hs.into_iter().filter_map(|h| h.join().ok()).map(|(f, v, ok)| { let v = settled(&f, v); (f, v, ok) }).collect()
     });
 
