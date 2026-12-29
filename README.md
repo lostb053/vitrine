@@ -46,7 +46,7 @@ To update, open **Settings > Updates and backup** and choose **Check for updates
 - When the next episode is missing or on an unplugged drive, Vitrine says so and offers the next one that is there.
 - Every episode is tracked separately. What you've watched belongs to the episode, not to the file, so a better copy or one you add again later is still marked. Skipping to the end doesn't count as watching.
 - Press K in the player for a list of its keys. They are also in [KEYS.md](KEYS.md).
-- The mouse wheel changes what it is over: the position on the seek bar, the speed, audio, subtitles or chapter. Anywhere else it changes the volume.
+- The mouse wheel changes what it is over: the volume, speed, audio, subtitles or chapter. Anywhere else it goes back or forward 5 seconds.
 - Press I for the media info: picture, sound, subtitles, file, and how playback is going.
 - Press C where a scene starts and again where it ends, and it's saved as a video of its own, beside the film and in its original quality. It can start a few seconds before your mark, because an exact copy can only begin at certain frames.
 - A small card says when a film has a scene during or after the credits. This needs a TMDB key.

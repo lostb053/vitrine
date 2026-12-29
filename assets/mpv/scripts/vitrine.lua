@@ -69,9 +69,9 @@ local I = {
 }
 local function over(b) return inside and mx >= b[1] and mx <= b[3] and my >= b[2] and my <= b[4] end
 local function add(b, act, extra) b.act = act; b.extra = extra; hot[#hot + 1] = b; return over(b) end
-local function icon(name, cx, cy, act, k)
+local function icon(name, cx, cy, act, k, extra)
   k = k or 1
-  local o = add({ cx - 19, cy - 19, cx + 19, cy + 19 }, act)
+  local o = add({ cx - 19, cy - 19, cx + 19, cy + 19 }, act, extra)
   if o then box(cx - 19, cy - 19, cx + 19, cy + 19, INK, .14, 19) end
   shape(cx - 12 * k, cy - 12 * k, I[name], o and accent or INK, 1, k)
 end
@@ -296,8 +296,8 @@ local function current(kind)
   for _, e in ipairs(rows(kind)) do if e[3] then return e[1] .. ((e[2] or '') ~= '' and '  ·  ' .. e[2] or '') end end
 end
 local WHEEL = {
-  seek = { wheel = function(d) mp.commandv('seek', d * 5) end },
-  speed = { wheel = function(d) mp.set_property_number('speed', math.max(.25, math.min(4, math.floor((p.speed + d * .1) * 100 + .5) / 100))) end, tip = function() return string.format('Speed %g×', p.speed) end },
+  volume = { wheel = function(d) mp.commandv('add', 'volume', d * 5) end },
+  speed = { wheel = function(d) mp.set_property_number('speed', math.max(.25, math.min(4, math.floor((p.speed + d * .1) * 100 + .5) / 100))) end, tip = function() return string.format('Speed %g×', p.speed) end, right = function() open('speed') end },
 }
 for _, kind in ipairs { 'audio', 'sub', 'chapters' } do WHEEL[kind] = { wheel = function(d) step(kind, d) end, tip = function() return current(kind) end } end
 -- What a button is set to, just above it.
@@ -366,7 +366,7 @@ local function draw_keys()
       y = y + 14
     end
   end
-  text(x1 + 28, y1 + h - 26, 4, 15, 'Mouse wheel: volume, or whatever it is over: seek bar, speed, audio, subtitles, chapters', DIM)
+  text(x1 + 28, y1 + h - 26, 4, 15, 'Mouse wheel: back or forward 5 seconds, or whatever it is over: volume, speed, audio, subtitles, chapters', DIM)
   -- On top of everything, so any click closes it.
   add({ 0, 0, W, H }, function() panel = nil end)
   local o = over { x2 - 44, y1 + 18, x2 - 12, y1 + 50 }
@@ -563,7 +563,7 @@ local function draw_controls(q, left)
   -- seek bar, cut at chapters
   local x1, x2, y = 28, W - 28, H - 92
   bar = { x1, y - 12, x2, y + 12 }
-  local on = add({ x1, y - 12, x2, y + 12 }, 'seek', WHEEL.seek) or dragging == 'seek'
+  local on = add({ x1, y - 12, x2, y + 12 }, 'seek') or dragging == 'seek'
   local h = on and 4 or 2.5
   local frac = p.dur > 0 and p.pos / p.dur or 0
   local cuts = { 0 }
@@ -618,9 +618,9 @@ local function draw_controls(q, left)
   icon('prev', 48, cy, function() mp.commandv('playlist-prev') end, .8)
   icon(p.pause and 'play' or 'pause', 92, cy, function() mp.commandv('cycle', 'pause') end, 1.15)
   icon('next', 136, cy, function() mp.commandv('playlist-next') end, .8)
-  icon((p.mute or p.vol == 0) and 'mute' or 'vol', 186, cy, function() mp.commandv('cycle', 'mute') end, .85)
+  icon((p.mute or p.vol == 0) and 'mute' or 'vol', 186, cy, function() mp.commandv('cycle', 'mute') end, .85, WHEEL.volume)
   local vx1, vx2 = 210, 300
-  add({ vx1 - 6, cy - 12, vx2 + 6, cy + 12 }, 'volume'); bar.v1, bar.v2 = vx1, vx2
+  add({ vx1 - 6, cy - 12, vx2 + 6, cy + 12 }, 'volume', WHEEL.volume); bar.v1, bar.v2 = vx1, vx2
   -- The bar reaches up to the loudest volume allowed. What is above 100% has the accent colour, and a notch shows where that begins.
   local top = math.max(100, p.vol_max); local at = function(v) return vx1 + (vx2 - vx1) * math.min(1, v / top) end
   box(vx1, cy - 1.5, vx2, cy + 1.5, INK, .25, 1); box(vx1, cy - 1.5, at(math.min(100, p.vol)), cy + 1.5, INK, p.mute and .3 or 1, 1)
@@ -633,7 +633,7 @@ local function draw_controls(q, left)
   if #p.chapters > 1 then x = chip(x, cy, 'Chapters', function() open('chapters') end, menu == 'chapters', WHEEL.chapters) end
   x = chip(x, cy, 'Subtitles', function() open('sub') end, menu == 'sub', WHEEL.sub)
   x = chip(x, cy, 'Audio', function() open('audio') end, menu == 'audio', WHEEL.audio)
-  x = chip(x, cy, (p.speed == 1 and '1' or string.format('%g', p.speed)) .. 'x', function() open('speed') end, menu == 'speed', WHEEL.speed)
+  x = chip(x, cy, (p.speed == 1 and '1' or string.format('%g', p.speed)) .. 'x', function() if menu == 'speed' then menu = nil end; mp.set_property_number('speed', 1) end, menu == 'speed', WHEEL.speed)
   if p.dur > 0 then chip(x, cy, 'Scene', scene_key, scene ~= nil) end
   if menu then draw_menu() else draw_tip() end
 end
@@ -765,11 +765,16 @@ mp.add_forced_key_binding('MBTN_LEFT_DBL', 'dbl', function()
   for i = 1, #hot do if over(hot[i]) then return end end
   mp.commandv('cycle', 'fullscreen')
 end)
+-- Only a left click plays or pauses. A right click opens the list of a button whose left click does something else.
+mp.add_forced_key_binding('MBTN_RIGHT', 'right', function()
+  if panel == 'keys' then return end
+  for i = #hot, 1, -1 do if over(hot[i]) then local f = hot[i].extra and hot[i].extra.right; if f then f(); dirty = true end; return end end
+end)
 local function wheel(d, name)
   mp.add_forced_key_binding(name, name, function()
     if panel == 'keys' then return end
     for i = #hot, 1, -1 do if hot[i].extra and hot[i].extra.wheel and over(hot[i]) then hot[i].extra.wheel(d); last_move = mp.get_time(); dirty = true; return end end
-    if menu then scroll = scroll - d; dirty = true else mp.commandv('add', 'volume', d * 5) end
+    if menu then scroll = scroll - d; dirty = true else mp.commandv('seek', d * 5); last_move = mp.get_time() end
   end)
 end
 wheel(1, 'WHEEL_UP'); wheel(-1, 'WHEEL_DOWN')

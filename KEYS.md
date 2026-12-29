@@ -50,12 +50,13 @@ Press **K** while something plays to see these in the player. That list shows th
 | Where | Wheel | Click |
 | --- | --- | --- |
 | Seek bar | Back or forward 5 seconds | Go there |
-| Speed | Slower or faster, in steps of 0.1 | List |
+| Speed | Slower or faster, in steps of 0.1 | Normal speed. Right-click for the list |
 | Audio, Subtitles | Previous or next track | List |
 | Chapters | Previous or next chapter | List |
 | An open list | Scroll | Choose |
-| Volume bar | Volume | Set it. The notch is 100% |
-| Anywhere else | Volume | Play or pause. Double-click for full screen |
+| Volume bar | Louder or quieter | Set it. The notch is 100% |
+| Speaker | Louder or quieter | Mute |
+| Anywhere else | Back or forward 5 seconds | Play or pause. Double-click for full screen |
 
 ## Changing them
 
