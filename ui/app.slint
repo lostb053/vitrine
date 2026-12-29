@@ -1,4 +1,4 @@
-import { T, Curve, Btn, Quiet, Label, Data, Title, Segments, Field, Toggle, WinBtns, Grip, PlayBtn, Draft } from "kit.slint";
+import { T, Curve, Btn, Quiet, Label, Data, Title, Segments, Field, Toggle, WinBtns, Grip, PlayBtn, Draft, Press, Keyboard } from "kit.slint";
 import { Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine, MenuItem, OrderPiece, OrderTick } from "types.slint";
 import { ShelfView } from "shelf.slint";
 import { InfoView } from "info.slint";
@@ -7,26 +7,27 @@ import { WeekView, Week, WeekDay, WeekSpace } from "week.slint";
 import { LinesView, Said, LineHit, LineWord } from "lines.slint";
 import { ChangelogView, PrivacyView, Changelog, Release, Change } from "changelog.slint";
 import { SettingsView, LogView, LicencesView, Dialog } from "pages.slint";
-export { T, Draft, Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine, MenuItem, OrderPiece, OrderTick, Drives, DriveCase, DriveSpine, Week, WeekDay, WeekSpace, Said, LineHit, LineWord, Changelog, Release, Change }
+export { T, Draft, Keyboard, Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine, MenuItem, OrderPiece, OrderTick, Drives, DriveCase, DriveSpine, Week, WeekDay, WeekSpace, Said, LineHit, LineWord, Changelog, Release, Change }
 
 component Menu inherits Rectangle {
-    in property <[string]> options; in property <int> current;
+    in property <[string]> options; in property <int> current; in property <int> at: -1; // where the arrow keys are
     callback picked(int);
     width: 180px; height: options.length * 34px + 12px; border-radius: 10px; background: T.raised; border-width: 1px; border-color: T.line;
     VerticalLayout { padding: 6px;
-        for o[i] in root.options: Rectangle { height: 34px; border-radius: 6px; background: t.has-hover ? T.line : transparent;
+        for o[i] in root.options: Rectangle { height: 34px; border-radius: 6px; background: t.has-hover || i == root.at ? T.line : transparent;
+            accessible-role: button; accessible-label: o; accessible-action-default => { root.picked(i); }
             Label { x: 12px; height: 100%; vertical-alignment: center; text: o; color: i == root.current ? T.light : T.ink; }
             t := TouchArea { mouse-cursor: pointer; clicked => { root.picked(i); } } } }
 }
 
 component CardMenu inherits Rectangle {
-    in property <[MenuItem]> items;
+    in property <[MenuItem]> items; in property <int> at: -1;
     callback act(string);
     width: 208px; height: items.length * 34px + 12px; border-radius: 10px; background: T.raised; border-width: 1px; border-color: T.line;
     drop-shadow-blur: 22px; drop-shadow-color: #000000a0; drop-shadow-offset-y: 6px;
     TouchArea { }
     VerticalLayout { padding: 6px;
-        for m in root.items: Rectangle { height: 34px; border-radius: 6px; background: mt.has-hover ? T.line : transparent;
+        for m[i] in root.items: Rectangle { height: 34px; border-radius: 6px; background: mt.has-hover || i == root.at ? T.line : transparent;
             accessible-role: button; accessible-label: m.label; accessible-action-default => { root.act(m.key); }
             Label { x: 12px; height: 100%; vertical-alignment: center; text: m.label; color: m.danger ? T.danger : T.ink; }
             mt := TouchArea { mouse-cursor: pointer; clicked => { root.act(m.key); } } } }
@@ -44,9 +45,9 @@ export component App inherits Window {
     function go-back() { if (root.page == "info") { root.page = root.home; root.home = "shelf"; } else if (root.page == "licences" || root.page == "changelog" || root.page == "privacy") { root.page = "settings"; root.focus-shelf(); } else if (root.page == "drives" || root.page == "week" || root.page == "lines") { root.page = "shelf"; } else if (root.page == "settings") { root.leave-settings(); return; } else { root.page = root.before; } if (root.page == "shelf") { root.focus-shelf(); } }
     in-out property <string> before: "shelf";
     in property <bool> playing; in property <bool> full;
-    in-out property <[MenuItem]> menu; property <length> menu-x; property <length> menu-y; in property <int> menu-for;
+    in-out property <[MenuItem]> menu; in-out property <length> menu-x; in-out property <length> menu-y; property <int> menu-at: -1; property <int> sort-at: -1; property <int> to-rows; in property <int> menu-for;
     in property <int> picks; in property <string> picks-size; in property <bool> picks-all;
-    callback pick(int, bool); callback open-menu(int); callback menu-act(string); callback bulk(string);
+    callback pick(int, bool); callback open-menu(int); callback file-menu(int); callback key-menu(); callback menu-act(string); callback bulk(string);
     in-out property <bool> deep; in property <[Spec]> specs; in property <[PathLine]> paths;
     callback win-act(string); callback deepen(); callback show-file(int);
     in property <[TabInfo]> tabs; in property <int> tab;
@@ -86,6 +87,18 @@ export component App inherits Window {
     callback open-log(); callback open-drives(); callback open-week(); callback open-lines(); callback undo(int); callback open-errors();
     callback dlg-accept(); callback dlg-search(); callback dlg-choose(int); callback dlg-cancel(); callback resized();
     public function focus-shelf() { keys.focus(); }
+    property <bool> finding; property <string> chosen;
+    /// Ctrl+F searches the shelf from anywhere.
+    function find() {
+        if (root.dialog != "") { return; }
+        if (root.page == "shelf") { search.grab(); return; }
+        root.finding = true; if (root.page == "settings") { root.leave-settings(); if (root.page == "settings") { root.finding = false; return; } }
+        root.home = "shelf"; root.page = "shelf";
+    }
+    // Pages that have no keys of their own leave them to the window.
+    changed page => { if (root.finding) { root.finding = false; search.grab(); } else if (root.page == "shelf" || root.page == "info" || root.page == "settings" || root.page == "log" || root.page == "licences") { keys.focus(); } }
+    property <bool> menu-open: root.menu.length > 0;
+    changed menu-open => { if (self.menu-open) { root.menu-at = -1; keys.focus(); } }
     public function scroll-to(y: length) { shelf.scroll = y; }
     out property <length> shelf-scroll: shelf.scroll;
     out property <length> shelf-height: shelf.height;
@@ -98,10 +111,19 @@ export component App inherits Window {
         key-pressed(e) => {
             if (e.text == Key.F11) { root.win-act("full"); return accept; }
             if (root.poster-open) { if (e.text == Key.Escape || e.text == Key.Return || e.text == Key.Space) { root.poster-open = false; } return accept; }
-            if (e.modifiers.control && e.text == "f") { search.grab(); return accept; }
+            if (root.menu.length > 0) {
+                if (e.text == Key.Escape) { root.menu = []; } else if (e.text == Key.DownArrow) { root.menu-at = mod(root.menu-at + 1, root.menu.length); } else if (e.text == Key.UpArrow) { root.menu-at = root.menu-at <= 0 ? root.menu.length - 1 : root.menu-at - 1; }
+                else if (e.text == Key.Return || e.text == Key.Space) { if (root.menu-at >= 0) { root.chosen = root.menu[root.menu-at].key; root.menu = []; root.menu-act(root.chosen); } }
+                return accept;
+            }
+            if (sort-menu.visible) {
+                if (e.text == Key.Escape) { sort-menu.visible = false; } else if (e.text == Key.DownArrow) { root.sort-at = mod(root.sort-at + 1, root.sorts.length); } else if (e.text == Key.UpArrow) { root.sort-at = root.sort-at <= 0 ? root.sorts.length - 1 : root.sort-at - 1; }
+                else if (e.text == Key.Return || e.text == Key.Space) { if (root.sort-at >= 0) { sort-menu.visible = false; root.set-sort(root.sort-at); } }
+                return accept;
+            }
+            if (e.modifiers.control && e.text == "f") { root.find(); return accept; }
             if (e.modifiers.control && e.text == "l" && root.page == "shelf" && root.dialog == "") { root.open-lines(); return accept; }
-            if (e.text == Key.Escape && root.page != "shelf" && root.menu.length == 0) { root.go-back(); return accept; }
-            if (e.text == Key.Escape && root.menu.length > 0) { root.menu = []; return accept; }
+            if (e.text == Key.Escape && root.page != "shelf") { root.go-back(); return accept; }
             if (root.page == "shelf" && root.dialog == "") {
                 if (e.text == Key.Escape && root.picks > 0) { root.bulk("none"); return accept; }
                 if (e.text == Key.Delete) { root.bulk("delete"); return accept; }
@@ -112,8 +134,11 @@ export component App inherits Window {
                 if (e.text == Key.UpArrow) { return root.key("up") ? accept : reject; }
                 if (e.text == Key.DownArrow) { return root.key("down") ? accept : reject; }
                 if (e.text == Key.Return) { return root.key("enter") ? accept : reject; }
+                if (e.text == Key.Menu || (e.modifiers.shift && e.text == Key.F10)) { root.key-menu(); return accept; }
+                if (e.text == Key.Escape && root.query != "") { root.query = ""; root.searched(""); return accept; }
             }
             if (root.page == "info" && root.dialog == "" && e.text == Key.Return) { root.play(0); return accept; }
+            if (root.page == "info" && root.dialog == "" && e.text == Key.DownArrow) { root.to-rows += 1; return accept; }
             reject
         }
 
@@ -130,10 +155,11 @@ export component App inherits Window {
                         tab-row := HorizontalLayout { x: 0; width: self.preferred-width; height: 66px; spacing: 4px;
                         for t in root.tabs: Rectangle { horizontal-stretch: 0; accessible-role: AccessibleRole.tab; accessible-label: t.name; accessible-action-default => { root.pick-tab(t.id); }
                             HorizontalLayout { padding-left: 10px; padding-right: 10px; Text { text: t.name; vertical-alignment: center; font-family: T.display; font-size: 23px; color: t.id == root.tab ? T.ink : tt.has-hover ? T.ink.with-alpha(0.8) : T.dim.with-alpha(0.75); } }
+                            Press { y: 14px; height: 44px; go => { root.pick-tab(t.id); } }
                             if t.id == root.tab: Rectangle { x: 10px; width: parent.width - 20px; y: 52px; height: 2px; background: T.light; }
                             tt := TouchArea { mouse-cursor: pointer; clicked => { root.pick-tab(t.id); } } } } }
                     Grip { horizontal-stretch: 1; min-width: 12px; act(a) => { root.win-act(a); } }
-                    VerticalLayout { alignment: center; search := Field { width: root.width < 1160px ? 120px : 210px; placeholder: root.width < 1160px ? "Search" : "Search everything"; edited(t) => { root.searched(t); } accepted => { } } }
+                    VerticalLayout { alignment: center; search := Field { width: root.width < 1160px ? 120px : 210px; placeholder: root.width < 1160px ? "Search" : "Search everything"; searches: true; edited(t) => { root.searched(t); } cleared => { root.searched(""); } down => { if (root.total > 0) { keys.focus(); root.key("first"); } } entered => { if (root.total > 0) { keys.focus(); root.key("first"); } } } }
                     Rectangle { width: 6px; }
                     VerticalLayout { alignment: center; Quiet { text: "This week"; clicked => { root.open-week(); } } }
                     VerticalLayout { alignment: center; Quiet { text: "Find a line"; clicked => { root.open-lines(); } } }
@@ -146,8 +172,8 @@ export component App inherits Window {
                     if root.total > 0 && (root.tab > 0 || root.query != ""): VerticalLayout { alignment: center; PlayBtn { label: "Play this shelf"; clicked => { root.play-shelf(); } } }
                     Data { text: root.total == 0 ? "" : root.total == 1 ? "1 title" : root.total + " titles"; vertical-alignment: center; }
                     Rectangle { width: 6px; }
-                    VerticalLayout { alignment: center; Quiet { text: (root.width < 1160px ? "By " : "Sorted by ") + root.sorts[root.sort].to-lowercase(); on: sort-menu.visible; clicked => { sort-menu.visible = !sort-menu.visible; } } }
-                    VerticalLayout { alignment: center; Quiet { text: root.desc ? "↓" : "↑"; clicked => { root.flip-desc(); } } }
+                    VerticalLayout { alignment: center; sort-btn := Quiet { text: (root.width < 1160px ? "By " : "Sorted by ") + root.sorts[root.sort].to-lowercase(); on: sort-menu.visible; clicked => { root.sort-at = root.sort; sort-menu.visible = !sort-menu.visible; keys.focus(); } } }
+                    VerticalLayout { alignment: center; Quiet { text: root.desc ? "↓" : "↑"; accessible-label: root.desc ? "Largest or newest first" : "Smallest or oldest first"; clicked => { root.flip-desc(); } } }
                     Rectangle { horizontal-stretch: 1; }
                     // "I have ... minutes"
                     Data { text: root.have < 5 ? "I have all the time" : "I have " + round(root.have) + (root.width < 1160px ? " min" : " minutes"); vertical-alignment: center; color: root.have < 5 ? T.dim : T.ink; }
@@ -155,6 +181,9 @@ export component App inherits Window {
                         track := Rectangle { height: 3px; border-radius: 1px; background: T.line; Rectangle { x: 0; width: parent.width * min(1, root.have / 180); background: T.light; } }
                         Rectangle { x: (parent.width - 14px) * min(1, root.have / 180); width: 14px; height: 14px; border-radius: 7px; background: T.ink; }
                         accessible-role: slider; accessible-label: "Minutes I have"; accessible-value: root.have;
+                        FocusScope { focus-on-click: false;
+                            key-pressed(e) => { if (e.text == Key.LeftArrow) { root.have = max(0, root.have - 5); return accept; } if (e.text == Key.RightArrow) { root.have = min(180, root.have + 5); return accept; } reject }
+                            Rectangle { x: -6px; y: (parent.height - 24px) / 2; width: parent.width + 12px; height: 24px; border-radius: 12px; border-width: parent.has-focus ? 2px : 0px; border-color: T.ink; } }
                         sl := TouchArea { mouse-cursor: pointer; function set() { root.have = round(max(0, min(180, self.mouse-x / self.width * 180)) / 5) * 5; } moved => { self.set(); } clicked => { self.set(); } } }
                     Rectangle { width: 4px; }
                     VerticalLayout { alignment: center; Quiet { text: "Pick for me"; clicked => { root.surprise(); } } }
@@ -191,9 +220,9 @@ export component App inherits Window {
                 Text { text: root.empty-text; font-family: T.text; font-size: 15px; color: T.dim; wrap: word-wrap; horizontal-alignment: center; }
                 HorizontalLayout { alignment: center; if root.empty-action != "": Btn { text: root.empty-action; primary: true; height: 42px; clicked => { root.empty-act(); } } } }
             if sort-menu.visible: TouchArea { clicked => { sort-menu.visible = false; } }
-            sort-menu := Menu { visible: false; x: 140px; y: 106px; options: root.sorts; current: root.sort; picked(i) => { self.visible = false; root.set-sort(i); } }
+            sort-menu := Menu { visible: false; x: sort-btn.absolute-position.x; y: 108px; at: root.sort-at; options: root.sorts; current: root.sort; picked(i) => { self.visible = false; root.set-sort(i); } }
         }
-        if root.page == "info": InfoView { info: root.info; seasons: root.seasons; films: root.films; ribbon: root.ribbon; season: root.season; deep: root.deep; specs: root.specs; paths: root.paths; deepen => { root.deep = !root.deep; root.deepen(); } show-file(i) => { root.show-file(i); }
+        if root.page == "info": InfoView { menu-open: root.menu.length > 0 || root.dialog != ""; property <int> down: root.to-rows; changed down => { self.first-row(); } file-menu(i, x, y) => { root.menu-x = x; root.menu-y = y; root.file-menu(i); } info: root.info; seasons: root.seasons; films: root.films; ribbon: root.ribbon; season: root.season; deep: root.deep; specs: root.specs; paths: root.paths; deepen => { root.deep = !root.deep; root.deepen(); } show-file(i) => { root.show-file(i); }
             order: root.order; order-held: root.order-held; order-width: root.order-width; order-cursor: root.order-cursor; order-cursor-x: root.order-cursor-x; order-moves: root.order-moves; order-where: root.order-where;
             order-hint(x) => { root.order-hint(x) } order-grab(x) => { root.order-grab(x) } order-drag(x) => { root.order-drag(x); } order-drop(k) => { root.order-drop(k); } order-key(k) => { root.order-key(k) }
             order-tap(x, ax, ay) => { root.menu-x = ax; root.menu-y = ay; root.order-tap(x); } order-menu(i, ax, ay) => { root.menu-x = ax; root.menu-y = ay; root.order-menu(i); }
@@ -212,7 +241,7 @@ export component App inherits Window {
         if root.page == "privacy": PrivacyView { back => { root.go-back(); } }
         if root.page == "log": LogView { lines: root.lines; back => { root.page = root.before; root.focus-shelf(); } undo(i) => { root.undo(i); } errors => { root.open-errors(); } }
         if root.menu.length > 0: TouchArea { pointer-event(e) => { if (e.kind == PointerEventKind.down) { root.menu = []; } } scroll-event(e) => { root.menu = []; accept } }
-        if root.menu.length > 0: CardMenu { x: min(root.menu-x, root.width - self.width - 8px); y: min(root.menu-y, root.height - self.height - 8px); items: root.menu; act(k) => { root.menu = []; root.menu-act(k); } }
+        if root.menu.length > 0: CardMenu { x: min(root.menu-x, root.width - self.width - 8px); y: min(root.menu-y, root.height - self.height - 8px); items: root.menu; at: root.menu-at; act(k) => { root.menu = []; root.menu-act(k); } }
         if root.dialog != "": Dialog { kind: root.dialog; heading: root.dlg-heading; message: root.dlg-message; warning: root.dlg-warning; action: root.dlg-action; offer-arr: root.dlg-arr-offer; arr-label: root.dlg-arr-label; arr <=> root.dlg-arr; input <=> root.dlg-input; input2 <=> root.dlg-input2; found: root.found; searching: root.searching; cancel-label: root.dlg-cancel-label; other: root.dlg-other; old-poster: root.dlg-old; new-poster: root.dlg-new; poster-note: root.dlg-note; other-act => { root.dlg-other-act(); }
             cancel => { root.dlg-cancel(); root.dialog = ""; root.focus-shelf(); } confirm => { root.dlg-accept(); } search => { root.dlg-search(); } choose(i) => { root.dlg-choose(i); } }
         if root.page == "info": Rectangle { background: #050908e8; opacity: root.poster-open ? 1 : 0; visible: self.opacity > 0; animate opacity { duration: T.quick; easing: Curve.soft; }

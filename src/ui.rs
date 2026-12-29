@@ -286,11 +286,12 @@ impl Ui {
     }
     fn key(&mut self, k: &str) -> bool {
         let Some(i) = self.order.iter().position(|x| *x == self.selected) else { return false };
+        if k == "first" { let s = self.order[0]; self.select(s, true); return true; }
         // The first key only shows where you are, so that Enter never opens something that isn't lit.
         if self.lit != self.selected { let s = self.selected; self.select(s, true); return true; }
         let (r, c) = self.at.get(&self.selected).copied().unwrap_or((0, 0));
         let at = |row: usize| self.rows.get(row).map(|m| m.row_data(c.min(m.row_count() - 1)).unwrap().id as i64);
-        let to = match k { "left" => i.checked_sub(1).map(|n| self.order[n]), "right" => self.order.get(i + 1).copied(), "up" => r.checked_sub(1).and_then(at), "down" => at(r + 1), _ => { let s = self.selected; later(move |u| u.open(s)); return true; } };
+        let to = match k { "first" => None, "left" => i.checked_sub(1).map(|n| self.order[n]), "right" => self.order.get(i + 1).copied(), "up" => r.checked_sub(1).and_then(at), "down" => at(r + 1), _ => { let s = self.selected; later(move |u| u.open(s)); return true; } };
         if let Some(t) = to { self.select(t, true); }
         true
     }
@@ -507,6 +508,23 @@ impl Ui {
             v.push(item("fix", "Fix match")); if e.kind != "movie" && !e.provider_id.is_empty() { v.push(item("list", "Refresh episode list")); } if e.online { v.push(self.back_item(e.id).unwrap_or_else(|| item("moves", "Move to another drive"))); v.push(item("reveal", "Open folder")); v.push(item("delete", "Delete")); }
             v
         };
+        self.app.set_menu_for(id as i32); self.app.set_menu(model(v));
+    }
+    /// The menu of the lit title, for the keyboard.
+    fn key_menu(&mut self) {
+        let s = self.selected; let Some((r, c)) = self.at.get(&s).copied() else { return }; if self.lit != s { self.select(s, true); }
+        let (w, row) = if self.app.get_spines() { (0.0, 372.0) } else { (self.app.get_cover_width() + 26.0, self.app.get_cover_width() * 1.5 + 84.0) };
+        let x = 40.0 + if w > 0.0 { c as f32 * w } else { (0..c).filter_map(|i| self.rows[r].row_data(i)).map(|k| k.spine).sum::<f32>() };
+        self.app.set_menu_x(x + 24.0); self.app.set_menu_y(110.0 + r as f32 * row + self.app.get_shelf_scroll() + 60.0); self.open_menu(s);
+    }
+    /// The menu of one episode, film or file on a title's page.
+    fn file_menu(&mut self, id: i64) {
+        let Ok(Some(f)) = self.db().file(id) else { return }; let item = |key: &str, label: &str| MenuItem { key: key.into(), label: label.into(), danger: key == "file delete" };
+        let mut v = vec![]; let begun = f.position > 5.0 && !f.watched;
+        if f.online { v.push(item("file play", if begun { "Resume" } else { "Play" })); if begun { v.push(item("file restart", "Play from start")); } }
+        if f.kind != "extra" { v.push(if f.watched { item("file unwatched", "Mark unwatched") } else { item("file watched", "Mark watched") }); }
+        v.extend(self.place_items(id));
+        if f.online { v.extend([item("file rename", "Rename"), item("file reveal", "Show in folder"), item("file delete", "Delete")]); }
         self.app.set_menu_for(id as i32); self.app.set_menu(model(v));
     }
     /// Loads a title as if its page were open, so the page's own actions work from the shelf.
@@ -787,6 +805,9 @@ fn wire_shelf(app: &App) {
     app.on_key(|k| ui(|u| u.key(&k)).unwrap_or(false));
     app.on_pick(|i, range| { ui(|u| u.pick(i64::from(i), range)); });
     app.on_bulk(|a| { ui(|u| u.bulk(&a)); });
+    app.on_file_menu(|i| { ui(|u| u.file_menu(i64::from(i))); });
+    app.on_key_menu(|| { ui(Ui::key_menu); });
+    let weak = app.as_weak(); app.global::<Keyboard>().on_home(move || if let Some(a) = weak.upgrade() { a.invoke_focus_shelf(); });
     app.on_open_menu(|i| { ui(|u| u.open_menu(i64::from(i))); });
     let weak = app.as_weak();
     app.on_menu_act(move |k| if let Some(a) = weak.upgrade() { menu_act(&a, &k); });
@@ -798,6 +819,9 @@ fn menu_act(a: &App, k: &str) {
     if let Some(b) = k.strip_prefix("bulk ") { a.invoke_bulk(b.into()); return; }
     if let Some((f, t)) = k.strip_prefix("move ").and_then(|m| m.split_once('|')) { ui(|u| u.ask_move(id, f, t)); return; }
     if let Some(b) = k.strip_prefix("loose ") { ui(|u| u.order_act(id, b)); return; }
+    if let Some(b) = k.strip_prefix("file ") {
+        let i = id as i32; match b { "play" => a.invoke_play(i), "restart" => { ui(|u| u.play(Some(id), true)); } "watched" => a.invoke_toggle_file(i, true), "unwatched" => a.invoke_toggle_file(i, false), "rename" => a.invoke_rename_file(i), "reveal" => a.invoke_show_file(i), "delete" => a.invoke_remove_file(i), _ => {} } return;
+    }
     match k { "open" => { ui(|u| u.open(id)); return; } "select" => { ui(|u| u.pick(id, false)); return; } "unmove" => { ui(|u| u.take_back(id)); return; } "moves" => { ui(|u| u.move_menu(id)); return; } _ => { ui(|u| u.target(id)); } }
     match k { "play" => a.invoke_play(0), "restart" => a.invoke_play_start(), "watched" => a.invoke_toggle_all(true), "unwatched" => a.invoke_toggle_all(false), "list" => { ui(|u| { let _ = u.cx.jobs.send(Job::List(id)); u.say("Refreshing the episode list…"); }); } "fix" => a.invoke_fix_match(), "reveal" => a.invoke_reveal(), "delete" => a.invoke_remove_entry(), _ => {} }
 }

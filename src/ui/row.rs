@@ -112,11 +112,14 @@ impl Ui {
     fn pick_season(&mut self, s: i32) { self.season = s; self.row.cursor.clear(); self.show_info(); }
     fn order_menu(&mut self, file: i64) {
         let Some(f) = self.row.files.iter().find(|f| f.id == file) else { return };
+        let mut v = vec![]; if f.online { v.push(MenuItem { key: "loose play".into(), label: "Play".into(), danger: false }); }
+        v.extend(self.place_items(file)); self.app.set_menu_for(file as i32); self.app.set_menu(model(v));
+    }
+    /// What can be done about a film's or special's place in the order. Nothing for episodes, whose place is fixed.
+    pub(super) fn place_items(&self, file: i64) -> Vec<MenuItem> {
         let item = |key: &str, label: &str| MenuItem { key: format!("loose {key}").into(), label: label.into(), danger: false };
-        let mut v = vec![]; if f.online { v.push(item("play", "Play")); }
-        v.extend([item("earlier", "Move earlier"), item("later", "Move later"), item("after", "Place after…")]);
-        if f.place.is_some() { v.push(item("auto", "Back to automatic")); }
-        self.app.set_menu_for(file as i32); self.app.set_menu(model(v));
+        let Some(f) = self.row.files.iter().find(|f| f.id == file).filter(|f| order::loose(f) && self.app.get_order_moves()) else { return vec![] };
+        let mut v = vec![item("earlier", "Move earlier"), item("later", "Move later"), item("after", "Place after…")]; if f.place.is_some() { v.push(item("auto", "Back to automatic")); } v
     }
     pub(super) fn order_act(&mut self, file: i64, act: &str) {
         match act {

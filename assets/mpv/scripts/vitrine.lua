@@ -20,6 +20,11 @@ local p = { pos = 0, dur = 0, pause = false, vol = 100, vol_max = 200, mute = fa
 local data = { queue = {}, upnext = 10, autoplay = true }
 
 local bar = {}
+-- The volume at a point of its bar. It holds on to 100% a little, because that is what people aim for.
+local function bar_volume(x)
+  local v = math.max(0, math.min(1, (x - bar.v1) / (bar.v2 - bar.v1))) * math.max(100, p.vol_max)
+  return p.vol_max > 100 and math.abs(v - 100) < p.vol_max * .025 and 100 or math.floor(v + .5)
+end
 local function bar_time(x) return math.max(0, math.min(1, (x - bar[1]) / (bar[3] - bar[1]))) * p.dur end
 local function hms(t)
   t = math.max(0, math.floor(t or 0))
@@ -108,16 +113,20 @@ local function current_chapter()
   for i, ch in ipairs(p.chapters) do if ch.time <= p.pos + .05 then c, e = ch, p.chapters[i + 1] end end
   return c, e and e.time or p.dur
 end
-local function chapter_kind(c)
-  local t = ((c and c.title) or ''):lower()
-  if t:find('intro') or t:find('opening') or t == 'op' or t:find('recap') then return 'intro' end
-  if t:find('credit') or t:find('ending') or t == 'ed' or t:find('outro') then return 'credits' end
+-- What a chapter's name says it is. Only whole words count, so "Introducing Mara" is no intro, and only where such a chapter belongs:
+-- an intro is short and comes early, and the credits come late.
+local function chapter_kind(c, till)
+  local w, n = {}, 0
+  for x in ((c and c.title) or ''):lower():gmatch('%w+') do n = n + 1; w[x] = true; if x:find('^op%d+$') then w.op = true elseif x:find('^ed%d+$') then w.ed = true end end
+  if n == 0 or p.dur <= 0 then return end
+  if (w.intro or w.recap or (w.opening and n <= 2) or (w.op and n <= 2)) and c.time < p.dur * .5 and (till or p.dur) - c.time < 420 then return 'intro' end
+  if (w.credits or w.credit or w.outro or (w.ending and n <= 2) or (w.ed and n <= 2)) and c.time > p.dur * .5 then return 'credits' end
 end
 -- A film with a scene in the credits: where they begin, and where the scene is if the file has a chapter for it.
 local function credits()
   for i = #p.chapters, 1, -1 do
     local c, after = p.chapters[i], p.chapters[i + 1]
-    if chapter_kind(c) == 'credits' and c.time > p.dur * .4 then return c.time, after and after.time end
+    if chapter_kind(c) == 'credits' then return c.time, after and after.time end
   end
   return p.dur - math.max(60, math.min(360, p.dur * .045))
 end
@@ -137,7 +146,7 @@ end
 local function do_skip()
   if note and note.scene then mp.commandv('seek', note.scene, 'absolute+exact'); return end
   local c, e = current_chapter()
-  if chapter_kind(c) == 'intro' then mp.commandv('seek', e, 'absolute+exact') elseif chapter_kind(c) == 'credits' and item(p.idx + 1) then mp.commandv('playlist-next') end
+  if chapter_kind(c, e) == 'intro' then mp.commandv('seek', e, 'absolute+exact') elseif chapter_kind(c) == 'credits' and item(p.idx + 1) then mp.commandv('playlist-next') end
 end
 
 -- saving a scene -------------------------------------------------------
@@ -304,8 +313,7 @@ end
 
 -- keys ------------------------------------------------------------------
 -- The list shows the keys that really do these things, so changes in input.conf show up too.
-local KEY = { SPACE = 'Space', LEFT = '←', RIGHT = '→', UP = '↑', DOWN = '↓', PGUP = 'Page Up', PGDWN = 'Page Down', TAB = 'Tab', ESC = 'Esc', ENTER = 'Enter', BS = 'Backspace', DEL = 'Delete', INS = 'Insert', HOME = 'Home', END = 'End',
-  [','] = '<', ['.'] = '>', ['<'] = 'Shift <', ['>'] = 'Shift >' }
+local KEY = { SPACE = 'Space', LEFT = '←', RIGHT = '→', UP = '↑', DOWN = '↓', PGUP = 'Page Up', PGDWN = 'Page Down', TAB = 'Tab', ESC = 'Esc', ENTER = 'Enter', BS = 'Backspace', DEL = 'Delete', INS = 'Insert', HOME = 'Home', END = 'End' }
 local function key_name(k)
   local mods, last = k:match('^(.+%+)(.+)$'); if not last then mods, last = '', k end
   if last:match('^%u$') then mods = mods .. 'Shift+' end
@@ -329,7 +337,7 @@ local function key_for(cmd, usual)
 end
 local KEYS = {
   { { 'Play', { 'Play or pause', { 'cycle pause', 'SPACE' } }, { 'Back or forward 5 seconds', { 'seek -5', 'LEFT' }, { 'seek 5', 'RIGHT' } }, { 'Back or forward 30 seconds', { 'seek -30', 'Shift+LEFT' }, { 'seek 30', 'Shift+RIGHT' } },
-      { 'One frame back or forward', { 'frame-back-step', '<' }, { 'frame-step', '>' } }, { 'Slower or faster', { 'add speed -0.1', '[' }, { 'add speed 0.1', ']' } } },
+      { 'One frame back or forward', { 'frame-back-step', '<' }, { 'frame-step', '>' } }, { 'Slower or faster', { 'add speed -0.1', '-' }, { 'add speed 0.1', '+' } } },
     { 'Go to', { 'Previous or next video', { 'playlist-prev', ',' }, { 'playlist-next', '.' } }, { 'Previous or next chapter', { 'add chapter -1', 'PGUP' }, { 'add chapter 1', 'PGDWN' } }, { 'Skip the intro', { 'script-binding vitrine/skip', 'TAB' } }, { 'Episodes', { 'script-binding vitrine/episodes', 'e' } } } },
   { { 'Sound and picture', { 'Louder or quieter', { 'add volume 5', 'UP' }, { 'add volume -5', 'DOWN' } }, { 'Mute', { 'cycle mute', 'm' } }, { 'Audio or subtitles', { 'script-binding vitrine/audio', 'a' }, { 'script-binding vitrine/subs', 's' } }, { 'Smooth out colour bands', { 'cycle deband', 'b' } }, { 'Full screen', { 'cycle fullscreen', 'f' } } },
     { 'More', { 'Media info', { 'script-binding vitrine/info', 'i' } }, { 'This list', { 'script-binding vitrine/keys', 'k' } }, { 'Mark and save a scene', { 'script-binding vitrine/scene', 'c' } }, { 'Take a picture', { 'screenshot', 'Ctrl+s' } }, { 'Close the player', { 'script-message vitrine-close', 'q' } } } },
@@ -613,10 +621,11 @@ local function draw_controls(q, left)
   icon((p.mute or p.vol == 0) and 'mute' or 'vol', 186, cy, function() mp.commandv('cycle', 'mute') end, .85)
   local vx1, vx2 = 210, 300
   add({ vx1 - 6, cy - 12, vx2 + 6, cy + 12 }, 'volume'); bar.v1, bar.v2 = vx1, vx2
-  local loud = p.vol > 100 and math.min(1, (p.vol - 100) / math.max(1, p.vol_max - 100)) or 0
-  box(vx1, cy - 1.5, vx2, cy + 1.5, INK, .25, 1); box(vx1, cy - 1.5, vx1 + (vx2 - vx1) * math.min(1, p.vol / 100), cy + 1.5, INK, p.mute and .3 or 1, 1)
-  -- Above 100% the bar fills a second time, in the accent colour, up to the loudest volume allowed.
-  if loud > 0 then box(vx1, cy - 1.5, vx1 + (vx2 - vx1) * loud, cy + 1.5, accent, p.mute and .3 or 1, 1) end
+  -- The bar reaches up to the loudest volume allowed. What is above 100% has the accent colour, and a notch shows where that begins.
+  local top = math.max(100, p.vol_max); local at = function(v) return vx1 + (vx2 - vx1) * math.min(1, v / top) end
+  box(vx1, cy - 1.5, vx2, cy + 1.5, INK, .25, 1); box(vx1, cy - 1.5, at(math.min(100, p.vol)), cy + 1.5, INK, p.mute and .3 or 1, 1)
+  if p.vol > 100 then box(at(100), cy - 1.5, at(p.vol), cy + 1.5, accent, p.mute and .3 or 1, 1) end
+  if top > 100 then box(at(100) - .75, cy - 5, at(100) + .75, cy + 5, INK, .6) end
   text(318, cy, 4, 18, hms(p.pos) .. '  /  ' .. hms(p.dur), INK)
   icon('full', W - 48, cy, function() mp.commandv('cycle', 'fullscreen') end, .85)
   local x = W - 78
@@ -637,7 +646,7 @@ local function draw()
 
   -- prompts are visible even when the controls are hidden
   visible = 1
-  local ch, ch_end = current_chapter(); local kind = chapter_kind(ch)
+  local ch, ch_end = current_chapter(); local kind = chapter_kind(ch, ch_end)
   local lift = real > 0 and 128 or 40
   local left = p.dur - p.pos
   local carded = false
@@ -706,7 +715,7 @@ mp.observe_property('mouse-pos', 'native', function(_, m)
   mx, my, inside = x, y, m.hover; last_move = mp.get_time(); dirty = true
   if dragging == 'seek' and p.dur > 0 then mp.commandv('seek', bar_time(mx), 'absolute+keyframes') end
   if (dragging == 'from' or dragging == 'to') and scene and scene.b then scene_drag(false) end
-  if dragging == 'volume' then mp.set_property_number('volume', math.max(0, math.min(100, (mx - bar.v1) / (bar.v2 - bar.v1) * 100))) end
+  if dragging == 'volume' then mp.set_property_number('volume', bar_volume(mx)) end
 end)
 local function obs(name, kind, f) mp.observe_property(name, kind, function(_, v) f(v); if visible > 0 or panel then dirty = true end end) end
 local last_draw = 0
@@ -736,7 +745,7 @@ function click(e)
       if over(hot[i]) then
         local a = hot[i].act
         if a == 'seek' then dragging = 'seek'; mp.commandv('seek', bar_time(mx), 'absolute+exact')
-        elseif a == 'volume' then dragging = 'volume'; mp.set_property_number('volume', math.max(0, math.min(100, (mx - bar.v1) / (bar.v2 - bar.v1) * 100)))
+        elseif a == 'volume' then dragging = 'volume'; mp.set_property_number('volume', bar_volume(mx))
         elseif a == 'from' or a == 'to' then dragging = a
         else dragging = 'ui'; a() end
         dirty = true; return

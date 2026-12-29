@@ -68,7 +68,7 @@ impl Ui {
         let g = self.app.global::<Week>(); let hit = self.week.spaces.iter().find(|s| s.0 == k); self.week.hot = hit.map(|s| s.0.clone()).unwrap_or_default(); g.set_hot(self.week.hot.clone());
         let Some((_, s)) = hit else { g.set_name("".into()); g.set_facts("".into()); return };
         g.set_name(self.entries.iter().find(|e| e.id == s.entry).map(|e| e.title.as_str()).unwrap_or_default().into()); let now = crate::db::now(); let first = self.week.first.unwrap_or_else(|| week::monday(week::local(now).date())); g.set_facts(facts(s, first + (s.day as i64).days(), now).into());
-        let row = self.week.spaces.iter().filter(|o| o.1.day == s.day).position(|o| o.0 == k).unwrap_or(0); g.set_hot_y(row as f32 * g.get_row());
+        let row = self.week.spaces.iter().filter(|o| o.1.day == s.day).position(|o| o.0 == k).unwrap_or(0); g.set_hot_y(row as f32 * g.get_row()); g.set_hot_x(s.day as f32 * g.get_bay());
     }
     fn week_turn(&mut self, by: i32) {
         let this = week::monday(week::local(crate::db::now()).date()); let at = self.week.first.unwrap_or(this);

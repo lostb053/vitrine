@@ -1,11 +1,12 @@
 import { ScrollView, ListView, TextEdit, AboutSlint } from "std-widgets.slint";
-import { T, Btn, Quiet, Label, Data, Title, Toggle, Segments, Field, Draft } from "kit.slint";
+import { T, Btn, Quiet, Label, Data, Title, Toggle, Segments, Field, Draft, Press } from "kit.slint";
 import { TabEdit, Setting, LogLine, Found } from "types.slint";
 
 component Arrow inherits TouchArea {
     in property <bool> down; in property <string> name;
-    width: 30px; mouse-cursor: pointer;
+    width: 30px; height: 34px; mouse-cursor: pointer;
     accessible-role: button; accessible-label: (down ? "Move down " : "Move up ") + name; accessible-action-default => { self.clicked(); }
+    Press { x: 2px; y: 4px; width: 26px; height: 26px; round: 6px; go => { root.clicked(); } }
     Rectangle { x: 2px; y: 4px; width: 26px; height: 26px; border-radius: 6px; background: parent.has-hover ? #ffffff1c : transparent;
         Path { width: 10px; height: 6px; viewbox-width: 10; viewbox-height: 6; stroke: root.has-hover ? T.ink : T.dim; stroke-width: 1.6px; commands: root.down ? "M 1 1 L 5 5 L 9 1" : "M 1 5 L 5 1 L 9 5"; } }
 }
@@ -64,6 +65,7 @@ export component SettingsView inherits Rectangle {
             for n[i] in root.sections: Rectangle { height: 36px; border-radius: 8px; background: i == root.section ? T.raised : t.has-hover ? #ffffff0c : transparent;
                 accessible-role: AccessibleRole.tab; accessible-label: n; accessible-action-default => { root.pick(i); }
                 Label { x: 13px; height: 100%; vertical-alignment: center; text: n; color: i == root.section ? T.ink : T.dim; font-weight: i == root.section ? 600 : 400; }
+                Press { go => { root.pick(i); } }
                 t := TouchArea { mouse-cursor: pointer; clicked => { root.pick(i); } } }
         }
         Rectangle { width: 1px; background: T.line.with-alpha(0.5); }
@@ -88,14 +90,17 @@ export component SettingsView inherits Rectangle {
                             HorizontalLayout { spacing: 10px;
                                 Field { width: 210px; text: t.name; edited(x) => { Draft.key = "shelf " + t.id; Draft.value = x; } accepted(x) => { Draft.key = ""; if (x != t.name && x != "") { root.name-tab(t.id, x); } } }
                                 Segments { options: root.kinds; current: t.kind; picked(k) => { root.kind-tab(t.id, k); } }
-                                Rectangle { horizontal-stretch: 1; } }
+                                Rectangle { horizontal-stretch: 1; }
+                                // the same arrows as for the sources: up is earlier
+                                if i > 0: Arrow { name: t.name; clicked => { root.move-tab(t.id, -1); } }
+                                if i < root.tabs.length - 1: Arrow { name: t.name; down: true; clicked => { root.move-tab(t.id, 1); } }
+                                if i == root.tabs.length - 1: Rectangle { width: 30px; } }
                             if t.kind < 0: Label { text: "What does this shelf hold? Vitrine needs to know before it reads any files or looks up names."; wrap: word-wrap; color: T.warn; }
                             for f in t.folders: HorizontalLayout { spacing: 12px; height: 26px;
                                 Label { text: f.path; vertical-alignment: center; overflow: elide; horizontal-stretch: 0; }
                                 Data { text: f.online ? f.label : "Not connected"; vertical-alignment: center; horizontal-stretch: 1; }
                                 Quiet { text: "Remove"; height: 26px; clicked => { root.remove-folder(f.id); } } }
-                            HorizontalLayout { alignment: start; spacing: 2px; Btn { text: "Add folder"; enabled: t.kind >= 0; clicked => { root.add-folder(t.id); } } Rectangle { width: 8px; }
-                                Quiet { text: "Move left"; clicked => { root.move-tab(t.id, -1); } } Quiet { text: "Move right"; clicked => { root.move-tab(t.id, 1); } } Quiet { text: "Remove shelf"; clicked => { root.remove-tab(t.id); } } }
+                            HorizontalLayout { alignment: start; spacing: 2px; Btn { text: "Add folder"; enabled: t.kind >= 0; clicked => { root.add-folder(t.id); } } Rectangle { width: 8px; } Quiet { text: "Remove shelf"; danger: true; clicked => { root.remove-tab(t.id); } } }
                         } }
                     HorizontalLayout { alignment: start; Btn { text: "Add shelf"; clicked => { root.add-tab(); } } }
                 }
@@ -164,20 +169,25 @@ export component Dialog inherits Rectangle {
     background: #050908c8;
     TouchArea { }
     init => { fs.focus(); }
-    fs := FocusScope { key-pressed(e) => { if (e.text == Key.Escape) { root.cancel(); return accept; } reject } }
-    card := Rectangle {
+    // Tab stays inside the question: whatever comes before or after it leads back here.
+    FocusScope { width: 0px; height: 0px; changed has-focus => { if (self.has-focus) { fs.focus(); } } }
+    fs := FocusScope { focus-on-click: false;
+      key-pressed(e) => { if (e.text == Key.Escape) { root.cancel(); return accept; } reject }
+      card := Rectangle {
         width: min(parent.width - 80px, root.kind == "match" ? 760px : 520px); height: root.kind == "match" ? min(parent.height - 80px, 640px) : box.preferred-height; border-radius: 14px; background: T.panel; border-width: 1px; border-color: T.line;
         box := VerticalLayout { padding: 26px; spacing: 14px;
             Title { text: root.heading; wrap: word-wrap; }
             if root.message != "": Text { text: root.message; wrap: word-wrap; font-family: T.text; font-size: 14px; color: T.dim; }
             if root.warning != "": Text { text: root.warning; wrap: word-wrap; font-family: T.text; font-size: 14px; font-weight: 600; color: T.danger; }
-            if root.kind == "rename": Field { text <=> root.input; init => { self.grab(); } }
-            if root.kind == "place": HorizontalLayout { spacing: 10px; alignment: start; Label { text: "Season"; vertical-alignment: center; } Field { width: 80px; text <=> root.input; init => { self.grab(); } }
-                Label { text: "Episode"; vertical-alignment: center; } Field { width: 80px; text <=> root.input2; } }
+            if root.kind == "rename": Field { asks: true; text <=> root.input; init => { self.grab(); } entered => { root.confirm(); } }
+            if root.kind == "place": HorizontalLayout { spacing: 10px; alignment: start; Label { text: "Season"; vertical-alignment: center; } Field { asks: true; width: 80px; text <=> root.input; init => { self.grab(); } entered => { root.confirm(); } }
+                Label { text: "Episode"; vertical-alignment: center; } Field { asks: true; width: 80px; text <=> root.input2; entered => { root.confirm(); } } }
             if root.offer-arr: HorizontalLayout { spacing: 12px; Toggle { checked: root.arr; label: root.arr-label; toggled(v) => { root.arr = v; } } Label { text: root.arr-label; vertical-alignment: center; } Rectangle { horizontal-stretch: 1; } }
-            if root.kind == "match": HorizontalLayout { spacing: 8px; Field { text <=> root.input; placeholder: "Title"; horizontal-stretch: 1; init => { self.grab(); } } Field { width: 96px; text <=> root.input2; placeholder: "Year"; } Btn { text: "Search"; clicked => { root.search(); } } }
+            if root.kind == "match": HorizontalLayout { spacing: 8px; Field { asks: true; text <=> root.input; placeholder: "Title"; horizontal-stretch: 1; init => { self.grab(); } entered => { root.search(); } } Field { asks: true; width: 96px; text <=> root.input2; placeholder: "Year"; entered => { root.search(); } } Btn { text: "Search"; clicked => { root.search(); } } }
             if root.kind == "match": ListView { vertical-stretch: 1;
                 for f in root.found: Rectangle { height: 104px; border-radius: 8px; background: ft.has-hover ? T.raised : transparent;
+                    accessible-role: button; accessible-label: f.title + " " + f.year + ", " + f.provider; accessible-action-default => { root.choose(f.index); }
+                    Press { go => { root.choose(f.index); } }
                     ft := TouchArea { mouse-cursor: pointer; clicked => { root.choose(f.index); } }
                     Image { x: 8px; y: 8px; width: 58px; height: 88px; source: f.poster; image-fit: cover; }
                     Label { x: 82px; y: 12px; width: parent.width - 220px; text: f.title; font-weight: 600; overflow: elide; } Data { x: parent.width - 134px; width: 120px; y: 13px; horizontal-alignment: right; text: f.provider + "  " + f.year; }
@@ -192,5 +202,7 @@ export component Dialog inherits Rectangle {
                 if root.other != "": Btn { text: root.other; clicked => { root.other-act(); } }
                 if root.kind != "match": Btn { text: root.action; primary: root.kind != "delete"; danger: root.kind == "delete"; clicked => { root.confirm(); } } }
         }
+      }
     }
+    FocusScope { width: 0px; height: 0px; changed has-focus => { if (self.has-focus) { fs.focus(); } } }
 }

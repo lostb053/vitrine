@@ -1,17 +1,32 @@
 import { ScrollView, ListView } from "std-widgets.slint";
-import { T, Curve, Btn, Quiet, Label, Data, Title } from "kit.slint";
+import { T, Curve, Btn, Quiet, Label, Data, Title, Press } from "kit.slint";
 import { Info, SeasonInfo, FileInfo, Spec, PathLine, OrderPiece } from "types.slint";
 import { OrderRow } from "order.slint";
 
 component Episode inherits Rectangle {
     in property <FileInfo> f;
     in property <color> tint;
-    callback play(); callback toggle(); callback rename(); callback remove(); callback order(length, length);
+    callback play(); callback toggle(); callback rename(); callback remove(); callback order(length, length); callback menu(length, length); callback seen(length, length); callback step(int);
+    in property <bool> chosen; // the arrow keys brought us here
+    changed chosen => { if (root.chosen) { keys.focus(); } }
+    public function grab() { keys.focus(); }
+    accessible-role: groupbox; accessible-label: f.code + " " + f.title;
     height: f.plot != "" ? 86px : 58px; border-radius: 9px;
     background: hot ? #ffffff0d : transparent;
-    property <bool> hot: ta.has-hover || p.has-hover || w.has-hover || r.has-hover || d.has-hover || o.has-hover;
+    property <bool> hot: ta.has-hover || p.has-hover || w.has-hover || r.has-hover || d.has-hover || o.has-hover || keys.has-focus;
     opacity: f.offline ? 0.45 : 1;
-    ta := TouchArea { double-clicked => { root.play(); } }
+    keys := FocusScope { focus-on-click: false;
+        changed has-focus => { if (self.has-focus) { root.seen(root.absolute-position.y, root.height); } }
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == Key.Space) { root.play(); return accept; }
+            if (e.text == Key.UpArrow) { root.step(-1); return accept; } if (e.text == Key.DownArrow) { root.step(1); return accept; }
+            if (e.text == Key.Delete) { root.remove(); return accept; }
+            if (e.text == Key.Menu || (e.modifiers.shift && e.text == Key.F10)) { root.menu(root.absolute-position.x + 142px, root.absolute-position.y + 40px); return accept; }
+            reject
+        }
+        Rectangle { border-radius: 9px; border-width: keys.has-focus ? 2px : 0px; border-color: T.ink; } }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.play(); }
+        pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) { root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } } }
     p := TouchArea { x: 10px; y: 10px; width: 38px; height: 38px; mouse-cursor: pointer; accessible-role: button; accessible-label: "Play " + root.f.code; accessible-action-default => { root.play(); } clicked => { root.play(); }
         Rectangle { border-radius: 19px; background: p.has-hover ? root.tint : T.raised;
             Path { width: 13px; height: 15px; x: 14px; viewbox-width: 13; viewbox-height: 15; fill: p.has-hover ? T.wall : T.ink; commands: "M 0 0 L 13 7.5 L 0 15 Z"; } } }
@@ -23,10 +38,10 @@ component Episode inherits Rectangle {
         Data { text: root.f.watched ? "Watched" : ""; vertical-alignment: center; } Data { text: root.f.runtime; vertical-alignment: center; } Data { text: root.f.size; vertical-alignment: center; } }
     if root.hot: Data { x: parent.width - 316px; width: 300px; y: 42px; horizontal-alignment: right; text: root.f.plot != "" ? root.f.detail : ""; overflow: elide; }
     HorizontalLayout { x: parent.width - 316px; width: 300px; y: 6px; height: 30px; alignment: end; spacing: 4px; opacity: root.hot ? 1 : 0;
-        w := TouchArea { width: root.f.watched ? 124px : 108px; mouse-cursor: pointer; clicked => { root.toggle(); } Data { text: root.f.watched ? "Mark unwatched" : "Mark watched"; color: w.has-hover ? T.ink : T.dim; } }
+        w := TouchArea { width: root.f.watched ? 124px : 108px; accessible-role: button; accessible-label: (root.f.watched ? "Mark unwatched " : "Mark watched ") + root.f.code; accessible-action-default => { root.toggle(); } mouse-cursor: pointer; clicked => { root.toggle(); } Data { text: root.f.watched ? "Mark unwatched" : "Mark watched"; color: w.has-hover ? T.ink : T.dim; } }
         o := TouchArea { width: root.f.loose ? 60px : 0px; visible: root.f.loose; mouse-cursor: pointer; accessible-role: button; accessible-label: "Change where " + root.f.title + " comes in the order"; accessible-action-default => { root.order(self.absolute-position.x, self.absolute-position.y + 24px); } clicked => { root.order(self.absolute-position.x, self.absolute-position.y + 24px); } Data { text: "Order…"; color: o.has-hover ? T.ink : T.dim; } }
-        r := TouchArea { width: 66px; mouse-cursor: pointer; clicked => { root.rename(); } Data { text: "Rename"; color: r.has-hover ? T.ink : T.dim; } }
-        d := TouchArea { width: 58px; mouse-cursor: pointer; clicked => { root.remove(); } Data { text: "Delete"; color: d.has-hover ? T.danger : T.dim; } } }
+        r := TouchArea { width: 66px; accessible-role: button; accessible-label: "Rename " + root.f.code; accessible-action-default => { root.rename(); } mouse-cursor: pointer; clicked => { root.rename(); } Data { text: "Rename"; color: r.has-hover ? T.ink : T.dim; } }
+        d := TouchArea { width: 58px; accessible-role: button; accessible-label: "Delete " + root.f.code; accessible-action-default => { root.remove(); } mouse-cursor: pointer; clicked => { root.remove(); } Data { text: "Delete"; color: d.has-hover ? T.danger : T.dim; } } }
     if root.f.progress > 0 && !root.f.watched: Rectangle { x: 142px; y: parent.height - 7px; width: 180px; height: 3px; border-radius: 1px; background: T.line; Rectangle { x: 0; width: parent.width * root.f.progress; background: root.tint; } }
 }
 
@@ -91,6 +106,16 @@ export component InfoView inherits Rectangle {
     pure callback order-hint(length) -> string;
     callback order-grab(length) -> bool; callback order-drag(length); callback order-drop(bool); callback order-tap(length, length, length); callback order-key(string) -> bool; callback order-menu(int, length, length);
     in-out property <length> scroll <=> sv.content-y;
+    callback file-menu(int, length, length);
+    in property <bool> menu-open;
+    /// Which row the arrow keys are on: episodes first, then films and files.
+    in-out property <int> lit-row: -1;
+    property <bool> had-menu; property <int> again; // a menu gives the keyboard back to the row it belongs to
+    changed menu-open => { if (root.menu-open) { root.had-menu = root.lit-row >= 0; } else if (root.had-menu) { root.had-menu = false; root.again = root.lit-row; root.lit-row = -1; back.running = true; } }
+    back := Timer { interval: 10ms; running: false; triggered => { self.running = false; root.lit-row = root.again; } }
+    public function first-row() -> bool { if (root.ribbon.length + root.films.length == 0) { return false; } root.lit-row = -1; root.again = 0; back.running = true; return true; }
+    function step(from: int, by: int) { root.lit-row = max(0, min(root.ribbon.length + root.films.length - 1, from + by)); }
+    function show(y: length, h: length) { if (y < 70px) { sv.content-y = min(0px, sv.content-y + 70px - y); } else if (y + h > root.height - 20px) { sv.content-y = max(sv.height - sv.content-height, sv.content-y - (y + h - root.height + 20px)); } }
     background: T.wall;
     Image { width: 100%; height: 100%; source: root.info.glow; image-fit: fill; opacity: 0.38; image-rendering: smooth; }
     if root.info.has-backdrop: Image { x: parent.width * 0.3; y: 0; width: parent.width * 0.7; height: min(470px, parent.height); source: root.info.backdrop; image-fit: cover; opacity: 0.6; }
@@ -105,6 +130,7 @@ export component InfoView inherits Rectangle {
                         // Without a poster there is nothing to look at up close, so all of it chooses one.
                         property <bool> bare: root.info.poster.width == 0;
                         accessible-role: button; accessible-label: self.bare ? "Choose a poster" : "Show the poster large"; accessible-action-default => { if (self.bare) { root.poster(); } else { root.enlarge(); } }
+                        Press { round: 6px; go => { if (parent.bare) { root.poster(); } else { root.enlarge(); } } }
                         pt := TouchArea { mouse-cursor: pointer; clicked => { if (parent.bare) { root.poster(); } else { root.enlarge(); } } }
                         Rectangle { y: parent.height - 38px; height: 38px; background: ct.has-hover ? #1c2926f0 : #0d1413d0; visible: pt.has-hover || ct.has-hover;
                             accessible-role: button; accessible-label: "Change poster"; accessible-action-default => { root.poster(); }
@@ -128,7 +154,7 @@ export component InfoView inherits Rectangle {
                     if root.info.plot != "": Text { text: root.info.plot; wrap: word-wrap; font-family: T.text; font-size: 15px; color: T.ink; }
                     if root.info.people != "": Text { text: "With " + root.info.people; wrap: word-wrap; font-family: T.text; font-size: 13px; color: T.dim; }
                     HorizontalLayout { alignment: start; spacing: 0px; padding-left: -10px;
-                        Quiet { text: "Fix match"; clicked => { root.fix(); } } Quiet { text: "Open folder"; clicked => { root.reveal(); } } Quiet { text: "Delete"; clicked => { root.remove-entry(); } } }
+                        Quiet { text: "Fix match"; clicked => { root.fix(); } } Quiet { text: "Change poster"; clicked => { root.poster(); } } Quiet { text: "Open folder"; clicked => { root.reveal(); } } Quiet { text: "Delete"; danger: true; clicked => { root.remove-entry(); } } }
                 }
                 Rectangle { horizontal-stretch: 1; }
             }
@@ -137,6 +163,7 @@ export component InfoView inherits Rectangle {
                 VerticalLayout { alignment: start;
                     strip := Rectangle { height: 78px; background: fold.has-hover ? #ffffff0a : transparent;
                         accessible-role: button; accessible-label: root.deep ? "Hide file details" : "Show file details"; accessible-expandable: true; accessible-expanded: root.deep; accessible-action-default => { root.deepen(); }
+                        Press { round: 10px; go => { root.deepen(); } }
                         fold := TouchArea { mouse-cursor: pointer; clicked => { root.deepen(); } }
                         HorizontalLayout { padding-left: 20px; padding-right: 58px; spacing: 30px;
                             for f in [{ a: "Size", b: root.info.size }, { a: "Runtime", b: root.info.runtime }, { a: "Contents", b: root.info.count }, { a: "Video", b: root.info.video }, { a: "Audio", b: root.info.audio }, { a: "Subtitles", b: root.info.subs }, { a: "Drive", b: root.info.drive }]:
@@ -156,14 +183,14 @@ export component InfoView inherits Rectangle {
                             rt := TouchArea { mouse-cursor: pointer; clicked => { root.play(e.id); } changed has-hover => { if (self.has-hover) { hint.text = e.code + "   " + e.title + "   " + e.runtime; } else { hint.text = ""; } } } } } }
                 HorizontalLayout { height: 20px; hint := Data { text: ""; horizontal-stretch: 1; overflow: elide; } 
                     for s in root.seasons: HorizontalLayout { if s.number == root.season: HorizontalLayout { spacing: 16px; Data { text: s.runtime; } Data { text: s.size; }
-                        sa := TouchArea { width: 150px; mouse-cursor: pointer; clicked => { root.toggle-season(s.number, s.watched < s.total); } Data { text: s.watched < s.total ? "Mark season watched" : "Mark unwatched"; color: sa.has-hover ? T.ink : T.dim; } }
+                        sa := TouchArea { width: 164px; mouse-cursor: pointer; clicked => { root.toggle-season(s.number, s.watched < s.total); } Data { text: s.watched < s.total ? "Mark season watched" : "Mark season unwatched"; color: sa.has-hover ? T.ink : T.dim; } }
                         sd := TouchArea { width: 96px; mouse-cursor: pointer; clicked => { root.remove-season(s.number); } Data { text: "Delete season"; color: sd.has-hover ? T.danger : T.dim; } } } } }
-                VerticalLayout { spacing: 2px; for e in root.ribbon: Episode { f: e; tint: root.info.color; play => { root.play(e.id); } toggle => { root.toggle(e.id, !e.watched); } rename => { root.rename(e.id); } remove => { root.remove-file(e.id); } order(x, y) => { root.order-menu(e.id, x, y); } } }
+                VerticalLayout { spacing: 2px; for e[i] in root.ribbon: Episode { f: e; tint: root.info.color; chosen: root.lit-row == i; seen(y, h) => { root.lit-row = i; root.show(y, h); } step(d) => { root.step(i, d); } menu(x, y) => { root.file-menu(e.id, x, y); } play => { root.play(e.id); } toggle => { root.toggle(e.id, !e.watched); } rename => { root.rename(e.id); } remove => { root.remove-file(e.id); } order(x, y) => { root.order-menu(e.id, x, y); } } }
             }
             if root.films.length > 0: VerticalLayout { spacing: 10px;
                 Title { text: root.seasons.length > 0 ? "Movies" : "Files"; }
-                for e in root.films: Episode { f: e; tint: root.info.color; play => { root.play(e.id); } toggle => { root.toggle(e.id, !e.watched); } rename => { root.rename(e.id); } remove => { root.remove-file(e.id); } order(x, y) => { root.order-menu(e.id, x, y); } } }
+                for e[i] in root.films: Episode { f: e; tint: root.info.color; chosen: root.lit-row == root.ribbon.length + i; seen(y, h) => { root.lit-row = root.ribbon.length + i; root.show(y, h); } step(d) => { root.step(root.ribbon.length + i, d); } menu(x, y) => { root.file-menu(e.id, x, y); } play => { root.play(e.id); } toggle => { root.toggle(e.id, !e.watched); } rename => { root.rename(e.id); } remove => { root.remove-file(e.id); } order(x, y) => { root.order-menu(e.id, x, y); } } }
         }
     }
-    Rectangle { x: 28px; y: 16px; width: 84px; height: 34px; border-radius: 17px; background: bt.has-hover ? T.raised : #0d1413a0; Label { text: "‹  Back"; } bt := TouchArea { mouse-cursor: pointer; clicked => { root.back(); } } accessible-role: button; accessible-label: "Back"; accessible-action-default => { root.back(); } }
+    Rectangle { x: 28px; y: 16px; width: 84px; height: 34px; border-radius: 17px; background: bt.has-hover ? T.raised : #0d1413a0; Label { text: "‹  Back"; } Press { round: 17px; go => { root.back(); } } bt := TouchArea { mouse-cursor: pointer; clicked => { root.back(); } } accessible-role: button; accessible-label: "Back"; accessible-action-default => { root.back(); } }
 }
