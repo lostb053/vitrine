@@ -6,7 +6,7 @@
 #endif
 ; Crt is the x64 "Microsoft.VC*.CRT" folder in Visual Studio's VC\Redist, the copy that may be passed on.
 #ifndef Crt
-  #error Pass /DCrt=<folder with the x64 C++ runtime>. The README shows how to find it.
+  #error Pass /DCrt=<folder with the x64 C++ runtime>. CONTRIBUTING.md shows how to find it.
 #endif
 [Setup]
 AppId={{7B0E5C1B-6B0C-4C0B-9C53-2F1C6E0D4A77}
