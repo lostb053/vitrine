@@ -19,6 +19,18 @@ pub fn name(db: &Db, id: &str) -> String { let n = db.get(&format!("{id}_name"))
 /// Whether a setting is one of the keys, so a new one is worth looking titles up for.
 pub fn is_key(k: &str) -> bool { (k.starts_with("sonarr") || k.starts_with("radarr")) && k.ends_with("_key") }
 
+/// Whether a key sent to this address can be read on the way: no encryption, and not this PC, the network at home or a private network such as Tailscale's.
+pub fn exposed(url: &str) -> bool {
+    use std::net::{IpAddr, Ipv4Addr}; let Some(u) = url.trim().parse::<ureq::http::Uri>().ok().filter(|u| u.scheme_str() == Some("http")) else { return false };
+    let h = u.host().unwrap_or("").trim_matches(['[', ']']).trim_end_matches('.').to_lowercase(); let four = |a: Ipv4Addr| a.is_loopback() || a.is_private() || a.is_link_local() || (a.octets()[0] == 100 && (64..128).contains(&a.octets()[1]));
+    !match h.parse::<IpAddr>() {
+        Ok(IpAddr::V4(a)) => four(a),
+        Ok(IpAddr::V6(a)) => a.is_loopback() || a.is_unique_local() || a.is_unicast_link_local() || a.to_ipv4_mapped().is_some_and(four),
+        // A name without a dot only works at home, and so do these endings.
+        Err(_) => !h.contains('.') || [".localhost", ".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".fritz.box", ".ts.net"].iter().any(|e| h.ends_with(e)),
+    }
+}
+
 /// Makes room for one more and returns its id.
 pub fn add(db: &Db, kind: &str) -> Result<String> {
     let mut v = extra(db); let id = (2..).map(|n| format!("{kind}{n}")).find(|i| !v.contains(i)).unwrap_or_default();
@@ -188,6 +200,10 @@ pub mod tests {
             let _ = c.write_all(format!("HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", if no { "400 Bad Request" } else { "200 OK" }, body.len()).as_bytes());
         });
         (url, got)
+    }
+    #[test] fn knows_where_a_key_could_be_read() {
+        for u in ["http://sonarr.example.com", "http://example.com:8989/sonarr", "http://8.8.8.8:8989", "HTTP://172.32.0.1", "http://[2001:db8::1]:8989"] { assert!(exposed(u), "{u}"); }
+        for u in ["https://sonarr.example.com", "http://localhost:8989", "http://192.168.0.4:8989", "http://10.1.2.3", "http://172.20.0.2", "http://127.0.0.1", "http://100.100.1.2:7878", "http://[::1]:8989", "http://[fd12::1]", "http://nas:8989", "http://nas.local/sonarr", "http://nas.fritz.box", "", "nas:8989"] { assert!(!exposed(u), "{u}"); }
     }
     #[test] fn owner_is_the_exact_folder() {
         let l = vec![json!({"id":1,"path":"D:\\Shows\\Far"}), json!({"id":2,"path":"D:\\Shows\\Far Coast"})];

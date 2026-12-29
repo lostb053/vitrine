@@ -299,6 +299,17 @@ fn copy(c: &Connection, dir: &Path, name: &str) -> Result<PathBuf> {
     rusqlite::backup::Backup::new(c, &mut dst)?.run_to_completion(200, std::time::Duration::ZERO, None)?; Ok(to)
 }
 
+/// The backups in which a key can still be read. They come from versions that didn't encrypt them.
+pub fn open_backups(dir: &Path) -> Vec<PathBuf> {
+    let holds = |p: &Path| -> Result<bool> {
+        // Read as it lies there: nothing is written beside it.
+        let name = p.to_string_lossy().replace('\\', "/").replace('%', "%25").replace('?', "%3f").replace('#', "%23");
+        let c = Connection::open_with_flags(format!("file:///{}?immutable=1", name.trim_start_matches('/')), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI)?;
+        let all: Vec<(String, String)> = c.prepare("SELECT k,v FROM settings WHERE v!=''")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?; Ok(all.iter().any(|(k, v)| secret::is(k) && !secret::sealed(v)))
+    };
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "db") && holds(p).unwrap_or(false)).collect(); v.sort(); v
+}
+
 /// Every setting's default lives here.
 pub fn default(k: &str) -> &'static str {
     match k {
@@ -312,6 +323,12 @@ mod tests {
     use super::*;
     /// The tables as version 1.0.5 made them, with a little invented history.
     const OLD: &str = include_str!("../tests/library-1.0.5.sql");
+    #[test] fn finds_backups_with_readable_keys() {
+        let d = std::env::temp_dir().join(format!("vitrine-open 1%23-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); let b = d.join("backups"); let db = Db::open(&d.join("v.db")).unwrap(); assert!(open_backups(&b).is_empty());
+        db.put("tmdb_key", "a key").unwrap(); db.backup(&b, 10).unwrap(); assert!(open_backups(&b).is_empty());
+        db.lock().execute("UPDATE settings SET v='a key' WHERE k='tmdb_key'", []).unwrap(); copy(&db.lock(), &b, "from before").unwrap(); std::fs::write(b.join("broken.db"), "no library").unwrap();
+        assert_eq!(open_backups(&b), [b.join("from before.db")]); std::fs::remove_file(b.join("from before.db")).unwrap(); drop(db); let _ = std::fs::remove_dir_all(d);
+    }
     #[test] fn a_restored_backup_is_seen_at_once() {
         let d = std::env::temp_dir().join(format!("vitrine-restore-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); let db = Db::open(&d.join("v.db")).unwrap();
         db.add_tab("Before", "movies").unwrap(); let copy = db.backup(&d.join("b"), 10).unwrap(); db.add_tab("After", "shows").unwrap(); assert_eq!(db.tabs().unwrap().len(), 2);

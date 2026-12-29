@@ -32,6 +32,7 @@ What's new in each version, newest first. The text of a release is taken from he
 - A player file that isn't plain text is no longer shown as empty, and saving always goes to the file you opened.
 - Player files you never edited are always recognised, so they keep getting updates.
 - "Skip intro" and the next episode card no longer fall for chapter names that only contain such a word.
+- Settings warn when a Sonarr or Radarr address would send its key over the internet unencrypted, and offer to remove old backups in which your keys can still be read.
 - Settings refuse numbers that make no sense, and Vitrine no longer freezes for a moment when it renames, prepares to delete or opens Updates and backup.
 
 ## 1.6.1

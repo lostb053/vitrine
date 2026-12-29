@@ -6,7 +6,7 @@ use super::*;
 pub enum Goal { File(i32), Section(i32), Back, Close }
 
 #[derive(Default)]
-pub struct State { /** The player file that is open, by name: the list can change underneath it. */ file: String, /** Downloaded, and only waiting for a restart. */ ready: Option<update::Update>, /** It's already looking for a good moment. */ looking: bool, /** mpv's version, once it has been asked. */ mpv: String }
+pub struct State { /** The player file that is open, by name: the list can change underneath it. */ file: String, /** Downloaded, and only waiting for a restart. */ ready: Option<update::Update>, /** It's already looking for a good moment. */ looking: bool, /** mpv's version, once it has been asked. */ mpv: String, /** Backups that still hold readable keys. */ pub open: Vec<std::path::PathBuf> }
 
 impl Ui {
     // ---- text that isn't saved yet
@@ -62,8 +62,15 @@ impl Ui {
     // ---- mpv's version, which takes a moment to ask for
     pub(super) fn mpv_version(&mut self) -> String {
         let (d, p) = (self.db(), self.cx.paths.clone());
-        std::thread::spawn(move || { let v = update::mpv_exe(&d, &p).ok().and_then(|e| update::version(&e)).unwrap_or_else(|| "not installed".into()); later(move |u| if u.care.mpv != v { u.care.mpv = v; if u.app.get_page() == "settings" && u.app.get_section() == 9 { u.save_draft(); u.show_section(9); } }); });
+        std::thread::spawn(move || { let v = update::mpv_exe(&d, &p).ok().and_then(|e| update::version(&e)).unwrap_or_else(|| "not installed".into()); let open = crate::db::open_backups(&p.backups()); later(move |u| if u.care.mpv != v || u.care.open != open { u.care.mpv = v; u.care.open = open; if u.app.get_page() == "settings" && u.app.get_section() == 9 { u.save_draft(); u.show_section(9); } }); });
         if self.care.mpv.is_empty() { "…".into() } else { self.care.mpv.clone() }
+    }
+
+    /// Deletes the backups that still hold readable keys.
+    pub(super) fn drop_open_backups(&mut self) {
+        let all = std::mem::take(&mut self.care.open); let n = all.len(); let mut left = vec![]; for p in all { if let Err(e) = std::fs::remove_file(&p) { crate::note(&format!("removing {}: {e}", p.display())); left.push(p); } }
+        let gone = n - left.len(); if gone > 0 { let _ = self.db().log("Removed", &format!("{} with readable keys", plural(gone as i64, "old backup")), "", 0, ""); }
+        self.say(&if left.is_empty() { "Old backups removed.".to_string() } else { format!("{} couldn't be removed. Another program may be using it.", plural(left.len() as i64, "backup")) }); self.care.open = left; self.section(9);
     }
 
     // ---- posters

@@ -25,7 +25,7 @@ const KEEP: usize = 150;
 
 /// One title's files, agreed to be deleted.
 struct Doomed { entry: i64, files: Vec<i64>, what: String, permanent: bool }
-enum Pending { None, Delete(Vec<Doomed>, String), Rename(i64), Place(i64), Tab(i64), Folder(i64), Move(Box<moving::Plan>), Arr(String), Play(i64), Quit, Reset, Lines, Restore(std::path::PathBuf), Update(update::Update), Restart, Leave(care::Goal), /** A title, the address of the poster it could have, and that poster once it's here. */ Poster(i64, String, Option<Vec<u8>>) }
+enum Pending { None, Delete(Vec<Doomed>, String), Rename(i64), Place(i64), Tab(i64), Folder(i64), Move(Box<moving::Plan>), Arr(String), Play(i64), Quit, Reset, Lines, Backups, Restore(std::path::PathBuf), Update(update::Update), Restart, Leave(care::Goal), /** A title, the address of the poster it could have, and that poster once it's here. */ Poster(i64, String, Option<Vec<u8>>) }
 
 struct Ui {
     app: App, cx: Cx, tabs: Vec<Tab>, tab: i64, query: String, entries: Vec<Entry>, order: Vec<i64>, rows: Vec<Rc<VecModel<Card>>>, at: HashMap<i64, (usize, usize)>, cols: usize, sig: u64,
@@ -550,7 +550,7 @@ impl Ui {
             Pending::Move(p) => self.start_move(*p),
             Pending::Play(id) => self.play(Some(id), false),
             Pending::Arr(id) => { let r = arr::remove(&self.db(), &id); self.ok(r); self.section(7); }
-            Pending::Lines => self.forget_lines(),
+            Pending::Lines => self.forget_lines(), Pending::Backups => self.drop_open_backups(),
             Pending::Reset => self.reset_player(),
             Pending::Restore(p) => self.restore_backup(&p),
             Pending::Update(v) => self.fetch_update(v),
@@ -609,7 +609,7 @@ impl Ui {
         if i == 0 { self.tab_edits(); }
         if i == 8 { self.reload_file(); }
     }
-    fn section_rows(&mut self, i: i32) -> Vec<Setting> { let v = if i == 9 { self.mpv_version() } else { String::default() }; let held = if i == 9 { update::held(&self.db(), &self.cx.paths).join(", ") } else { String::default() }; settings::rows(&self.db(), i, &v, self.lacks(i), &held) }
+    fn section_rows(&mut self, i: i32) -> Vec<Setting> { let v = if i == 9 { self.mpv_version() } else { String::default() }; let held = if i == 9 { update::held(&self.db(), &self.cx.paths).join(", ") } else { String::default() }; settings::rows(&self.db(), i, &v, self.lacks(i), &held, self.care.open.len()) }
     fn show_section(&mut self, i: i32) { let r = self.section_rows(i); self.app.set_settings(model(r)); }
     fn name_tab(&mut self, id: i64, name: &str) { let n = name.trim(); if n.is_empty() { return; } if let Some(mut t) = self.tabs.iter().find(|t| t.id == id && t.name != n).cloned() { t.name = n.into(); let r = self.cx.db.save_tab(&t); self.ok(r); self.changed(); } }
     /// What a shelf holds decides how its files are read and where names are looked up, so nothing goes online before this is chosen.
@@ -666,6 +666,7 @@ impl Ui {
             "backup" => self.background("Backing up…", move || d.backup(&p.backups(), 10).map(|_| "Backup saved.".into())),
             "restore" if moving::now().is_some() => self.say(NOT_NOW),
             "restore" => { let dir = p.backups(); std::thread::spawn(move || if let Some(f) = rfd::FileDialog::new().set_directory(dir).add_filter("Vitrine backup", &["db"]).pick_file() { later(move |u| u.ask("confirm", "Restore this backup?", &format!("{} replaces the current library, watch history and settings. Today's state is backed up first.", f.file_name().unwrap_or_default().to_string_lossy()), "", "Restore", Pending::Restore(f.clone()))); }); }
+            "open-backups" => self.ask("confirm", "Remove these backups?", "They're deleted for good, not put in the Recycle Bin, because your keys can be read in them. Newer backups and your library stay.", "", "Remove", Pending::Backups),
             "open-data" => explore(&p.data, false), "open-config" => explore(&p.config(), false),
             "lines-all" => self.read_older(),
             "lines-clear" => self.ask("confirm", "Clear the lines?", "The lines kept so far are removed from this PC. What you watch from now on is still read, unless you turn that off.", "", "Clear", Pending::Lines),
