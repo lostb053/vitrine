@@ -65,10 +65,11 @@ fn walk(root: &str) -> (Vec<Seen>, bool) {
 /// Held while the library is compared with the disk, and while a moved title changes from one to the other.
 pub static COMPARING: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
-pub fn scan(db: &Db, only_tab: Option<i64>, mut progress: impl FnMut(&str)) -> Result<Report> {
+/// `only`: the folders to look through, or all of them.
+pub fn scan(db: &Db, only: Option<&[i64]>, mut progress: impl FnMut(&str)) -> Result<Report> {
     let _one = COMPARING.lock(); let mut rep = Report::default();
     let kinds: HashMap<i64, Kind> = db.tabs()?.into_iter().map(|t| (t.id, Kind::from_str(&t.kind))).collect();
-    let mut folders = db.folders(only_tab)?;
+    let mut folders = db.folders(None)?; if let Some(v) = only { folders.retain(|f| v.contains(&f.id)); }
     for f in &mut folders { locate(f); db.set_folder(f)?; if !f.online { rep.offline += 1; } }
     let online: Vec<_> = folders.into_iter().filter(|f| f.online).collect();
     progress("Looking through folders");
@@ -76,7 +77,7 @@ pub fn scan(db: &Db, only_tab: Option<i64>, mut progress: impl FnMut(&str)) -> R
     let moving = crate::moving::in_between(db)?; let settled = |f: &Folder, v: Vec<Seen>| -> Vec<Seen> { if moving.is_empty() { v } else { v.into_iter().filter(|x| !moving.contains(&crate::moving::low(&Path::new(&f.path).join(&x.rel)))).collect() } };
     // One thread per folder; they are usually on different drives.
     let walked: Vec<(Folder, Vec<Seen>, bool)> = std::thread::scope(|s| {
-        let hs: Vec<_> = online.into_iter().map(|f| s.spawn(move || { let (v, ok) = walk(&f.path); (f, v, ok) })).collect();
+        let hs: Vec<_> = online.into_iter().map(|f| s.spawn(move || { let (v, ok) = { let _h = crate::hands::scan(&f.path); walk(&f.path) }; (f, v, ok) })).collect();
         hs.into_iter().filter_map(|h| h.join().ok()).map(|(f, v, ok)| { let v = settled(&f, v); (f, v, ok) }).collect()
     });
 
@@ -112,6 +113,8 @@ fn compare<'a>(c: &rusqlite::Connection, f: &Folder, seen: &'a [Seen], complete:
             Some((id, size, mtime, missing)) => {
                 if size != x.size || mtime != x.mtime { c.execute("UPDATE files SET size=?2,mtime=?3,probed=0,missing=0 WHERE id=?1", params![id, x.size, x.mtime])?; }
                 else if missing { c.execute("UPDATE files SET missing=0 WHERE id=?1", [id])?; }
+                // Another copy may have been watched while this one was gone.
+                if missing { crate::history::take(c, id)?; }
             }
             None => fresh.push(x),
         }
@@ -128,13 +131,13 @@ fn store(c: &rusqlite::Connection, f: &Folder, x: &Seen, kind: Kind, rep: &mut R
     if let Some(id) = old {
         c.execute("UPDATE files SET entry_id=?2,folder_id=?3,rel=?4,kind=?5,season=?6,episode=?7,episode_end=?8,title=?9,year=?10,source=?11,missing=0 WHERE id=?1",
             params![id, entry, f.id, x.rel, p.file_kind, p.season, p.episode, p.episode_end, p.title, p.file_year, p.source])?;
-        rep.moved += 1; rep.gone = rep.gone.saturating_sub(1);
+        crate::history::moved(c, id)?; rep.moved += 1; rep.gone = rep.gone.saturating_sub(1);
     } else {
         let added = if x.added > 0 { x.added.min(now()) } else { now() };
         c.execute("INSERT INTO files(entry_id,folder_id,rel,size,mtime,added,kind,season,episode,episode_end,title,year,source) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
             params![entry, f.id, x.rel, x.size, x.mtime, added, p.file_kind, p.season, p.episode, p.episode_end, p.title, p.file_year, p.source])?;
-        rep.new += 1;
-        if let Some((name, title)) = spot.by { let k = known.entry(title).or_default(); k.0.insert(name); k.1.push((c.last_insert_rowid(), x.rel.clone())); }
+        let id = c.last_insert_rowid(); crate::history::take(c, id)?; rep.new += 1;
+        if let Some((name, title)) = spot.by { let k = known.entry(title).or_default(); k.0.insert(name); k.1.push((id, x.rel.clone())); }
     }
     Ok(())
 }
@@ -184,6 +187,15 @@ mod tests {
         assert_eq!(scan(&db, None, |_| {}).unwrap().gone, 1); assert_eq!(db.entries(None).unwrap()[0].count, 1);
         drop(db); let _ = std::fs::remove_dir_all(d);
     }
+    #[test] fn one_folder_leaves_the_others_alone() {
+        let (db, d, t) = setup("one"); let two = d.join("more"); std::fs::create_dir_all(&two).unwrap(); db.add_folder(t, two.to_str().unwrap(), 0, "").unwrap(); let id: Vec<i64> = db.folders(None).unwrap().iter().map(|f| f.id).collect();
+        put(&d, "Show - S01E01.mkv", "a"); std::fs::write(two.join("Show - S01E02.mkv"), "bb").unwrap();
+        assert_eq!(scan(&db, Some(&id[1..]), |_| {}).unwrap().new, 1); assert_eq!(scan(&db, Some(&id[..1]), |_| {}).unwrap().new, 1); let e = db.entries(None).unwrap()[0].id;
+        // What went from the folder that isn't looked at isn't noticed, and what moved between two that are is still the same file.
+        std::fs::rename(d.join(r"lib\Show - S01E01.mkv"), two.join("Show - S01E01.mkv")).unwrap(); assert_eq!(scan(&db, Some(&id), |_| {}).unwrap(), Report { moved: 1, ..Report::default() });
+        std::fs::remove_file(two.join("Show - S01E02.mkv")).unwrap(); assert_eq!(scan(&db, Some(&id[..1]), |_| {}).unwrap(), Report::default()); assert_eq!(db.files(e).unwrap().len(), 2);
+        assert_eq!(scan(&db, Some(&id[1..]), |_| {}).unwrap().gone, 1); drop(db); let _ = std::fs::remove_dir_all(d);
+    }
     #[test] fn pool_merges_folders_and_films() {
         let (db, d, t) = setup("pool");
         put(&d, r"Show (2020)\Season 01\Show - S01E01.mkv", "a"); put(&d, r"Show (2020)\Show The Film (2023) - [x].mkv", "abc");
@@ -196,7 +208,7 @@ mod tests {
     }
 }
 
-/// Reads every name in a shelf again after its type changed. Watch history stays with the files.
+/// Reads every name in a shelf again after its type changed. Watch history goes along.
 pub fn reparse(db: &Db, tab: i64) -> Result<()> {
     let kind = db.tabs()?.into_iter().find(|t| t.id == tab).map(|t| Kind::from_str(&t.kind)).unwrap_or(Kind::Mixed);
     let mut c = db.lock(); let tx = c.transaction()?;

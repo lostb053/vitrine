@@ -9,15 +9,15 @@ Press **K** while something plays to see these in the player. That list shows th
 | Space | Play or pause |
 | ← / → | Back or forward 5 seconds |
 | Shift + ← / → | Back or forward 30 seconds |
-| Shift + `,` / `.` (`<` / `>`) | One frame back or forward |
-| `[` / `]` | Slower or faster, in steps of 0.1 |
+| `<` / `>` | One frame back or forward |
+| `-` / `+` | Slower or faster, in steps of 0.1. `[` and `]` do the same |
 | Backspace | Normal speed |
 
 ## Go to
 
 | Key | What it does |
 | --- | --- |
-| `,` / `.` (the keys with `<` / `>`) | Previous or next video |
+| `,` / `.` | Previous or next video |
 | P / N | The same |
 | Page Up / Page Down | Previous or next chapter |
 | Tab | Skip the intro or recap, when the file's chapters mark it. In the credits, go to the next video, or to the scene after them if the file marks one |
@@ -39,6 +39,7 @@ Press **K** while something plays to see these in the player. That list shows th
 | Key | What it does |
 | --- | --- |
 | I | Media info |
+| O, or the menu key | Options: aspect ratio and size of the picture, sound output, timing of sound and subtitles, second subtitles, repeat |
 | K | The list of keys |
 | C | Mark where a scene starts, then where it ends, then save it. Enter works for the last two as well |
 | Ctrl + S | Save a picture of the video to the desktop |
@@ -50,12 +51,15 @@ Press **K** while something plays to see these in the player. That list shows th
 | Where | Wheel | Click |
 | --- | --- | --- |
 | Seek bar | Back or forward 5 seconds | Go there |
-| Speed | Slower or faster, in steps of 0.1 | List |
+| Speed | Slower or faster, in steps of 0.1 | List. A right click sets it back to normal |
 | Audio, Subtitles | Previous or next track | List |
 | Chapters | Previous or next chapter | List |
 | An open list | Scroll | Choose |
-| Anywhere else | Volume | Play or pause. Double-click for full screen |
+| Options: a timing | 0.1 seconds earlier or later | Right-click for in time |
+| Volume bar | Louder or quieter | Set it. The notch is 100% |
+| Speaker | Louder or quieter | Mute |
+| Anywhere else | Back or forward 5 seconds | Play or pause, with either button. Double-click for full screen |
 
 ## Changing them
 
-The keys are in `input.conf`, which you can edit in **Settings** or in `%LOCALAPPDATA%\Vitrine\mpv-config`. Once you change that file, updates of Vitrine leave it as it is, so new keys have to be added by hand. mpv's own keys work for everything that isn't listed there, such as Shift + I for its technical statistics. They are in the [mpv manual](https://mpv.io/manual/stable/#keyboard-control).
+The keys are in `input.conf`, which you can edit in **Settings** or in `%LOCALAPPDATA%\Vitrine\mpv-config`. Once you change that file, updates of Vitrine leave it as it is, so new keys have to be added by hand. **Always update player files** in **Settings > Updates and backup** replaces it anyway and keeps a copy of yours. mpv's own keys work for everything that isn't listed there, such as Shift + I for its technical statistics. They are in the [mpv manual](https://mpv.io/manual/stable/#keyboard-control).

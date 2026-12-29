@@ -10,7 +10,7 @@ export global Week {
     in property <length> bay: 171px; in property <length> row: 280px; in property <int> rows: 1;
     /// Set just after the page opens or turns to another week, so that the light goes through once.
     in-out property <bool> arrived;
-    in property <string> hot; in property <string> name; in property <string> facts; in property <length> hot-y;
+    in property <string> hot; in property <string> name; in property <string> facts; in property <length> hot-y; in property <length> hot-x;
     callback opened(); callback turn(int); callback hover(string); callback open(string); callback play(int); callback menu(string); callback key(string) -> bool;
 }
 
@@ -73,6 +73,7 @@ export component WeekView inherits Rectangle {
             if (e.text == Key.PageDown) { Week.turn(1); return accept; }
             if (e.text == Key.Home) { Week.turn(0); return accept; }
             if (e.text == Key.Return) { if (Week.hot != "") { Week.open(Week.hot); } return accept; }
+            if (e.text == Key.Menu || (e.modifiers.shift && e.text == Key.F10)) { if (Week.hot != "") { Week.menu(Week.hot); root.menu(glass.absolute-position.x + Week.hot-x + Week.bay / 2, glass.absolute-position.y + 66px + sv.content-y + Week.hot-y + 60px); } return accept; }
             reject
         } }
     HorizontalLayout { x: 24px; y: 16px; width: 300px; height: 32px; alignment: start; Quiet { text: "‹  Back"; clicked => { root.back(); } } }

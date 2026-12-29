@@ -17,7 +17,8 @@ fn arr_rows(db: &Db) -> Vec<crate::Setting> {
     arr::ids(db).iter().flat_map(|id| {
         let (n, k) = (arr::name(db, id), |x: &str| format!("{id}_{x}")); let app = arr::usual_name(&id[..6]); let port = if app == "Sonarr" { "8989" } else { "7878" }; let more = id.len() > 6; let mut v = vec![];
         if more { v.push(row(&k("name"), &format!("{}, name", arr::usual_name(id)), "Shown wherever Vitrine mentions it.", "text", db.get(&k("name")), &arr::usual_name(id))); }
-        v.push(row(&k("url"), &format!("{n} address"), "", "text", db.get(&k("url")), &format!("http://localhost:{port}"))); v.push(row(&k("key"), &format!("{n} key"), &format!("In {app}: Settings, General, API Key."), "secret", db.get(&k("key")), "Paste it here"));
+        let risky = if arr::exposed(&db.get(&k("url"))) { "This address isn't encrypted and seems to be outside your home, so the key can be read on the way. Use one that starts with https:// if there is one. It's fine if you reach it through a VPN." } else { "" };
+        v.push(row(&k("url"), &format!("{n} address"), risky, "text", db.get(&k("url")), &format!("http://localhost:{port}"))); v.push(row(&k("key"), &format!("{n} key"), &format!("In {app}: Settings, General, API Key."), "secret", db.get(&k("key")), "Paste it here"));
         if more { v.push(row(&format!("arr-remove {id}"), &format!("Remove {n}"), "", "button", String::default(), "Remove")); }
         v
     }).collect()
@@ -29,8 +30,11 @@ fn order(db: &Db) -> crate::Setting {
         ..row("sources", "Where details come from", "The first source that's sure about a title wins. Use \"Look up again\" below to apply a new order to titles you already have. Matches you made yourself always stay.", "order", String::default(), "") }
 }
 
-/// `lacks`: what the screen can't do, as (it only has one rate, it doesn't have HDR).
-pub fn rows(db: &Db, section: i32, mpv: &str, lacks: (bool, bool)) -> Vec<crate::Setting> {
+/// The smallest and largest number a setting takes.
+pub fn range(k: &str) -> Option<(f64, f64)> { Some(match k { "upnext" => (0.0, 600.0), "threshold" => (50.0, 99.0), "mpv.volmax" => (100.0, 400.0), "mpv.subsize" => (10.0, 120.0), "mpv.subpos" => (0.0, 150.0), _ => return None }) }
+
+/// `lacks`: what the screen can't do, as (it only has one rate, it doesn't have HDR). `open`: backups that still hold readable keys. `held`: player files that are older than Vitrine's, because the person edited them.
+pub fn rows(db: &Db, section: i32, mpv: &str, lacks: (bool, bool), held: &str, open: usize) -> Vec<crate::Setting> {
     let g = |k: &str| if k.starts_with("mpv.") { update::mpv_get(db, k) } else { db.get(k) };
     let tog = |k: &str, l: &str, h: &str| row(k, l, h, "toggle", g(k), "");
     let txt = |k: &str, l: &str, h: &str, ph: &str| row(k, l, h, "text", g(k), ph);
@@ -91,19 +95,21 @@ pub fn rows(db: &Db, section: i32, mpv: &str, lacks: (bool, bool)) -> Vec<crate:
             btn("arr-test", "Connection", "Titles they manage are matched exactly.", "Test"),
             tog("arr_delete", "Also remove titles there when I delete them", "This only sets the starting position of the switch in the delete window."),
         ]); v }
-        "Updates and backup" => vec![
-            btn("mpv-update", "mpv", &format!("Vitrine's own copy: {mpv}"), "Update mpv"), btn("mpv-rollback", "Previous mpv", "Goes back to the build used before the last update.", "Go back"),
-            btn("app-update", "Vitrine", &format!("Version {}", env!("CARGO_PKG_VERSION")), "Check for updates"), btn("changelog", "Changelog", "What's new in each version.", "Read it"),
+        "Updates and backup" => { let mut v = vec![
+            btn("mpv-update", "mpv", &format!("Vitrine's own copy: {mpv}.{}", if update::mpv_behind(db) { " Update gets the one that this version of Vitrine was tested with." } else { "" }), "Update mpv"), btn("mpv-rollback", "Previous mpv", "Goes back to the build used before the last update.", "Go back"),
+            btn("app-update", "Vitrine", &format!("Version {}", env!("CARGO_PKG_VERSION")), "Check for updates"),
+            tog("update_check", "Look for updates once a week", "Asks GitHub for the newest version number and shows it on the shelf. Nothing is downloaded until you say so."),
+            tog("player_force", "Always update player files", &if held.is_empty() { "A player file you edited normally stays as it is. With this on, Vitrine's newer version replaces it, and yours goes to the backups folder.".to_string() } else { format!("Held back because you edited it: {held}. With this on, Vitrine's newer version replaces it, and yours goes to the backups folder.") }), btn("changelog", "Changelog", "What's new in each version.", "Read it"),
             btn("backup", "Library backup", "Made automatically once a day. The newest 10 are kept.", "Back up now"), btn("restore", "Restore a backup", "Replaces the library, history and settings with an earlier copy.", "Choose backup"),
             btn("open-data", "Data folder", "Library, posters, player files and backups.", "Open"),
-        ],
+        ]; if open > 0 { v.insert(v.len() - 1, btn("open-backups", "Old backups with readable keys", &format!("{} from before Vitrine encrypted your TMDB, Sonarr and Radarr keys. Anyone who gets hold of {} can read them.", if open == 1 { "One backup is".to_string() } else { format!("{open} backups are") }, if open == 1 { "it" } else { "one" }), if open == 1 { "Remove it" } else { "Remove them" })); } v }
         "About" => vec![
             btn("web https://github.com/lostb053/vitrine", &format!("Vitrine {}", env!("CARGO_PKG_VERSION")), "Free and open source under the MIT licence. Copyright © 2026 lostb053.", "Source code"),
             btn("changelog", "Changelog", "What's new in each version.", "Read it"),
             btn("privacy", "Privacy policy", "What Vitrine keeps on this PC and what it sends.", "Read it"),
             btn("licences", "Third-party licences", "The libraries built into Vitrine, with their licences in full.", "Read them"),
             btn("web https://github.com/mpv-player/mpv", "mpv and FFmpeg", "Separate programs that Vitrine runs. They aren't part of it and keep their own licences, the GPL and LGPL.", "mpv source"),
-            btn("web https://github.com/zhongfly/mpv-winbuild", "mpv for Windows", "Updates to mpv come from zhongfly's builds, which include FFmpeg.", "Builds"),
+            btn("web https://sourceforge.net/projects/mpv-player-windows/", "mpv for Windows", "Updates to mpv come from shinchiro's builds, which include FFmpeg.", "Builds"),
             btn("web https://www.tvmaze.com", "TVmaze", "Show details, shared under CC BY-SA.", "Open TVmaze"),
             btn("web https://anilist.co", "AniList", "Anime details.", "Open AniList"),
         ],

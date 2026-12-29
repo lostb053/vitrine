@@ -1,4 +1,4 @@
-//! Vitrine's private mpv (install, update, roll back, reset) and the app's own updates, both from GitHub releases.
+//! Vitrine's private mpv (install, update, roll back, reset) and the app's own updates, from SourceForge and GitHub.
 use crate::db::Db;
 use crate::mpv::NO_WINDOW;
 use anyhow::{anyhow, bail, Context, Result};
@@ -8,11 +8,43 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const MPV_REPO: &str = "zhongfly/mpv-winbuild";
+/// The mpv build this version of Vitrine was tested with, and its checksum. Only this one is ever downloaded, so nobody can slip in another. To move on, test a newer build and change both.
+const MPV: (&str, &str) = ("mpv-x86_64-20261108-git-55d3feb45c", "465faafbf90527421ccc304870f02e59f3f47d3361a6f526ef95f40f8f2c2459");
+/// The builds of shinchiro, one of those mpv.io links to. They are kept for years, so an older Vitrine still finds its own.
+const MPV_FROM: &str = "https://downloads.sourceforge.net/project/mpv-player-windows/64bit";
 /// "owner/name" of the repository that publishes Vitrine itself.
 pub const APP_REPO: &str = "lostb053/vitrine";
 
 const FILES: &[(&str, &str)] = &[("mpv.conf", include_str!("../assets/mpv/mpv.conf")), ("input.conf", include_str!("../assets/mpv/input.conf")), ("scripts/vitrine.lua", include_str!("../assets/mpv/scripts/vitrine.lua"))];
+/// The checksum of every version of these files that Vitrine ever came with, oldest first, so that one nobody touched is always recognised. A changed file gets a new line here; a test says which.
+const SHIPPED: &[(&str, &[&str])] = &[
+    ("mpv.conf", &[
+        "171dad8e7bdf4cb00581e5375eb49cf0a1ab69553612e2e51429280e21140880",
+    ]),
+    ("input.conf", &[
+        "9270cefd39baff5d64ea69a66f3d9f657609437462cd0721f39df995dce68619",
+        "74dc769ed8748120970a5365f7fb315fafd828200386fda058353177f22e1274",
+        "c6f2fd2b3b7da9fe5477722a530359d825446086c8dad5b87d06c1d8ac789fd4",
+        "1bda4b5e88c9aade51eb5ec650de5b1ab10b18b9013c7fbc7c7ed54ebadfff1c",
+        "86d765195cf72420ac9fb572ad2fadb66ffb1c4c93185114ccd829c7ed049f12",
+        "cfc5f2ee61717c3e8b17f075291928e1b3cbb3c9b8db2ba257999c65a9ca05af",
+    ]),
+    ("scripts/vitrine.lua", &[
+        "f2876541ab61d10a11c6447c7e959f30e386c194aa73e676ec391fd03550b788",
+        "4321b39b2a87148253468272906b83c7dee031cd6f4d55ca77251bfc2d98f687",
+        "d1dc19ffaa94e7c06668d4410662fa7a33131184ad722d663fd6f44587d14e0c",
+        "a4af293faa3c93fb21d2d8baf20146b782a03f471a4b372aeed62ef511e256fd",
+        "2b3663e68f08509524c28abd0231ba9599c05bad4772fae93ac5d6e4b005f400",
+        "b637f699ee7efe1ead3b181a4c4fae73d14e1c5978b496abf04c6911a8e4cc3a",
+        "4b8318b1d79fb3a57486c284784d390dba44fd39c3ec42713667ce6d9b2a5675",
+        "b88bb2913dac68fbbb3eca197c0a2e2afd0079a3d0298ea3073d4df21ad07b26",
+        "64ff100fc218be6ae14ca5975af200365de35596ff12cfd8b619728fed2de5f0",
+        "7d8a2b2e7043c202a6962df7581f9c5ced3f6a786692b902ba86ab68e098ec92",
+        "33147e7ac2338058dfc46086dc8e85f29eae2ee3faa61888cf05bfad2c28ec49",
+        "b3f6c4d73f4d9d6bcd1c1494354f22b0928dadc691a5291b1fd74e253e281887",
+        "d48498732bbc051906e9d7dd9a33e39a56d7125311ff9b8b095104acc039753a",
+    ]),
+];
 
 pub struct Paths { pub data: PathBuf }
 impl Paths {
@@ -34,15 +66,28 @@ impl Paths {
     pub fn lines(&self) -> PathBuf { self.data.join("lines.db") }
     pub fn errors(&self) -> PathBuf { self.data.join("errors.log") }
 }
+/// The same file with Windows' line endings is still the same file.
+fn text_hash(b: &[u8]) -> String { hash(String::from_utf8_lossy(b).replace("\r\n", "\n").as_bytes()) }
 fn hash(b: &[u8]) -> String { Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect() }
 
-/// Writes missing config files, and refreshes ones the person has not edited.
+fn untouched(db: &Db, n: &str, there: &[u8]) -> bool { let (raw, text) = (hash(there), text_hash(there)); let was = db.get(&format!("shipped.{n}")); raw == was || text == was || SHIPPED.iter().any(|(x, v)| *x == n && v.contains(&text.as_str())) }
+/// Player files that Vitrine has a newer version of, but the person edited.
+pub fn held(db: &Db, p: &Paths) -> Vec<&'static str> {
+    FILES.iter().filter(|(n, body)| { let was = db.get(&format!("shipped.{n}")); was != hash(body.as_bytes()) && was != text_hash(body.as_bytes()) && std::fs::read(p.config().join(n)).is_ok_and(|b| !untouched(db, n, &b)) }).map(|x| x.0).collect()
+}
+/// Writes missing config files, and refreshes ones the person has not edited. With "player_force" on, edited ones are refreshed too, and a copy of them is kept.
 pub fn ensure_config(db: &Db, p: &Paths) -> Result<()> {
+    let held = if db.on("player_force") { held(db, p) } else { vec![] };
+    if !held.is_empty() {
+        let to = p.backups().join(format!("player-files-{}", jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S")));
+        for n in &held { let t = to.join(n); std::fs::create_dir_all(t.parent().unwrap())?; std::fs::copy(p.config().join(n), t)?; }
+        db.log("Updated", &format!("Player files: {}", held.join(", ")), &format!("Your edited versions are in {}", to.display()), 0, "")?;
+    }
     for (n, body) in FILES {
-        let f = p.config().join(n); let k = format!("shipped.{n}");
+        let f = p.config().join(n);
         std::fs::create_dir_all(f.parent().unwrap())?;
-        let untouched = std::fs::read(&f).ok().is_none_or(|b| hash(&b) == db.get(&k));
-        if untouched { std::fs::write(&f, body)?; db.put(&k, &hash(body.as_bytes()))?; }
+        let there = match std::fs::read(&f) { Ok(b) => Some(b), Err(e) if e.kind() == std::io::ErrorKind::NotFound => None, Err(e) => return Err(e).with_context(|| format!("reading {n}")) };
+        if there.as_ref().is_none_or(|b| held.contains(n) || untouched(db, n, b)) { if there.as_deref() != Some(body.as_bytes()) { std::fs::write(&f, body)?; } db.put(&format!("shipped.{n}"), &text_hash(body.as_bytes()))?; }
     }
     write_managed(db, p)
 }
@@ -120,23 +165,19 @@ fn fetch(url: &str, digest: &str, to: &Path) -> Result<()> {
     let want = digest.strip_prefix("sha256:").ok_or_else(|| anyhow!("GitHub lists no checksum for this download, so it was not used."))?;
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(900))).user_agent("Vitrine").build().into();
     let b = agent.get(url).call()?.body_mut().with_config().limit(400 << 20).read_to_vec()?;
-    if !hash(&b).eq_ignore_ascii_case(want) { bail!("The download was damaged (checksum mismatch). Nothing was changed."); }
+    if !hash(&b).eq_ignore_ascii_case(want) { bail!("The download was damaged or isn't the right file (checksum mismatch). Nothing was changed."); }
     std::fs::create_dir_all(to.parent().unwrap())?; std::fs::write(to, b)?; Ok(())
 }
 
-/// Name of a newer build, if there is one.
-pub fn mpv_check(db: &Db) -> Result<Option<String>> {
-    let r = release(MPV_REPO)?; let re = regex::Regex::new(r"^mpv-x86_64-\d{8}-git-[0-9a-f]+\.7z$")?;
-    let (n, ..) = asset(&r, &re).ok_or_else(|| anyhow!("The latest mpv release has no Windows build yet."))?;
-    let n = n.trim_end_matches(".7z").to_string();
-    Ok((n != db.get("mpv_slot")).then_some(n))
-}
+/// The day a build was made, as in `mpv-x86_64-20261108-git-55d3feb45c`. Nothing for a copy of somebody's own mpv.
+fn built(name: &str) -> u32 { name.split('-').find(|p| p.len() == 8).and_then(|p| p.parse().ok()).unwrap_or(0) }
+/// Whether the copy in use is older than the build this Vitrine was tested with. A newer one, from when Vitrine took whatever came out last, stays.
+pub fn mpv_behind(db: &Db) -> bool { built(&db.get("mpv_slot")) < built(MPV.0) }
+/// Gets the build this Vitrine was tested with, if it is newer than the one in use.
 pub fn mpv_update(db: &Db, p: &Paths) -> Result<String> {
-    let r = release(MPV_REPO)?; let re = regex::Regex::new(r"^mpv-x86_64-\d{8}-git-[0-9a-f]+\.7z$")?;
-    let (n, url, dig) = asset(&r, &re).ok_or_else(|| anyhow!("The latest mpv release has no Windows build yet."))?;
-    let name = n.trim_end_matches(".7z").to_string(); let old = db.get("mpv_slot");
-    if name == old { return Ok("mpv is already up to date.".into()); }
-    let arc = p.cache().join(n); fetch(url, dig, &arc)?;
+    let (name, old) = (MPV.0.to_string(), db.get("mpv_slot"));
+    if !mpv_behind(db) { return Ok("mpv is already up to date.".into()); }
+    let arc = p.cache().join(format!("{name}.7z")); fetch(&format!("{MPV_FROM}/{name}.7z"), &format!("sha256:{}", MPV.1), &arc)?;
     let to = p.mpv().join(&name); std::fs::create_dir_all(&to)?;
     let tar = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32").join("tar.exe");
     let o = Command::new(tar).arg("-xf").arg(&arc).arg("-C").arg(&to).creation_flags(NO_WINDOW).output()?;
@@ -167,13 +208,43 @@ pub fn app_check() -> Result<Option<Update>> {
     Ok(Some(Update { name: n.into(), url: url.into(), digest: digest.into(), version }))
 }
 pub fn newer(a: &str, b: &str) -> bool { let p = |s: &str| s.split('.').map(|x| x.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>(); p(a) > p(b) }
-/// Downloads the verified installer and starts it; the caller then closes the app, and the installer opens the new one.
-pub fn app_update(p: &Paths, u: &Update) -> Result<()> {
+/// Downloads the installer, unless it's here already, and verifies it. Starts nothing.
+pub fn app_download(p: &Paths, u: &Update) -> Result<()> {
     // Without an uninstaller beside it this copy was unpacked or built by hand, and the installer would put a second one elsewhere.
     if !std::env::current_exe()?.with_file_name("unins000.exe").is_file() { bail!("This copy wasn't put here by the installer. Download the new one from github.com/{APP_REPO}/releases."); }
-    let to = p.cache().join(&u.name); fetch(&u.url, &u.digest, &to)?;
+    let to = p.cache().join(&u.name); if verified(&to, &u.digest) { Ok(()) } else { fetch(&u.url, &u.digest, &to) }
+}
+fn verified(f: &Path, digest: &str) -> bool { digest.strip_prefix("sha256:").is_some_and(|w| std::fs::read(f).is_ok_and(|b| hash(&b).eq_ignore_ascii_case(w))) }
+/// Starts the installer; the caller then closes the app, and the installer opens the new one.
+pub fn app_start(p: &Paths, u: &Update) -> Result<()> {
+    // It may have waited here for hours, so it's checked once more.
+    let to = p.cache().join(&u.name); if !verified(&to, &u.digest) { let _ = std::fs::remove_file(&to); bail!("The download was damaged. Check for updates again."); }
     Command::new(&to).args(["/SILENT", "/CLOSEAPPLICATIONS", "/UPDATE=1"]).spawn().context("The installer did not start")?; Ok(())
 }
 
 #[cfg(test)]
-mod tests { use super::*; #[test] fn versions() { assert!(newer("0.10.0", "0.9.9") && !newer("1.0.0", "1.0.0") && !newer("", "0.1.0")); } }
+mod tests {
+    use super::*;
+    #[test] fn every_shipped_file_is_known() { for (n, body) in FILES { let h = text_hash(body.as_bytes()); assert!(SHIPPED.iter().any(|(x, v)| x == n && v.last() == Some(&h.as_str())), "add {h} to SHIPPED for {n}"); } }
+    #[test] fn player_files_stay_up_to_date() {
+        let d = std::env::temp_dir().join(format!("vitrine-files-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); let p = Paths { data: d.clone() }; let db = Db::open(&p.db()).unwrap();
+        let f = p.config().join("input.conf"); let read = || std::fs::read_to_string(&f).unwrap(); let now = FILES[1].1;
+        ensure_config(&db, &p).unwrap(); assert_eq!(read(), now); assert!(held(&db, &p).is_empty());
+        // An edit of today's version stays, and nothing is held back.
+        std::fs::write(&f, "mine").unwrap(); ensure_config(&db, &p).unwrap(); assert_eq!(read(), "mine"); assert!(held(&db, &p).is_empty());
+        // Then Vitrine brings a newer one.
+        db.put("shipped.input.conf", "older").unwrap(); ensure_config(&db, &p).unwrap(); assert_eq!(read(), "mine"); assert_eq!(held(&db, &p), ["input.conf"]);
+        db.put("player_force", "1").unwrap(); ensure_config(&db, &p).unwrap(); assert_eq!(read(), now); assert!(held(&db, &p).is_empty());
+        let kept = std::fs::read_dir(p.backups()).unwrap().flatten().map(|e| e.path().join("input.conf")).find(|f| f.is_file()).unwrap(); assert_eq!(std::fs::read_to_string(kept).unwrap(), "mine");
+        // Untouched, only with the other line endings and with no note of who wrote it.
+        db.put("player_force", "0").unwrap(); std::fs::write(&f, now.replace("\r\n", "\n").replace('\n', "\r\n")).unwrap(); db.put("shipped.input.conf", "").unwrap(); assert!(held(&db, &p).is_empty()); ensure_config(&db, &p).unwrap(); assert_eq!(read(), now);
+        drop(db); let _ = std::fs::remove_dir_all(d);
+    }
+    #[test] fn mpv_only_moves_forward() {
+        assert_eq!((built(MPV.0), built("copied"), built(""), built("mpv-x86_64-20270101-git-0a1b2c3d4e")), (20_261_108, 0, 0, 20_270_101)); assert!(MPV.1.len() == 64 && MPV.1.bytes().all(|b| b.is_ascii_hexdigit()));
+        let d = std::env::temp_dir().join(format!("vitrine-mpv-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); let p = Paths { data: d.clone() }; let db = Db::open(&p.db()).unwrap(); assert!(mpv_behind(&db));
+        for (n, behind) in [("copied", true), ("mpv-x86_64-20260101-git-0a1b2c3d4e", true), (MPV.0, false), ("mpv-x86_64-20270101-git-0a1b2c3d4e", false)] { db.put("mpv_slot", n).unwrap(); assert_eq!(mpv_behind(&db), behind, "{n}"); }
+        assert_eq!(mpv_update(&db, &p).unwrap(), "mpv is already up to date."); drop(db); let _ = std::fs::remove_dir_all(d);
+    }
+    #[test] fn versions() { assert!(newer("0.10.0", "0.9.9") && !newer("1.0.0", "1.0.0") && !newer("", "0.1.0")); }
+}

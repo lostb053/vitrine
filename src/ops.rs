@@ -11,12 +11,12 @@ const SIDE: &[&str] = &["srt", "ass", "ssa", "sub", "idx", "vtt", "sup", "nfo", 
 /// Subtitles, thumbnails and notes that share the video's name.
 pub fn sidecars(video: &Path) -> Vec<PathBuf> {
     let (Some(dir), Some(stem)) = (video.parent(), video.file_stem().map(|s| s.to_string_lossy().to_lowercase())) else { return vec![] };
-    std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| {
-        let n = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-        let ext = p.extension().unwrap_or_default().to_string_lossy().to_lowercase();
-        // "name.eng.srt" belongs to "name.mkv", "name 2.srt" does not
-        SIDE.contains(&ext.as_str()) && n.strip_prefix(stem.as_str()).is_some_and(|r| r.starts_with('.') || r.starts_with("-thumb."))
-    }).collect()
+    let all: Vec<(PathBuf, String, String)> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).map(|p| { let low = |s: Option<&std::ffi::OsStr>| s.unwrap_or_default().to_string_lossy().to_lowercase(); let (n, x) = (low(p.file_name()), low(p.extension())); (p, n, x) }).collect();
+    // "name.eng.srt" belongs to "name.mkv", "name 2.srt" does not
+    let fits = |n: &str, stem: &str| n.strip_prefix(stem).is_some_and(|r| r.starts_with('.') || r.starts_with("-thumb."));
+    // "Dune.Part.Two.srt" fits "Dune.mkv" as well, but it belongs to "Dune.Part.Two.mkv".
+    let closer: Vec<&str> = all.iter().filter(|(_, _, x)| crate::scan::VIDEO.contains(&x.as_str())).filter_map(|(_, n, _)| n.rsplit_once('.').map(|s| s.0)).filter(|s| s.len() > stem.len() && s.starts_with(stem.as_str())).collect();
+    all.iter().filter(|(_, n, x)| SIDE.contains(&x.as_str()) && fits(n, &stem) && !closer.iter().any(|s| fits(n, s))).map(|x| x.0.clone()).collect()
 }
 
 /// Whether Windows will keep a file of this size in the Recycle Bin instead of deleting it for good.
@@ -144,7 +144,8 @@ pub fn rename(db: &Db, f: &MediaFile, name: &str) -> Result<()> {
     let rel = to.strip_prefix(&f.root)?.to_string_lossy().to_string();
     db.lock().execute("UPDATE files SET rel=?2 WHERE id=?1", rusqlite::params![f.id, rel])?;
     db.log("Renamed", &format!("{old} to {name}"), &from.parent().map(|p| p.display().to_string()).unwrap_or_default(), 0, &json!({"op": "rename", "id": f.id, "moves": moves}).to_string())?;
-    if let Err(e) = managed_rescan(db, f.entry_id, &to) { crate::note(&format!("rescan after rename: {e:#}")); }
+    // Sonarr and Radarr may take a while to answer, and nothing here depends on it.
+    let (d, entry) = (db.clone(), f.entry_id); std::thread::spawn(move || if let Err(e) = managed_rescan(&d, entry, &to) { crate::note(&format!("rescan after rename: {e:#}")); });
     Ok(())
 }
 fn managed_rescan(db: &Db, entry: i64, file: &Path) -> Result<()> { if let Some(e) = db.entry(entry)? { arr::each(db, &e, file, |a, i| a.rescan(i))?; } Ok(()) }
@@ -180,7 +181,7 @@ fn undo_rename(db: &Db, v: &serde_json::Value) -> Result<String> {
 }
 fn undo_mark(db: &Db, v: &serde_json::Value) -> Result<String> {
     for r in v["was"].as_array().into_iter().flatten() {
-        db.lock().execute("UPDATE files SET watched=?2,position=?3,played=?4 WHERE id=?1", rusqlite::params![r[0].as_i64(), r[1].as_bool(), r[2].as_f64(), r[3].as_f64()])?;
+        let c = db.lock(); c.execute("UPDATE files SET watched=?2,position=?3,played=?4 WHERE id=?1", rusqlite::params![r[0].as_i64(), r[1].as_bool(), r[2].as_f64(), r[3].as_f64()])?; crate::history::keep(&c, r[0].as_i64().unwrap_or(0))?;
     }
     Ok("Watched marks restored.".into())
 }
@@ -212,6 +213,13 @@ pub fn mark(db: &Db, title: &str, files: &[MediaFile], watched: bool) -> Result<
 mod tests {
     use super::*;
     #[test] fn names() { assert!(valid_name("Episode 1").is_ok()); for b in ["", "a:b", "what?", "dot.", "nul"] { assert!(valid_name(b).is_err(), "{b}"); } }
+    #[test] fn side_files_go_with_the_closest_name() {
+        let d = std::env::temp_dir().join(format!("vitrine-side-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); std::fs::create_dir_all(&d).unwrap();
+        for n in ["Dune.mkv", "Dune.srt", "Dune.eng.srt", "Dune-thumb.jpg", "Dune.Part.Two.mkv", "Dune.Part.Two.srt", "Dune.Part.Two.eng.srt", "Dune.Part.Two-thumb.jpg", "Dune 2.srt"] { std::fs::write(d.join(n), n).unwrap(); }
+        let of = |n: &str| { let mut v: Vec<_> = sidecars(&d.join(n)).iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect(); v.sort(); v };
+        assert_eq!(of("Dune.mkv"), ["Dune-thumb.jpg", "Dune.eng.srt", "Dune.srt"]); assert_eq!(of("Dune.Part.Two.mkv"), ["Dune.Part.Two-thumb.jpg", "Dune.Part.Two.eng.srt", "Dune.Part.Two.srt"]);
+        let _ = std::fs::remove_dir_all(d);
+    }
     /// Uses throwaway files in the temp folder, including a real trip through the Recycle Bin.
     #[test] fn rename_delete_undo() {
         let _turn = crate::moving::tests::TURN.lock();

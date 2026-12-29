@@ -2,6 +2,7 @@
 use crate::db::{now, Db, Entry, MediaFile};
 use crate::parse::key;
 use crate::arr::Session;
+use crate::web::{self, get, is_silence, Silent};
 use anyhow::{anyhow, bail, Result};
 use rusqlite::params;
 use serde_json::{json, Value};
@@ -23,12 +24,6 @@ pub struct Meta {
     pub rating: Option<f64>, pub poster: String, pub backdrop: String, pub tvdb: Option<i64>, pub tmdb: Option<i64>, pub imdb: String, pub episodes: Vec<Ep>,
 }
 
-pub fn get(url: &str, q: &[(&str, &str)], h: &[(&str, &str)]) -> Result<Value> {
-    let mut r = HTTP.get(url);
-    for (k, v) in q { r = r.query(*k, *v); }
-    for (k, v) in h { r = r.header(*k, *v); }
-    Ok(r.call()?.body_mut().read_json()?)
-}
 pub fn s(v: &Value) -> String { v.as_str().unwrap_or("").to_string() }
 pub fn year(v: &Value) -> Option<i32> { v.as_str().and_then(|x| x.get(..4)).and_then(|x| x.parse().ok()).or_else(|| v.as_i64().map(|x| x as i32)).filter(|y| *y > 1800) }
 pub fn names(v: &Value, k: &str, n: usize) -> String { v.as_array().map(|a| a.iter().filter_map(|x| if k.is_empty() { x.as_str() } else { x[k].as_str() }).take(n).collect::<Vec<_>>().join(", ")).unwrap_or_default() }
@@ -127,7 +122,7 @@ fn maze_meta(id: &str) -> Result<Meta> {
 
 // ---- AniList (no key needed)
 const ANI: &str = "id seasonYear startDate{year} format status episodes averageScore genres description(asHtml:false) bannerImage coverImage{extraLarge} title{romaji english} synonyms";
-fn anilist(q: &str, vars: Value) -> Result<Value> { Ok(HTTP.post("https://graphql.anilist.co").send_json(json!({"query": q, "variables": vars}))?.body_mut().read_json()?) }
+fn anilist(q: &str, vars: Value) -> Result<Value> { web::post("https://graphql.anilist.co", &json!({"query": q, "variables": vars})) }
 fn ani_title(m: &Value) -> String { let e = s(&m["title"]["english"]); if e.is_empty() { s(&m["title"]["romaji"]) } else { e } }
 /// AniList knows no names, only when each episode is shown. It counts every season as a title of its own, so this is only of use for the first.
 fn ani_dates(m: &Value) -> Vec<Ep> {
@@ -147,21 +142,23 @@ fn ani_meta(id: &str) -> Result<Meta> {
 }
 
 /// For picking by hand: films and shows, as a name doesn't always tell which it is.
-pub fn search_all(db: &Db, title: &str, yr: Option<i32>, kind: &str) -> Vec<Candidate> {
-    let mut out = search(db, title, yr, kind, true);
-    for c in search(db, title, yr, if kind == "movie" { "show" } else { "movie" }, true) { if !out.iter().any(|o| (&o.provider, &o.id, &o.kind) == (&c.provider, &c.id, &c.kind)) { out.push(c); } }
-    out.sort_by(|a, b| b.score.total_cmp(&a.score)); out
+pub fn search_all(db: &Db, title: &str, yr: Option<i32>, kind: &str) -> Finds {
+    let (mut out, a) = search(db, title, yr, kind, true); let (more, b) = search(db, title, yr, if kind == "movie" { "show" } else { "movie" }, true);
+    for c in more { if !out.iter().any(|o| (&o.provider, &o.id, &o.kind) == (&c.provider, &c.id, &c.kind)) { out.push(c); } }
+    out.sort_by(|a, b| b.score.total_cmp(&a.score)); (out, a && b)
 }
 
+/// What was found, and whether every service that was asked did answer.
+pub type Finds = (Vec<Candidate>, bool);
 /// Search engines trip over " - " and symbols, so simpler spellings are tried until one gives a sure answer.
-pub fn search(db: &Db, title: &str, yr: Option<i32>, kind: &str, anime: bool) -> Vec<Candidate> {
+pub fn search(db: &Db, title: &str, yr: Option<i32>, kind: &str, anime: bool) -> Finds {
     let mut tries = vec![title.to_string(), key(title)];
     if let Some((a, b)) = title.split_once(" - ") { tries.push(b.into()); tries.push(a.into()); }
     if let Some((a, _)) = title.rsplit_once(" (") { tries.push(a.into()); }
-    let mut seen = std::collections::HashSet::new(); let mut out: Vec<Candidate> = vec![];
+    let mut seen = std::collections::HashSet::new(); let mut out: Vec<Candidate> = vec![]; let mut heard = true;
     for q in tries {
         if q.is_empty() || !seen.insert(q.to_lowercase()) { continue; }
-        let mut v = search_once(db, &q, yr, kind, anime);
+        let (mut v, all) = search_once(db, &q, yr, kind, anime); heard &= all;
         for (i, c) in v.iter_mut().enumerate() {
             c.score = score(title, yr, c);
             // Listed under a foreign name: the site's own first answer with the right year is worth suggesting.
@@ -171,11 +168,11 @@ pub fn search(db: &Db, title: &str, yr: Option<i32>, kind: &str, anime: bool) ->
         if out.iter().any(|c| c.score >= SURE) { break; }
     }
     out.sort_by(|a, b| b.score.total_cmp(&a.score));
-    out
+    (out, heard)
 }
-fn search_once(db: &Db, title: &str, yr: Option<i32>, kind: &str, anime: bool) -> Vec<Candidate> {
-    let mut out = vec![];
-    let mut add = |n: &str, r: Result<Vec<Candidate>>| match r { Ok(v) => out.extend(v), Err(e) => crate::note(&format!("{n} search failed: {e:#}")) };
+fn search_once(db: &Db, title: &str, yr: Option<i32>, kind: &str, anime: bool) -> Finds {
+    let (mut out, mut heard) = (vec![], true);
+    let mut add = |n: &str, r: Result<Vec<Candidate>>| match r { Ok(v) => out.extend(v), Err(e) => { heard &= !is_silence(&e); crate::note(&format!("{n} search failed: {e:#}")); } };
     // Equal scores keep this order, so the preferred source is also suggested first.
     for (key, name, _) in order(db) {
         match *key {
@@ -185,7 +182,7 @@ fn search_once(db: &Db, title: &str, yr: Option<i32>, kind: &str, anime: bool) -
             _ => {}
         }
     }
-    out
+    (out, heard)
 }
 pub fn details(db: &Db, provider: &str, id: &str, kind: &str, seasons: &[i32]) -> Result<Meta> {
     match provider { "TMDB" => tmdb_meta(db, id, kind, seasons), "TVmaze" => maze_meta(id), "AniList" => ani_meta(id), p => Err(anyhow!("cannot look up {p} titles directly")) }
@@ -210,12 +207,16 @@ pub fn reorder(db: &Db, key: &str, by: isize) -> String {
     v.join(",")
 }
 
+/// The TMDB title that Sonarr or Radarr has for something.
+fn by_number(db: &Db, show: bool, v: &Value, seasons: &[i32]) -> Option<Meta> {
+    let id = v["tmdbId"].as_i64().filter(|i| *i > 0)?; tmdb_meta(db, &id.to_string(), if show { "show" } else { "movie" }, seasons).ok()
+}
 /// Asks the sources in order; the first that is sure wins. Otherwise the closest guess is offered for checking.
 fn best(db: &Db, ses: &Session, e: &Entry, file: Option<&Path>, tab_kind: &str, seasons: &[i32]) -> Result<Option<(Meta, &'static str)>> {
     let anime = tab_kind == "anime" || tab_kind == "mixed";
     let own = file.and_then(|f| ses.owner(e, f));
     let has_tmdb = !db.get("tmdb_key").is_empty();
-    let mut found: Option<Vec<Candidate>> = None;
+    let mut found: Option<Finds> = None;
     let take = |b: &Candidate| -> Result<Meta> {
         let mut m = details(db, &b.provider, &b.id, &b.kind, seasons)?;
         // AniList lists every season as its own title; the shelf keeps one entry per show.
@@ -229,18 +230,18 @@ fn best(db: &Db, ses: &Session, e: &Entry, file: Option<&Path>, tab_kind: &str, 
             "anilist" if !anime => continue,
             "tvmaze" if e.kind == "movie" => continue,
             // Sonarr and Radarr know the exact TMDB title, which beats searching by name.
-            "tmdb" => if let Some((a, id)) = own.and_then(|(a, v)| Some((a, v["tmdbId"].as_i64().filter(|i| *i > 0)?))) {
-                if let Ok(m) = tmdb_meta(db, &id.to_string(), if a.sonarr { "show" } else { "movie" }, seasons) { return Ok(Some((m, "auto"))); }
-            },
+            "tmdb" => if let Some(m) = own.and_then(|(a, v)| by_number(db, a.sonarr, v, seasons)) { return Ok(Some((m, "auto"))); },
             _ => {}
         }
         let c = found.get_or_insert_with(|| search(db, &e.title, e.year, &e.kind, anime));
-        if let Some(b) = c.iter().find(|c| c.provider == *name && c.score >= SURE) { return Ok(Some((take(b)?, "auto"))); }
+        if let Some(b) = c.0.iter().find(|c| c.provider == *name && c.score >= SURE) { return Ok(Some((take(b)?, "auto"))); }
     }
-    match found.iter().flatten().next().filter(|b| b.score >= MAYBE) { Some(b) => Ok(Some((take(b)?, "review"))), None => Ok(None) }
+    // Without every answer, the closest guess may only be the closest of what is left.
+    if found.as_ref().is_some_and(|f| !f.1) { return Err(anyhow!(Silent("not every service answered".into()))); }
+    match found.iter().flat_map(|f| &f.0).next().filter(|b| b.score >= MAYBE) { Some(b) => Ok(Some((take(b)?, "review"))), None => Ok(None) }
 }
 
-/// Identifies one entry. Returns the new match state.
+/// Identifies one entry. Returns the new match state. An error that is only silence leaves it as it was, so that it's asked about again soon.
 pub fn identify(db: &Db, ses: &Session, art: &Path, e: &Entry, tab_kind: &str) -> Result<&'static str> {
     let files = db.files(e.id)?;
     let seasons: Vec<i32> = { let mut v: Vec<i32> = files.iter().filter_map(|f| f.season).collect(); v.sort(); v.dedup(); v };
@@ -250,12 +251,14 @@ pub fn identify(db: &Db, ses: &Session, art: &Path, e: &Entry, tab_kind: &str) -
         let mut m = details(db, &e.provider, &e.provider_id, &e.kind, &seasons)?; if e.provider == "AniList" { m.title.clone_from(&e.title); }
         apply(db, art, e, &m, "manual", &first)?; return Ok("manual");
     }
-    let state = if let Some((m, state)) = best(db, ses, e, first.as_deref(), tab_kind, &seasons)? {
+    let known = best(db, ses, e, first.as_deref(), tab_kind, &seasons);
+    if known.is_err() && e.poster.is_empty() { if let Some(b) = first.as_deref().and_then(local_poster).and_then(|p| std::fs::read(p).ok()) { let _ = save_poster(db, art, e.id, &b); } }
+    let state = if let Some((m, state)) = known? {
         apply(db, art, e, &m, state, &first)?;
         state
     } else {
         db.lock().execute("UPDATE entries SET tried=?2 WHERE id=?1 AND match!='manual'", params![e.id, now()])?;
-        if let Some(p) = first.as_deref().and_then(local_poster) { let _ = save_poster(db, art, e.id, &std::fs::read(p)?); }
+        if let Some(p) = first.as_deref().and_then(local_poster).filter(|_| !posters(db, e.id).own) { let _ = save_poster(db, art, e.id, &std::fs::read(p)?); }
         "none"
     };
     Ok(state)
@@ -263,16 +266,13 @@ pub fn identify(db: &Db, ses: &Session, art: &Path, e: &Entry, tab_kind: &str) -
 
 /// TMDB lets apps keep its details for six months at most, so they are fetched again after five.
 pub fn stale(e: &Entry, tried: i64, now: i64) -> bool { e.provider == "TMDB" && !e.provider_id.is_empty() && now - tried > 150 * 86400 }
-/// A poster the person chose was saved well away from the time the details were.
-fn own_poster(name: &str, tried: i64) -> bool { name.trim_end_matches(".jpg").rsplit('-').next().and_then(|s| s.parse::<i64>().ok()).is_some_and(|t| (t - tried).abs() > 600) }
-/// Fetches the details of a matched title again, keeping the match and any poster the person chose.
-pub fn refresh(db: &Db, art: &Path, e: &Entry, tried: i64) -> Result<()> {
+/// Fetches the details of a matched title again, keeping the match.
+pub fn refresh(db: &Db, art: &Path, e: &Entry) -> Result<()> {
     let seasons: Vec<i32> = { let mut v: Vec<i32> = db.files(e.id)?.iter().filter_map(|f| f.season).collect(); v.sort(); v.dedup(); v };
     // Films and shows are numbered separately, and a match made by hand can be of the other sort.
     let other = if e.kind == "movie" { "show" } else { "movie" };
     for kind in [e.kind.as_str(), other] {
-        let mut m = match tmdb_meta(db, &e.provider_id, kind, &seasons) { Ok(m) if key(&m.title) == key(&e.title) => m, Ok(_) => continue, Err(x) if kind == other => return Err(x), Err(_) => continue };
-        if own_poster(&e.poster, tried) { m.poster.clear(); }
+        let m = match tmdb_meta(db, &e.provider_id, kind, &seasons) { Ok(m) if key(&m.title) == key(&e.title) => m, Ok(_) => continue, Err(x) if kind == other => return Err(x), Err(_) => continue };
         return apply(db, art, e, &m, &e.matched, &None);
     }
     Err(anyhow!("TMDB no longer lists it under the same name"))
@@ -320,10 +320,21 @@ pub fn apply(db: &Db, art: &Path, e: &Entry, m: &Meta, state: &str, file: &Optio
         for x in &m.episodes { if x.episode > 0 { t.execute("INSERT OR REPLACE INTO episodes VALUES(?1,?2,?3,?4,?5,?6)", params![e.id, x.season, x.episode, x.title, x.plot, x.aired])?; hour(&t, e.id, x)?; } }
         t.commit()?;
     }
-    let poster = if m.poster.is_empty() { file.as_deref().and_then(local_poster).and_then(|p| std::fs::read(p).ok()) } else { download(&m.poster).map_err(|x| crate::note(&format!("poster for {}: {x:#}", m.title))).ok() };
-    if let Some(b) = poster { save_poster(db, art, e.id, &b)?; }
+    if !offer_poster(db, art, e, m)? {
+        let poster = if m.poster.is_empty() { file.as_deref().and_then(local_poster).and_then(|p| std::fs::read(p).ok()) } else { download(&m.poster).map_err(|x| crate::note(&format!("poster for {}: {x:#}", m.title))).ok() };
+        if let Some(b) = poster { save_poster(db, art, e.id, &b)?; db.lock().execute("UPDATE entries SET poster_url=?2 WHERE id=?1", params![e.id, m.poster])?; }
+    }
     if !m.backdrop.is_empty() { if let Ok(b) = download(&m.backdrop) { save_backdrop(db, art, e.id, &b)?; } }
     Ok(())
+}
+/// Whether the person chose the poster. Then they're asked before another takes its place: not about the same picture, nor twice about one they didn't want.
+fn offer_poster(db: &Db, art: &Path, e: &Entry, m: &Meta) -> Result<bool> {
+    let was = posters(db, e.id); if !was.own { return Ok(false); }
+    if !m.poster.is_empty() && m.poster != was.declined && m.poster != was.offer {
+        let same = download(&m.poster).ok().and_then(|b| image::load_from_memory(&b).ok()).zip(image::open(art.join(&was.name)).ok()).is_some_and(|(a, b)| same_picture(&a.to_rgb8(), &b.to_rgb8()));
+        db.lock().execute(if same { "UPDATE entries SET declined=?2,offer='' WHERE id=?1" } else { "UPDATE entries SET offer=?2 WHERE id=?1" }, params![e.id, m.poster])?;
+    }
+    Ok(true)
 }
 
 pub fn download(url: &str) -> Result<Vec<u8>> { Ok(HTTP.get(url).call()?.body_mut().with_config().limit(40 << 20).read_to_vec()?) }
@@ -384,6 +395,15 @@ pub fn save_poster(db: &Db, art: &Path, id: i64, bytes: &[u8]) -> Result<()> {
     if !old.is_empty() && old != name { let _ = std::fs::remove_file(art.join(&old)); let _ = std::fs::remove_file(art.join(glow_name(&old))); let _ = std::fs::remove_file(art.join(large_name(&old))); }
     Ok(())
 }
+#[derive(Default)]
+struct Posters { own: bool, name: String, offer: String, declined: String }
+fn posters(db: &Db, id: i64) -> Posters { db.lock().query_row("SELECT own_poster,poster,offer,declined FROM entries WHERE id=?1", [id], |r| Ok(Posters { own: r.get(0)?, name: r.get(1)?, offer: r.get(2)?, declined: r.get(3)? })).unwrap_or_default() }
+/// A poster the person picked. The one it takes the place of isn't offered again.
+pub fn choose_poster(db: &Db, art: &Path, id: i64, bytes: &[u8]) -> Result<()> { save_poster(db, art, id, bytes)?; db.lock().execute("UPDATE entries SET own_poster=1,declined=poster_url,offer='' WHERE id=?1", [id])?; Ok(()) }
+/// The person wants the offered poster after all.
+pub fn take_poster(db: &Db, art: &Path, id: i64, url: &str, bytes: &[u8]) -> Result<()> { save_poster(db, art, id, bytes)?; db.lock().execute("UPDATE entries SET own_poster=0,poster_url=?2,declined='',offer='' WHERE id=?1", params![id, url])?; Ok(()) }
+/// They'd rather keep their own.
+pub fn keep_poster(db: &Db, id: i64) -> Result<()> { db.lock().execute("UPDATE entries SET declined=offer,offer='' WHERE id=?1", [id])?; Ok(()) }
 pub fn glow_name(poster: &str) -> String { poster.replace(".jpg", "-glow.png") }
 pub fn large_name(poster: &str) -> String { poster.replace(".jpg", "-large.jpg") }
 fn save_backdrop(db: &Db, art: &Path, id: i64, bytes: &[u8]) -> Result<()> {
@@ -447,11 +467,29 @@ mod tests {
         assert!(same_picture(&picture(360, 540, false), &picture(780, 1170, false)) && !same_picture(&picture(360, 540, false), &picture(780, 1170, true)));
         drop(db); let _ = std::fs::remove_dir_all(d);
     }
+    #[test] fn a_chosen_poster_is_only_replaced_on_request() {
+        use std::io::{Read, Write};
+        let d = std::env::temp_dir().join(format!("vitrine-chosen-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); let db = Db::open(&d.join("v.db")).unwrap(); let art = d.join("art");
+        db.lock().execute_batch(include_str!("../tests/library-1.0.5.sql").split_once("INSERT INTO tabs").map(|x| format!("INSERT INTO tabs{}", x.1)).unwrap().as_str()).unwrap();
+        let bytes = |turned: bool, w: u32| { let i = image::RgbImage::from_fn(w, w * 3 / 2, |x, y| { let (a, b) = ((x * 255 / w) as u8, (y * 170 / w) as u8); image::Rgb(if turned { [b, a, 200] } else { [a, b, 40] }) }); let mut v = std::io::Cursor::new(vec![]); i.write_to(&mut v, image::ImageFormat::Png).unwrap(); v.into_inner() };
+        // "/a…" is one picture and "/b…" another, whatever follows.
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let at = format!("http://{}", l.local_addr().unwrap()); let (a, b) = (bytes(false, 400), bytes(true, 400));
+        std::thread::spawn(move || for c in l.incoming() { let Ok(mut c) = c else { return }; let mut q = [0; 2048]; let n = c.read(&mut q).unwrap_or(0); let p = if q[..n].starts_with(b"GET /a") { &a } else { &b }; let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", p.len()).as_bytes()); let _ = c.write_all(p); });
+        let look = |url: &str| { let e = db.entry(1).unwrap().unwrap(); apply(&db, &art, &e, &Meta { title: e.title.clone(), poster: if url.is_empty() { String::default() } else { format!("{at}{url}") }, ..Default::default() }, "auto", &None).unwrap(); let e = db.entry(1).unwrap().unwrap(); (e.poster, e.offer.trim_start_matches(&at).to_string()) };
+        db.lock().execute("UPDATE entries SET match='none',own_poster=0,poster='' WHERE id=1", []).unwrap();
+        let (first, offer) = look("/a1"); assert!(!first.is_empty() && offer.is_empty());
+        // The person picks another one. What it replaced isn't offered back, and neither is the same picture from elsewhere.
+        db.lock().execute("UPDATE entries SET poster='1-1.jpg' WHERE id=1", []).unwrap(); choose_poster(&db, &art, 1, &bytes(true, 500)).unwrap(); let mine = db.entry(1).unwrap().unwrap().poster;
+        for u in ["/a1", "", "/b7"] { assert_eq!(look(u), (mine.clone(), String::default()), "{u}"); }
+        assert_eq!(look("/a2"), (mine.clone(), "/a2".into())); keep_poster(&db, 1).unwrap(); assert_eq!(look("/a2"), (mine.clone(), String::default()));
+        assert_eq!(look("/a3").1, "/a3"); db.lock().execute("UPDATE entries SET poster='1-2.jpg' WHERE id=1", []).unwrap(); take_poster(&db, &art, 1, &format!("{at}/a3"), &bytes(false, 400)).unwrap(); let e = db.entry(1).unwrap().unwrap(); assert!(e.offer.is_empty() && e.poster != "1-2.jpg");
+        db.lock().execute("UPDATE entries SET poster='1-3.jpg' WHERE id=1", []).unwrap(); let (p, o) = look("/b9"); assert!(p != "1-3.jpg" && o.is_empty());
+        drop(db); let _ = std::fs::remove_dir_all(d);
+    }
     fn c(t: &str, y: i32) -> Candidate { Candidate { title: t.into(), year: Some(y), ..Default::default() } }
     #[test] fn old_tmdb_details_are_fetched_again() {
         let e = |p: &str| Entry { provider: p.into(), provider_id: "5".into(), ..Default::default() }; let day = 86400;
         assert!(stale(&e("TMDB"), 0, 151 * day) && !stale(&e("TMDB"), 0, 149 * day) && !stale(&e("TVmaze"), 0, 900 * day));
-        assert!(own_poster("7-5000.jpg", 1000) && own_poster("7-1000.jpg", 9000) && !own_poster("7-1003.jpg", 1000) && !own_poster("", 1000));
     }
     #[test] fn scoring() {
         assert!(score("Glass Orchard", Some(2024), &c("Glass Orchard", 2024)) >= SURE);

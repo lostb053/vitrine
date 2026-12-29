@@ -20,6 +20,11 @@ local p = { pos = 0, dur = 0, pause = false, vol = 100, vol_max = 200, mute = fa
 local data = { queue = {}, upnext = 10, autoplay = true }
 
 local bar = {}
+-- The volume at a point of its bar. It holds on to 100% a little, because that is what people aim for.
+local function bar_volume(x)
+  local v = math.max(0, math.min(1, (x - bar.v1) / (bar.v2 - bar.v1))) * math.max(100, p.vol_max)
+  return p.vol_max > 100 and math.abs(v - 100) < p.vol_max * .025 and 100 or math.floor(v + .5)
+end
 local function bar_time(x) return math.max(0, math.min(1, (x - bar[1]) / (bar[3] - bar[1]))) * p.dur end
 local function hms(t)
   t = math.max(0, math.floor(t or 0))
@@ -59,14 +64,15 @@ local I = {
   next = 'm 5 5 l 15 12 l 5 19 m 16 5 l 19 5 l 19 19 l 16 19', prev = 'm 19 5 l 9 12 l 19 19 m 5 5 l 8 5 l 8 19 l 5 19',
   back = 'm 14 4 l 16 6 l 10 12 l 16 18 l 14 20 l 6 12', vol = 'm 3 9 l 7 9 l 12 4 l 12 20 l 7 15 l 3 15 m 15 9 l 17 9 l 17 15 l 15 15 m 19 6 l 21 6 l 21 18 l 19 18',
   mute = 'm 3 9 l 7 9 l 12 4 l 12 20 l 7 15 l 3 15', list = 'm 4 5 l 20 5 l 20 7 l 4 7 m 4 11 l 20 11 l 20 13 l 4 13 m 4 17 l 14 17 l 14 19 l 4 19',
+  more = 'm 10 3 l 14 3 l 14 7 l 10 7 m 10 10 l 14 10 l 14 14 l 10 14 m 10 17 l 14 17 l 14 21 l 10 21', left = 'm 14 5 l 16 7 l 11 12 l 16 17 l 14 19 l 7 12',
   min = 'm 4 11 l 20 11 l 20 13 l 4 13', close = 'm 5 4 l 12 11 l 19 4 l 20 5 l 13 12 l 20 19 l 19 20 l 12 13 l 5 20 l 4 19 l 11 12 l 4 5',
   full = 'm 4 4 l 10 4 l 10 6 l 6 6 l 6 10 l 4 10 m 14 4 l 20 4 l 20 10 l 18 10 l 18 6 l 14 6 m 4 14 l 6 14 l 6 18 l 10 18 l 10 20 l 4 20 m 18 14 l 20 14 l 20 20 l 14 20 l 14 18 l 18 18',
 }
 local function over(b) return inside and mx >= b[1] and mx <= b[3] and my >= b[2] and my <= b[4] end
 local function add(b, act, extra) b.act = act; b.extra = extra; hot[#hot + 1] = b; return over(b) end
-local function icon(name, cx, cy, act, k)
+local function icon(name, cx, cy, act, k, extra)
   k = k or 1
-  local o = add({ cx - 19, cy - 19, cx + 19, cy + 19 }, act)
+  local o = add({ cx - 19, cy - 19, cx + 19, cy + 19 }, act, extra)
   if o then box(cx - 19, cy - 19, cx + 19, cy + 19, INK, .14, 19) end
   shape(cx - 12 * k, cy - 12 * k, I[name], o and accent or INK, 1, k)
 end
@@ -108,16 +114,20 @@ local function current_chapter()
   for i, ch in ipairs(p.chapters) do if ch.time <= p.pos + .05 then c, e = ch, p.chapters[i + 1] end end
   return c, e and e.time or p.dur
 end
-local function chapter_kind(c)
-  local t = ((c and c.title) or ''):lower()
-  if t:find('intro') or t:find('opening') or t == 'op' or t:find('recap') then return 'intro' end
-  if t:find('credit') or t:find('ending') or t == 'ed' or t:find('outro') then return 'credits' end
+-- What a chapter's name says it is. Only whole words count, so "Introducing Mara" is no intro, and only where such a chapter belongs:
+-- an intro is short and comes early, and the credits come late.
+local function chapter_kind(c, till)
+  local w, n = {}, 0
+  for x in ((c and c.title) or ''):lower():gmatch('%w+') do n = n + 1; w[x] = true; if x:find('^op%d+$') then w.op = true elseif x:find('^ed%d+$') then w.ed = true end end
+  if n == 0 or p.dur <= 0 then return end
+  if (w.intro or w.recap or (w.opening and n <= 2) or (w.op and n <= 2)) and c.time < p.dur * .5 and (till or p.dur) - c.time < 420 then return 'intro' end
+  if (w.credits or w.credit or w.outro or (w.ending and n <= 2) or (w.ed and n <= 2)) and c.time > p.dur * .5 then return 'credits' end
 end
 -- A film with a scene in the credits: where they begin, and where the scene is if the file has a chapter for it.
 local function credits()
   for i = #p.chapters, 1, -1 do
     local c, after = p.chapters[i], p.chapters[i + 1]
-    if chapter_kind(c) == 'credits' and c.time > p.dur * .4 then return c.time, after and after.time end
+    if chapter_kind(c) == 'credits' then return c.time, after and after.time end
   end
   return p.dur - math.max(60, math.min(360, p.dur * .045))
 end
@@ -137,7 +147,7 @@ end
 local function do_skip()
   if note and note.scene then mp.commandv('seek', note.scene, 'absolute+exact'); return end
   local c, e = current_chapter()
-  if chapter_kind(c) == 'intro' then mp.commandv('seek', e, 'absolute+exact') elseif chapter_kind(c) == 'credits' and item(p.idx + 1) then mp.commandv('playlist-next') end
+  if chapter_kind(c, e) == 'intro' then mp.commandv('seek', e, 'absolute+exact') elseif chapter_kind(c) == 'credits' and item(p.idx + 1) then mp.commandv('playlist-next') end
 end
 
 -- saving a scene -------------------------------------------------------
@@ -206,6 +216,7 @@ local function channels(n) return n and (CHANNELS[n] or n .. ' ch') end
 local CODEC = { HDMV_PGS_SUBTITLE = 'PGS', DVD_SUBTITLE = 'VobSub', SUBRIP = 'SRT', H264 = 'H.264', EAC3 = 'E-AC3', TRUEHD = 'TrueHD', OPUS = 'Opus', VORBIS = 'Vorbis' }
 local function codec(t) local c = (t.codec or ''):upper(); return CODEC[c] or (c:find('^PCM') and 'PCM') or c end
 local function language(t) return LANG[t.lang or ''] or t.lang or ('Track ' .. t.id) end
+local SHAPES = { { 'As it was made', -1, 'no' }, { '16:9', 16 / 9, '16:9' }, { '4:3', 4 / 3, '4:3' }, { '1.85:1', 1.85, '1.85' }, { '2.35:1', 2.35, '2.35' }, { '2.39:1', 2.39, '2.39' } }
 local function rows(kind)
   local r = {}
   if kind == 'audio' or kind == 'sub' then
@@ -222,6 +233,16 @@ local function rows(kind)
     end end
   elseif kind == 'speed' then
     for _, v in ipairs { .5, .75, 1, 1.25, 1.5, 1.75, 2, 2.5 } do r[#r + 1] = { v .. '×', v == 1 and 'Normal' or '', math.abs(p.speed - v) < .01, function() mp.set_property_number('speed', v) end } end
+  elseif kind == 'second' then
+    local now = mp.get_property_number('secondary-sid')
+    r[1] = { 'Off', '', not now, function() mp.set_property('secondary-sid', 'no') end }
+    for _, t in ipairs(p.tracks) do if t.type == 'sub' then r[#r + 1] = { language(t), t.title or codec(t), t.id == now, function() mp.set_property('secondary-sid', t.id) end } end end
+  elseif kind == 'device' then
+    local now = mp.get_property('audio-device')
+    for _, d in ipairs(mp.get_property_native('audio-device-list') or {}) do if d.name == 'auto' or d.name:find('^wasapi/') then r[#r + 1] = { d.name == 'auto' and 'As set in Windows' or d.description or d.name, '', d.name == now, function() mp.set_property('audio-device', d.name) end } end end
+  elseif kind == 'shape' then
+    local now = mp.get_property_number('video-aspect-override', -1)
+    for _, s in ipairs(SHAPES) do r[#r + 1] = { s[1], '', math.abs(s[2] - now) < .01 or (s[2] < 0 and now <= 0), function() mp.set_property('video-aspect-override', s[3]) end } end
   elseif kind == 'chapters' then
     local cur = current_chapter()
     for i, c in ipairs(p.chapters) do r[#r + 1] = { (c.title and c.title ~= '') and c.title or ('Chapter ' .. i), hms(c.time), c == cur, function() mp.commandv('seek', c.time, 'absolute+exact') end } end
@@ -231,17 +252,78 @@ local function rows(kind)
   end
   return r
 end
-local TITLES = { audio = 'Audio', sub = 'Subtitles', speed = 'Speed', chapters = 'Chapters', episodes = 'Up next' }
+local TITLES = { audio = 'Audio', sub = 'Subtitles', speed = 'Speed', chapters = 'Chapters', episodes = 'Up next', second = 'Second subtitles', device = 'Sound output', shape = 'Aspect ratio', more = 'Options' }
+-- The lists that the menu button's menu leads to.
+local UNDER = { second = true, device = true, shape = true }
 local function menu_page() return math.max(3, math.floor((H - 210) / 44)) end
 local function open(m)
   if panel == 'keys' then panel = nil end
   if menu == m then menu = nil else
     menu = m; scroll = 0
+    if UNDER[m] then p.tracks = mp.get_property_native('track-list') or p.tracks end
     for i, r in ipairs(rows(m)) do if r[3] then scroll = math.max(0, i - math.ceil(menu_page() / 2)) end end
   end
   last_move = mp.get_time(); dirty = true
 end
+-- The menu behind the menu button: what has no button of its own. Each entry has one of these: `on` (a switch), `step` (less and more), `to` (another list) or `go` (does it).
+local show_panel
+local function chosen(kind) for _, r in ipairs(rows(kind)) do if r[3] then return r[1] end end return '' end
+local function delay(name) return { value = function() local v = mp.get_property_number(name, 0); return math.abs(v) < .005 and 'In time' or string.format('%.1f s %s', math.abs(v), v > 0 and 'later' or 'earlier') end,
+  step = function(d) mp.set_property_number(name, math.floor((mp.get_property_number(name, 0) + d * .1) * 10 + .5) / 10) end, reset = function() mp.set_property_number(name, 0) end } end
+local SUB_DELAY, SOUND_DELAY = delay('sub-delay'), delay('audio-delay')
+local function options()
+  local subs = 0; for _, t in ipairs(p.tracks) do if t.type == 'sub' then subs = subs + 1 end end
+  local r = { { head = 'Picture' },
+    { 'Fill the screen', on = mp.get_property_number('panscan', 0) > 0, go = function(on) mp.set_property_number('panscan', on and 0 or 1) end },
+    { 'Aspect ratio', to = 'shape' },
+    { 'Smooth out colour bands', on = mp.get_property_bool('deband'), go = function() mp.commandv('cycle', 'deband') end },
+    { 'Take a picture', key = { 'screenshot', 'Ctrl+s' }, go = function() mp.commandv('screenshot') end, close = true },
+    { head = 'Sound and subtitles' }, { 'Sound output', to = 'device' }, { 'Sound timing', step = SOUND_DELAY } }
+  if subs > 0 then r[#r + 1] = { 'Subtitle timing', step = SUB_DELAY } end
+  if subs > 1 then r[#r + 1] = { 'Second subtitles', to = 'second' } end
+  r[#r + 1] = { head = 'More' }
+  r[#r + 1] = { 'Repeat this video', on = mp.get_property('loop-file', 'no') ~= 'no', go = function(on) mp.set_property('loop-file', on and 'no' or 'inf') end }
+  r[#r + 1] = { 'Media info', key = { 'script-binding vitrine/info', 'i' }, go = function() show_panel('info') end, close = true }
+  r[#r + 1] = { 'Keys', key = { 'script-binding vitrine/keys', 'k' }, go = function() show_panel('keys') end, close = true }
+  return r
+end
+local key_for
+local function draw_options()
+  local r, w, tall = options(), 372, 0
+  local high = function(e) return e.head and 26 or 34 end
+  for _, e in ipairs(r) do tall = tall + high(e) end
+  local room = math.max(120, H - 118 - 76 - 62); local y2 = H - 118; local h = math.min(tall, room); local x2 = W - 28; local x1, y1 = x2 - w, y2 - h - 62
+  -- In a small window it scrolls by entries, and stops when the last one is in view.
+  local first, left = 1, tall; while left > room and first <= scroll do left = left - high(r[first]); first = first + 1 end; scroll = first - 1
+  add({ x1, y1, x2, y2 }, function() end)
+  box(x1, y1, x2, y2, WALL, .95, 16); text(x1 + 22, y1 + 28, 4, 24, TITLES.more, INK, 1, DISPLAY)
+  local y = y1 + 52
+  for i = first, #r do
+    local e = r[i]; local t = high(e); if y + t > y2 - 8 then break end
+    if e.head then text(x1 + 22, y + 15, 4, 14, e.head, accent)
+    else
+      local m, o = y + 17, false
+      if not e.step then o = add({ x1 + 10, y, x2 - 10, y + 33 }, function() if e.to then open(e.to) else e.go(e.on); if e.close then menu = nil end end end) else o = add({ x1 + 10, y, x2 - 10, y + 33 }, function() end, { wheel = e.step.step, right = e.step.reset }) end
+      if o then box(x1 + 10, y, x2 - 10, y + 33, INK, .1, 9) end
+      text(x1 + 22, m, 4, 18, e[1], INK)
+      if e.on ~= nil then
+        box(x2 - 58, m - 10, x2 - 22, m + 10, e.on and accent or INK, e.on and 1 or .22, 10); local c = e.on and x2 - 32 or x2 - 48; box(c - 7, m - 7, c + 7, m + 7, e.on and WALL or INK, 1, 7)
+      elseif e.step then
+        for _, s in ipairs { { x2 - 172, '−', -1 }, { x2 - 38, '+', 1 } } do
+          local so = add({ s[1] - 14, m - 13, s[1] + 14, m + 13 }, function() e.step.step(s[3]) end, { wheel = e.step.step, right = e.step.reset }); box(s[1] - 14, m - 13, s[1] + 14, m + 13, INK, so and .26 or .12, 13); text(s[1], m, 5, 20, s[2], so and accent or INK)
+        end
+        text(x2 - 105, m, 5, 15, e.step.value(), DIM)
+      elseif e.to then text(x2 - 38, m, 6, 15, clip(chosen(e.to), 24), DIM); text(x2 - 22, m, 6, 20, '›', DIM)
+      elseif e.key then
+        local name = key_for(e.key[1], e.key[2]); if name then text(x2 - 22, m, 6, 15, name, DIM) end
+      end
+    end
+    y = y + t
+  end
+  if tall > room then local b = h * h / tall; box(x2 - 5, y1 + 52 + (h - b) * math.min(1, (first - 1) / math.max(1, #r - 6)), x2 - 2, y1 + 52 + (h - b) * math.min(1, (first - 1) / math.max(1, #r - 6)) + b, DIM, .7, 1) end
+end
 local function draw_menu()
+  if menu == 'more' then draw_options(); return end
   local r, page = rows(menu), menu_page()
   scroll = math.max(0, math.min(scroll, #r - page))
   local n = math.min(page, math.max(#r, 1))
@@ -250,7 +332,9 @@ local function draw_menu()
   local x1, y1 = x2 - w, y2 - n * 44 - 52
   add({ x1, y1, x2, y2 }, function() end)
   box(x1, y1, x2, y2, WALL, .93, 14)
-  text(x1 + 20, y1 + 28, 4, 24, TITLES[menu], INK, 1, DISPLAY)
+  if UNDER[menu] then
+    local o = add({ x1 + 8, y1 + 8, x2 - 8, y1 + 44 }, function() open('more') end); shape(x1 + 10, y1 + 16, I.left, o and accent or INK); text(x1 + 40, y1 + 28, 4, 24, TITLES[menu], o and accent or INK, 1, DISPLAY)
+  else text(x1 + 20, y1 + 28, 4, 24, TITLES[menu], INK, 1, DISPLAY) end
   if #r == 0 then text(x1 + 20, y1 + 68, 4, 17, menu == 'sub' and 'No subtitles in this file' or 'Nothing here', DIM) end
   for k = 1, math.min(n, #r) do
     local e = r[k + scroll]; local y = y1 + 46 + (k - 1) * 44
@@ -287,8 +371,8 @@ local function current(kind)
   for _, e in ipairs(rows(kind)) do if e[3] then return e[1] .. ((e[2] or '') ~= '' and '  ·  ' .. e[2] or '') end end
 end
 local WHEEL = {
-  seek = { wheel = function(d) mp.commandv('seek', d * 5) end },
-  speed = { wheel = function(d) mp.set_property_number('speed', math.max(.25, math.min(4, math.floor((p.speed + d * .1) * 100 + .5) / 100))) end, tip = function() return string.format('Speed %g×', p.speed) end },
+  volume = { wheel = function(d) mp.commandv('add', 'volume', d * 5) end },
+  speed = { wheel = function(d) mp.set_property_number('speed', math.max(.25, math.min(4, math.floor((p.speed + d * .1) * 100 + .5) / 100))) end, tip = function() return string.format('Speed %g×', p.speed) end, right = function() mp.set_property_number('speed', 1) end },
 }
 for _, kind in ipairs { 'audio', 'sub', 'chapters' } do WHEEL[kind] = { wheel = function(d) step(kind, d) end, tip = function() return current(kind) end } end
 -- What a button is set to, just above it.
@@ -304,8 +388,7 @@ end
 
 -- keys ------------------------------------------------------------------
 -- The list shows the keys that really do these things, so changes in input.conf show up too.
-local KEY = { SPACE = 'Space', LEFT = '←', RIGHT = '→', UP = '↑', DOWN = '↓', PGUP = 'Page Up', PGDWN = 'Page Down', TAB = 'Tab', ESC = 'Esc', ENTER = 'Enter', BS = 'Backspace', DEL = 'Delete', INS = 'Insert', HOME = 'Home', END = 'End',
-  [','] = '<', ['.'] = '>', ['<'] = 'Shift <', ['>'] = 'Shift >' }
+local KEY = { SPACE = 'Space', LEFT = '←', RIGHT = '→', UP = '↑', DOWN = '↓', PGUP = 'Page Up', PGDWN = 'Page Down', TAB = 'Tab', ESC = 'Esc', ENTER = 'Enter', BS = 'Backspace', DEL = 'Delete', INS = 'Insert', HOME = 'Home', END = 'End' }
 local function key_name(k)
   local mods, last = k:match('^(.+%+)(.+)$'); if not last then mods, last = '', k end
   if last:match('^%u$') then mods = mods .. 'Shift+' end
@@ -320,7 +403,7 @@ local function read_keys()
   end
 end
 -- The key for a command: the usual one if it still does that, or another one that does.
-local function key_for(cmd, usual)
+function key_for(cmd, usual)
   if not bound then read_keys() end
   if bound[usual] and bound[usual].cmd == cmd then return key_name(usual) end
   local all = {}
@@ -329,13 +412,13 @@ local function key_for(cmd, usual)
 end
 local KEYS = {
   { { 'Play', { 'Play or pause', { 'cycle pause', 'SPACE' } }, { 'Back or forward 5 seconds', { 'seek -5', 'LEFT' }, { 'seek 5', 'RIGHT' } }, { 'Back or forward 30 seconds', { 'seek -30', 'Shift+LEFT' }, { 'seek 30', 'Shift+RIGHT' } },
-      { 'One frame back or forward', { 'frame-back-step', '<' }, { 'frame-step', '>' } }, { 'Slower or faster', { 'add speed -0.1', '[' }, { 'add speed 0.1', ']' } } },
+      { 'One frame back or forward', { 'frame-back-step', '<' }, { 'frame-step', '>' } }, { 'Slower or faster', { 'add speed -0.1', '-' }, { 'add speed 0.1', '+' } } },
     { 'Go to', { 'Previous or next video', { 'playlist-prev', ',' }, { 'playlist-next', '.' } }, { 'Previous or next chapter', { 'add chapter -1', 'PGUP' }, { 'add chapter 1', 'PGDWN' } }, { 'Skip the intro', { 'script-binding vitrine/skip', 'TAB' } }, { 'Episodes', { 'script-binding vitrine/episodes', 'e' } } } },
   { { 'Sound and picture', { 'Louder or quieter', { 'add volume 5', 'UP' }, { 'add volume -5', 'DOWN' } }, { 'Mute', { 'cycle mute', 'm' } }, { 'Audio or subtitles', { 'script-binding vitrine/audio', 'a' }, { 'script-binding vitrine/subs', 's' } }, { 'Smooth out colour bands', { 'cycle deband', 'b' } }, { 'Full screen', { 'cycle fullscreen', 'f' } } },
-    { 'More', { 'Media info', { 'script-binding vitrine/info', 'i' } }, { 'This list', { 'script-binding vitrine/keys', 'k' } }, { 'Mark and save a scene', { 'script-binding vitrine/scene', 'c' } }, { 'Take a picture', { 'screenshot', 'Ctrl+s' } }, { 'Close the player', { 'script-message vitrine-close', 'q' } } } },
+    { 'More', { 'Media info', { 'script-binding vitrine/info', 'i' } }, { 'Options', { 'script-binding vitrine/menu', 'o' } }, { 'This list', { 'script-binding vitrine/keys', 'k' } }, { 'Mark and save a scene', { 'script-binding vitrine/scene', 'c' } }, { 'Take a picture', { 'screenshot', 'Ctrl+s' } }, { 'Close the player', { 'script-message vitrine-close', 'q' } } } },
 }
 local function draw_keys()
-  local w, h = math.min(940, W - 56), 476; local x1, y1 = (W - w) / 2, math.max(20, (H - h) / 2); local x2 = x1 + w
+  local w, h = math.min(940, W - 56), 506; local x1, y1 = (W - w) / 2, math.max(20, (H - h) / 2); local x2 = x1 + w
   box(-80, -80, W + 80, H + 80, '000000', .55)
   box(x1, y1, x2, y1 + h, WALL, .96, 14)
   text(x1 + 28, y1 + 36, 4, 27, 'Keys', INK, 1, DISPLAY)
@@ -358,7 +441,7 @@ local function draw_keys()
       y = y + 14
     end
   end
-  text(x1 + 28, y1 + h - 26, 4, 15, 'Mouse wheel: volume, or whatever it is over: seek bar, speed, audio, subtitles, chapters', DIM)
+  text(x1 + 28, y1 + h - 26, 4, 15, 'Mouse wheel: back or forward 5 seconds, or whatever it is over: volume, speed, audio, subtitles, chapters', DIM)
   -- On top of everything, so any click closes it.
   add({ 0, 0, W, H }, function() panel = nil end)
   local o = over { x2 - 44, y1 + 18, x2 - 12, y1 + 50 }
@@ -450,7 +533,7 @@ local function draw_info(y1)
   draw_rates(x1 + 20, x2 - 20, y2 - 20)
   text(x1 + 20, y2 - 62, 4, 14, 'Data for the picture, last minute', DIM)
 end
-local function show_panel(name)
+function show_panel(name)
   panel = panel ~= name and name or nil; menu = nil; facts = nil; rates = {}
   if panel == 'keys' then read_keys() end
   mind_info(); dirty = true
@@ -555,7 +638,7 @@ local function draw_controls(q, left)
   -- seek bar, cut at chapters
   local x1, x2, y = 28, W - 28, H - 92
   bar = { x1, y - 12, x2, y + 12 }
-  local on = add({ x1, y - 12, x2, y + 12 }, 'seek', WHEEL.seek) or dragging == 'seek'
+  local on = add({ x1, y - 12, x2, y + 12 }, 'seek') or dragging == 'seek'
   local h = on and 4 or 2.5
   local frac = p.dur > 0 and p.pos / p.dur or 0
   local cuts = { 0 }
@@ -610,16 +693,18 @@ local function draw_controls(q, left)
   icon('prev', 48, cy, function() mp.commandv('playlist-prev') end, .8)
   icon(p.pause and 'play' or 'pause', 92, cy, function() mp.commandv('cycle', 'pause') end, 1.15)
   icon('next', 136, cy, function() mp.commandv('playlist-next') end, .8)
-  icon((p.mute or p.vol == 0) and 'mute' or 'vol', 186, cy, function() mp.commandv('cycle', 'mute') end, .85)
+  icon((p.mute or p.vol == 0) and 'mute' or 'vol', 186, cy, function() mp.commandv('cycle', 'mute') end, .85, WHEEL.volume)
   local vx1, vx2 = 210, 300
-  add({ vx1 - 6, cy - 12, vx2 + 6, cy + 12 }, 'volume'); bar.v1, bar.v2 = vx1, vx2
-  local loud = p.vol > 100 and math.min(1, (p.vol - 100) / math.max(1, p.vol_max - 100)) or 0
-  box(vx1, cy - 1.5, vx2, cy + 1.5, INK, .25, 1); box(vx1, cy - 1.5, vx1 + (vx2 - vx1) * math.min(1, p.vol / 100), cy + 1.5, INK, p.mute and .3 or 1, 1)
-  -- Above 100% the bar fills a second time, in the accent colour, up to the loudest volume allowed.
-  if loud > 0 then box(vx1, cy - 1.5, vx1 + (vx2 - vx1) * loud, cy + 1.5, accent, p.mute and .3 or 1, 1) end
+  add({ vx1 - 6, cy - 12, vx2 + 6, cy + 12 }, 'volume', WHEEL.volume); bar.v1, bar.v2 = vx1, vx2
+  -- The bar reaches up to the loudest volume allowed. What is above 100% has the accent colour, and a notch shows where that begins.
+  local top = math.max(100, p.vol_max); local at = function(v) return vx1 + (vx2 - vx1) * math.min(1, v / top) end
+  box(vx1, cy - 1.5, vx2, cy + 1.5, INK, .25, 1); box(vx1, cy - 1.5, at(math.min(100, p.vol)), cy + 1.5, INK, p.mute and .3 or 1, 1)
+  if p.vol > 100 then box(at(100), cy - 1.5, at(p.vol), cy + 1.5, accent, p.mute and .3 or 1, 1) end
+  if top > 100 then box(at(100) - .75, cy - 5, at(100) + .75, cy + 5, INK, .6) end
   text(318, cy, 4, 18, hms(p.pos) .. '  /  ' .. hms(p.dur), INK)
   icon('full', W - 48, cy, function() mp.commandv('cycle', 'fullscreen') end, .85)
-  local x = W - 78
+  icon('more', W - 92, cy, function() open('more') end, .85); if menu == 'more' or UNDER[menu] then box(W - 98, cy + 17, W - 86, cy + 19, accent, 1, 1) end
+  local x = W - 120
   if #data.queue > 1 then x = chip(x, cy, data.shelf and 'Queue' or 'Episodes', function() open('episodes') end, menu == 'episodes') end
   if #p.chapters > 1 then x = chip(x, cy, 'Chapters', function() open('chapters') end, menu == 'chapters', WHEEL.chapters) end
   x = chip(x, cy, 'Subtitles', function() open('sub') end, menu == 'sub', WHEEL.sub)
@@ -637,7 +722,7 @@ local function draw()
 
   -- prompts are visible even when the controls are hidden
   visible = 1
-  local ch, ch_end = current_chapter(); local kind = chapter_kind(ch)
+  local ch, ch_end = current_chapter(); local kind = chapter_kind(ch, ch_end)
   local lift = real > 0 and 128 or 40
   local left = p.dur - p.pos
   local carded = false
@@ -706,7 +791,7 @@ mp.observe_property('mouse-pos', 'native', function(_, m)
   mx, my, inside = x, y, m.hover; last_move = mp.get_time(); dirty = true
   if dragging == 'seek' and p.dur > 0 then mp.commandv('seek', bar_time(mx), 'absolute+keyframes') end
   if (dragging == 'from' or dragging == 'to') and scene and scene.b then scene_drag(false) end
-  if dragging == 'volume' then mp.set_property_number('volume', math.max(0, math.min(100, (mx - bar.v1) / (bar.v2 - bar.v1) * 100))) end
+  if dragging == 'volume' then mp.set_property_number('volume', bar_volume(mx)) end
 end)
 local function obs(name, kind, f) mp.observe_property(name, kind, function(_, v) f(v); if visible > 0 or panel then dirty = true end end) end
 local last_draw = 0
@@ -736,7 +821,7 @@ function click(e)
       if over(hot[i]) then
         local a = hot[i].act
         if a == 'seek' then dragging = 'seek'; mp.commandv('seek', bar_time(mx), 'absolute+exact')
-        elseif a == 'volume' then dragging = 'volume'; mp.set_property_number('volume', math.max(0, math.min(100, (mx - bar.v1) / (bar.v2 - bar.v1) * 100)))
+        elseif a == 'volume' then dragging = 'volume'; mp.set_property_number('volume', bar_volume(mx))
         elseif a == 'from' or a == 'to' then dragging = a
         else dragging = 'ui'; a() end
         dirty = true; return
@@ -756,11 +841,17 @@ mp.add_forced_key_binding('MBTN_LEFT_DBL', 'dbl', function()
   for i = 1, #hot do if over(hot[i]) then return end end
   mp.commandv('cycle', 'fullscreen')
 end)
+-- A right click plays or pauses wherever the mouse is, apart from the speed, which it sets back to normal.
+mp.add_forced_key_binding('MBTN_RIGHT', 'right', function()
+  if panel == 'keys' then return end
+  for i = #hot, 1, -1 do if hot[i].extra and hot[i].extra.right and over(hot[i]) then hot[i].extra.right(); dirty = true; return end end
+  mp.commandv('cycle', 'pause')
+end)
 local function wheel(d, name)
   mp.add_forced_key_binding(name, name, function()
     if panel == 'keys' then return end
     for i = #hot, 1, -1 do if hot[i].extra and hot[i].extra.wheel and over(hot[i]) then hot[i].extra.wheel(d); last_move = mp.get_time(); dirty = true; return end end
-    if menu then scroll = scroll - d; dirty = true else mp.commandv('add', 'volume', d * 5) end
+    if menu then scroll = scroll - d; dirty = true else mp.commandv('seek', d * 5); last_move = mp.get_time() end
   end)
 end
 wheel(1, 'WHEEL_UP'); wheel(-1, 'WHEEL_DOWN')
@@ -772,6 +863,14 @@ mp.add_key_binding(nil, 'subs', function() open('sub') end)
 mp.add_key_binding(nil, 'episodes', function() open('episodes') end)
 mp.add_key_binding('TAB', 'skip', do_skip)
 mp.add_key_binding('i', 'info', function() show_panel('info') end)
+mp.add_key_binding('o', 'menu', function() open('more') end); mp.add_key_binding('MENU', 'menu-key', function() open('more') end)
 mp.add_key_binding('k', 'keys', function() show_panel('keys') end)
 mp.add_key_binding('c', 'scene', scene_key)
-mp.register_event('file-loaded', function() skipped_card = nil; note = nil; fly = nil; if scene then scene_off() end; last_move = mp.get_time(); dirty = true end)
+-- What was set for one title means nothing to the next. Repeating ends with the video.
+local usual, set_for
+local function fresh_title()
+  local names = { 'sub-delay', 'audio-delay', 'video-aspect-override' }; local e = (item() or {}).entry
+  if not usual then usual = {}; for _, n in ipairs(names) do usual[n] = mp.get_property(n) end; usual.loop = mp.get_property('loop-file') elseif e ~= set_for then for _, n in ipairs(names) do if usual[n] then mp.set_property(n, usual[n]) end end end
+  if usual.loop then mp.set_property('loop-file', usual.loop) end; set_for = e
+end
+mp.register_event('file-loaded', function() fresh_title(); skipped_card = nil; note = nil; fly = nil; if scene then scene_off() end; last_move = mp.get_time(); dirty = true end)

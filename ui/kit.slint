@@ -40,6 +40,26 @@ component WinBtn inherits Rectangle {
     t := TouchArea { clicked => { root.clicked(); } }
 }
 
+/// What is being typed into a settings field, so that it can be saved when the page goes away under it.
+export global Draft { in-out property <string> key; in-out property <string> value; }
+
+/// Gives the keyboard back to the page, once a field is done with it.
+export global Keyboard { callback home(); }
+
+/// Lets the keyboard reach something: Tab goes there, a ring shows it, and Enter or Space press it. The menu key asks for its menu.
+export component Press inherits FocusScope {
+    in property <length> round: 8px;
+    in property <bool> has-menu;
+    callback go(); callback menu();
+    focus-on-click: false;
+    key-pressed(e) => {
+        if (e.text == Key.Return || e.text == Key.Space) { root.go(); return accept; }
+        if (root.has-menu && (e.text == Key.Menu || (e.modifiers.shift && e.text == Key.F10))) { root.menu(); return accept; }
+        reject
+    }
+    Rectangle { border-radius: root.round; border-width: root.has-focus ? 2px : 0px; border-color: T.ink; }
+}
+
 /// Minimise, full screen and close: the app has no title bar.
 export component WinBtns inherits HorizontalLayout {
     in property <bool> full;
@@ -96,6 +116,7 @@ export component PlayBtn inherits Rectangle {
     accessible-role: button; accessible-label: label; accessible-action-default => { root.clicked(); }
     width: 32px; height: 32px; border-radius: 16px; background: pt.has-hover ? T.light.brighter(12%) : T.light;
     animate background { duration: T.quick; easing: Curve.soft; }
+    Press { round: 16px; go => { root.clicked(); } }
     Path { x: 12px; y: 9px; width: 11px; height: 14px; viewbox-width: 11; viewbox-height: 14; fill: T.wall; commands: "M 0 0 L 11 7 L 0 14 Z"; }
     pt := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
@@ -103,8 +124,9 @@ export component PlayBtn inherits Rectangle {
 export component Quiet inherits Rectangle {
     in property <string> text;
     in property <bool> on;
+    in property <bool> danger;
     in property <length> size: 14px;
-    in property <color> tint: T.dim;
+    in property <color> tint: danger ? T.danger : T.dim;
     callback clicked();
     accessible-role: button;
     accessible-label: text;
@@ -115,7 +137,8 @@ export component Quiet inherits Rectangle {
     background: ta.has-hover ? #ffffff14 : transparent;
     min-width: qt.preferred-width + 20px;
     HorizontalLayout { padding-left: 10px; padding-right: 10px;
-        qt := Text { text: root.text; vertical-alignment: center; font-family: T.text; font-size: root.size; color: root.on || ta.has-hover ? T.ink : root.tint; } }
+        qt := Text { text: root.text; vertical-alignment: center; font-family: T.text; font-size: root.size; color: root.danger ? T.danger : root.on || ta.has-hover ? T.ink : root.tint; } }
+    Press { round: 7px; go => { root.clicked(); } }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
@@ -131,6 +154,7 @@ export component Toggle inherits Rectangle {
     background: checked ? T.light : T.line;
     animate background { duration: T.quick; easing: Curve.soft; }
     Rectangle { width: 18px; height: 18px; border-radius: 9px; y: 3px; x: root.checked ? 23px : 3px; background: root.checked ? T.wall : T.ink; animate x { duration: T.quick; easing: Curve.soft; } }
+    Press { x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px; round: 16px; go => { root.toggled(!root.checked); } }
     TouchArea { mouse-cursor: pointer; clicked => { root.toggled(!root.checked); } }
 }
 
@@ -139,6 +163,13 @@ export component Segments inherits Rectangle {
     in property <int> current;
     callback picked(int);
     height: 32px; border-radius: 8px; background: T.raised; horizontal-stretch: 0;
+    // One stop for Tab. The arrow keys pick.
+    fs := FocusScope { focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == Key.LeftArrow) { if (root.current > 0) { root.picked(root.current - 1); } return accept; }
+            if (e.text == Key.RightArrow) { if (root.current < root.options.length - 1) { root.picked(root.current + 1); } return accept; }
+            reject
+        } }
     HorizontalLayout { padding: 3px; spacing: 2px;
         for o[i] in root.options: Rectangle {
             border-radius: 6px; background: i == root.current ? T.line : ta.has-hover ? #ffffff10 : transparent;
@@ -146,6 +177,7 @@ export component Segments inherits Rectangle {
             ta := TouchArea { mouse-cursor: pointer; clicked => { root.picked(i); } }
         }
     }
+    Rectangle { border-radius: 8px; border-width: fs.has-focus ? 2px : 0px; border-color: T.ink; }
 }
 
 export component Field inherits Rectangle {
@@ -154,6 +186,10 @@ export component Field inherits Rectangle {
     in property <bool> secret; in property <length> size: 14px;
     callback accepted(string);
     callback edited(string);
+    /// Enter was pressed, unlike `accepted`, which also comes when the field is left.
+    callback entered();
+    /// With `searches`, Down or Enter go on to what was found and Esc clears. With `asks`, Esc is left to the question around it.
+    in property <bool> searches; in property <bool> asks; callback down(); callback cleared();
     public function grab() { ti.focus(); }
     out property <bool> active: ti.has-focus;
     height: 34px; min-width: 120px; border-radius: 8px; background: #0a100f; border-width: 1px; border-color: ti.has-focus ? T.light : T.line;
@@ -165,7 +201,12 @@ export component Field inherits Rectangle {
         accepted => { root.accepted(self.text); }
         edited => { root.edited(self.text); }
         changed has-focus => { if (!self.has-focus) { root.accepted(self.text); } }
-        key-pressed(e) => { if (e.text == Key.Escape) { self.clear-focus(); return accept; } reject }
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { if (root.asks) { return reject; } if (root.searches && self.text != "") { self.text = ""; root.cleared(); } Keyboard.home(); return accept; }
+            if (e.text == Key.DownArrow && root.searches) { root.down(); return accept; }
+            if (e.text == Key.Return) { root.accepted(self.text); root.entered(); return accept; }
+            reject
+        }
     }
     if ti.text == "": Text { x: 11px; height: parent.height; vertical-alignment: center; text: root.placeholder; color: T.dim.with-alpha(0.7); font-family: T.text; font-size: root.size; }
 }

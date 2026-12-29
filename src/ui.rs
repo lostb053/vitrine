@@ -11,11 +11,12 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
-mod changelog; mod drives;
+mod care; mod changelog; mod drives;
 mod row;
 mod lines; mod week;
 
 const KINDS: [&str; 5] = ["movies", "shows", "anime", "mixed", "plain"];
+const NEW_SHELF: &str = "New shelf";
 const SORTS: [&str; 8] = ["title", "year", "added", "modified", "watched", "runtime", "size", "rating"];
 const CONTINUE: i64 = 0;
 const REVIEW: i64 = -1;
@@ -24,12 +25,12 @@ const KEEP: usize = 150;
 
 /// One title's files, agreed to be deleted.
 struct Doomed { entry: i64, files: Vec<i64>, what: String, permanent: bool }
-enum Pending { None, Delete(Vec<Doomed>, String), Rename(i64), Place(i64), Tab(i64), Folder(i64), Move(Box<moving::Plan>), Arr(String), Play(i64), Quit, Reset, Lines, Restore(std::path::PathBuf), Update(update::Update) }
+enum Pending { None, Delete(Vec<Doomed>, String), Rename(i64), Place(i64), Tab(i64), Folder(i64), Move(Box<moving::Plan>), Arr(String), Play(i64), Quit, Reset, Lines, Backups, Restore(std::path::PathBuf), Update(update::Update), Restart, Leave(care::Goal), /** A title, the address of the poster it could have, and that poster once it's here. */ Poster(i64, String, Option<Vec<u8>>) }
 
 struct Ui {
     app: App, cx: Cx, tabs: Vec<Tab>, tab: i64, query: String, entries: Vec<Entry>, order: Vec<i64>, rows: Vec<Rc<VecModel<Card>>>, at: HashMap<i64, (usize, usize)>, cols: usize, sig: u64,
     images: HashMap<i64, (String, Image)>, lru: VecDeque<i64>, asked: HashSet<i64>, /** Posters whose large copy was looked for already. */ large_asked: HashSet<String>, decode: crossbeam_channel::Sender<(i64, String)>, wants: Vec<i64>, /** Where the arrow keys are on the shelf. */ selected: i64, /** The title that is lit, or 0. */ lit: i64, /** The title under the pointer, or 0. */ over: i64, /** The keys lit it, so it stays lit without the pointer. */ keyed: bool, glow: String,
-    entry: i64, season: i32, row: row::Row, drives: drives::State, week: week::State, lines: lines::State, screen: screen::Screen, /** The video fills the screen. */ filled: bool, pending: Pending, found: Vec<meta::Candidate>, search_no: u64, have_seen: bool, host: Option<isize>, player: Option<Arc<Player>>, toast_no: u64, seed: u64, picked: HashSet<i64>, anchor: i64, /** Opened full screen and never been a window yet. */ unsized_yet: bool,
+    entry: i64, season: i32, row: row::Row, drives: drives::State, week: week::State, lines: lines::State, screen: screen::Screen, care: care::State, /** The video fills the screen. */ filled: bool, pending: Pending, found: Vec<meta::Candidate>, search_no: u64, have_seen: bool, host: Option<isize>, player: Option<Arc<Player>>, toast_no: u64, seed: u64, picked: HashSet<i64>, anchor: i64, /** Opened full screen and never been a window yet. */ unsized_yet: bool,
 }
 thread_local! { static UI: RefCell<Option<Ui>> = const { RefCell::new(None) }; }
 fn ui<R>(f: impl FnOnce(&mut Ui) -> R) -> Option<R> { UI.with(|u| match u.try_borrow_mut() { Ok(mut g) => g.as_mut().map(f), Err(_) => { note("interface was busy"); None } }) }
@@ -59,8 +60,9 @@ pub fn run(paths: Paths) -> Result<()> {
     let last: i64 = db.get("tab").parse().unwrap_or(1);
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64);
     let mut u = Ui { app: app.clone_strong(), cx: cx.clone(), tabs: vec![], tab: last, query: String::default(), entries: vec![], order: vec![], rows: vec![], at: HashMap::new(), cols: 0, sig: 0, images: HashMap::new(), lru: VecDeque::new(), asked: HashSet::new(), large_asked: HashSet::new(), decode: dtx, wants: vec![],
-        selected: 0, lit: 0, over: 0, keyed: false, glow: String::default(), entry: 0, season: -1, row: row::Row::default(), drives: drives::State::default(), week: week::State::default(), lines: lines::State::default(), screen: screen::Screen::new(paths.screen()), filled: false, pending: Pending::None, found: vec![], search_no: 0, have_seen: false, host: None, player: None, toast_no: 0, seed, picked: HashSet::new(), anchor: 0, unsized_yet: db.on("fullscreen") };
+        selected: 0, lit: 0, over: 0, keyed: false, glow: String::default(), entry: 0, season: -1, row: row::Row::default(), drives: drives::State::default(), week: week::State::default(), lines: lines::State::default(), screen: screen::Screen::new(paths.screen()), care: care::State::default(), filled: false, pending: Pending::None, found: vec![], search_no: 0, have_seen: false, host: None, player: None, toast_no: 0, seed, picked: HashSet::new(), anchor: 0, unsized_yet: db.on("fullscreen") };
     u.look(); u.reload();
+    let found = db.get("update_found"); if db.on("update_check") && update::newer(&found, env!("CARGO_PKG_VERSION")) { u.update_out(&found); }
     UI.with(|c| *c.borrow_mut() = Some(u));
     wire(&app);
     app.show()?;
@@ -69,7 +71,7 @@ pub fn run(paths: Paths) -> Result<()> {
     Timer::single_shot(Duration::from_millis(60), || { ui(|u| { if let Some(h) = win::slint_hwnd(u.app.window()) { win::frameless(h); win::dark_titlebar(h); } u.fill(); }); });
 
     daily_backup(&cx);
-    worker::start(cx.clone(), jrx, |n| later(move |u| match n { News::Status(s) => u.app.set_status(s.into()), News::Changed => u.changed(), News::Say(s) => u.say(&s) }));
+    worker::start(cx.clone(), jrx, |n| later(move |u| match n { News::Status(s) => u.app.set_status(s.into()), News::Changed => u.changed(), News::Say(s) => u.say(&s), News::Update(v) => u.update_out(&v) }));
     crate::lines::start(db.clone(), cx.lines.clone(), |n| later(move |u| u.lines_left(n))); cx.lines.wake();
     if db.on("scan_on_start") { let _ = cx.jobs.send(Job::Scan); }
     #[cfg(debug_assertions)] if std::env::var_os("VITRINE_DRIVE").is_some() { drive(); }
@@ -101,6 +103,7 @@ fn daily_backup(cx: &Cx) {
 fn closing() -> slint::CloseRequestResponse {
     if ui(|u| {
         if matches!(u.pending, Pending::Quit) { return false; }
+        u.save_draft(); if u.unsaved() { u.leave(care::Goal::Close); return true; }
         let (what, why, yes) = if moving::now().is_some() {
             let more = if moving::copied() > 0 { " What is copied already is finished the next time Vitrine opens." } else { "" };
             ("Stop the move and close?", format!("A title is on its way to another drive. Closing stops that. Nothing is lost: it stays complete where it was.{more}"), "Stop and close")
@@ -137,6 +140,7 @@ impl Ui {
         self.app.set_tab(self.tab as i32);
         let plain: HashSet<i64> = self.tabs.iter().filter(|t| t.kind == "plain").map(|t| t.id).collect();
         self.app.set_review_count(self.entries.iter().filter(|e| e.matched == "review" && !plain.contains(&e.tab_id)).count() as i32);
+        self.app.set_poster_count(self.entries.iter().filter(|e| !e.offer.is_empty()).count() as i32);
         self.app.set_need_key(self.cur_tab().is_some_and(|t| t.kind == "movies") && d.get("tmdb_key").is_empty() && !arr::all(&d).iter().any(|a| !a.sonarr));
         self.arrange();
     }
@@ -166,6 +170,7 @@ impl Ui {
             if s.is_empty() { ("Set up your first shelf".into(), "A shelf is a tab, such as Movies, filled from as many folders as you like.".to_string(), "Add a shelf") }
             else { ("Your media is already sorted".into(), format!("Vitrine found folders for {}. Each becomes a shelf that pools the matching folders from every drive.", s.iter().map(|x| x.0.as_str()).collect::<Vec<_>>().join(", ")), "Set up these shelves") }
         } else if self.order.is_empty() { if !q.is_empty() { ("Nothing matches".to_string(), format!("No title, genre or name contains \"{}\".", self.query), "") } else if self.tab == REVIEW { ("All matches checked".into(), String::default(), "") }
+            else if t.kind.is_empty() && self.tab > 0 { ("What does this shelf hold?".into(), "Say whether it's for movies, shows, anime or plain files, and then choose its folders.".into(), "Set it up") }
             else { ("This shelf is empty".into(), "Titles appear here as soon as videos are added to its folders.".into(), "Choose folders") } } else { (String::default(), String::default(), "") };
         self.app.set_empty_title(a.into()); self.app.set_empty_text(b.into()); self.app.set_empty_action(c.into());
         self.fill();
@@ -281,11 +286,12 @@ impl Ui {
     }
     fn key(&mut self, k: &str) -> bool {
         let Some(i) = self.order.iter().position(|x| *x == self.selected) else { return false };
+        if k == "first" { let s = self.order[0]; self.select(s, true); return true; }
         // The first key only shows where you are, so that Enter never opens something that isn't lit.
         if self.lit != self.selected { let s = self.selected; self.select(s, true); return true; }
         let (r, c) = self.at.get(&self.selected).copied().unwrap_or((0, 0));
         let at = |row: usize| self.rows.get(row).map(|m| m.row_data(c.min(m.row_count() - 1)).unwrap().id as i64);
-        let to = match k { "left" => i.checked_sub(1).map(|n| self.order[n]), "right" => self.order.get(i + 1).copied(), "up" => r.checked_sub(1).and_then(at), "down" => at(r + 1), _ => { let s = self.selected; later(move |u| u.open(s)); return true; } };
+        let to = match k { "first" => None, "left" => i.checked_sub(1).map(|n| self.order[n]), "right" => self.order.get(i + 1).copied(), "up" => r.checked_sub(1).and_then(at), "down" => at(r + 1), _ => { let s = self.selected; later(move |u| u.open(s)); return true; } };
         if let Some(t) = to { self.select(t, true); }
         true
     }
@@ -405,20 +411,27 @@ impl Ui {
     }
     fn files_of(&self, season: Option<i32>) -> Vec<MediaFile> { self.db().files(self.entry).unwrap_or_default().into_iter().filter(|f| season.is_none() || (f.kind == "episode" && f.season == season)).collect() }
     fn mark(&mut self, files: Vec<MediaFile>, what: String, w: bool) { let r = ops::mark(&self.db(), &what, &files, w); self.ok(r); self.changed(); }
-    fn ask(&mut self, kind: &str, head: &str, msg: &str, warn: &str, act: &str, p: Pending) { self.app.set_dlg_heading(head.into()); self.app.set_dlg_message(msg.into()); self.app.set_dlg_warning(warn.into()); self.app.set_dlg_action(act.into()); self.app.set_dlg_arr_offer(false); self.pending = p; self.app.set_dialog(kind.into()); }
-    /// Asks before deleting. Each item is (entry, its files, what to call it).
+    fn ask(&mut self, kind: &str, head: &str, msg: &str, warn: &str, act: &str, p: Pending) { self.app.set_dlg_heading(head.into()); self.app.set_dlg_message(msg.into()); self.app.set_dlg_warning(warn.into()); self.app.set_dlg_action(act.into()); self.app.set_dlg_arr_offer(false); self.app.set_dlg_other("".into()); self.app.set_dlg_cancel_label("Cancel".into()); self.pending = p; self.app.set_dialog(kind.into()); }
+    /// Asks before deleting. Each item is (entry, its files, what to call it). Looking at the files can take a while on a drive that has to wake up first.
     fn ask_delete(&mut self, titles: Vec<(i64, Vec<MediaFile>, String)>) {
         let d = self.db(); let asked = titles.len();
-        let (mut jobs, mut count, mut bytes, mut whole, mut scenes) = (vec![], 0, 0, true, 0);
-        for (entry, files, what) in titles {
-            let files: Vec<_> = files.into_iter().filter(|f| f.online).collect();
-            if files.is_empty() { continue; }
-            whole &= d.files(entry).map_or(0, |f| f.len()) == files.len();
-            count += files.len() as i64; bytes += files.iter().map(|f| f.size).sum::<i64>();
-            let saved = d.entry(entry).ok().flatten().map(|e| ops::scenes(&d, &e, &files)).unwrap_or_default(); scenes += saved.len() as i64; bytes += saved.iter().map(|s| s.1).sum::<i64>();
-            let permanent = files.iter().any(|f| !ops::recyclable(&f.path(), f.size));
-            jobs.push(Doomed { entry, files: files.iter().map(|f| f.id).collect(), what, permanent });
-        }
+        std::thread::spawn(move || {
+            let (mut jobs, mut count, mut bytes, mut whole, mut scenes) = (vec![], 0, 0, true, 0);
+            for (entry, files, what) in titles {
+                let files: Vec<_> = files.into_iter().filter(|f| f.online).collect();
+                if files.is_empty() { continue; }
+                whole &= d.files(entry).map_or(0, |f| f.len()) == files.len();
+                count += files.len() as i64; bytes += files.iter().map(|f| f.size).sum::<i64>();
+                let saved = d.entry(entry).ok().flatten().map(|e| ops::scenes(&d, &e, &files)).unwrap_or_default(); scenes += saved.len() as i64; bytes += saved.iter().map(|s| s.1).sum::<i64>();
+                let permanent = files.iter().any(|f| !ops::recyclable(&f.path(), f.size));
+                jobs.push(Doomed { entry, files: files.iter().map(|f| f.id).collect(), what, permanent });
+            }
+            later(move |u| if u.app.get_dialog() == "" && !u.app.get_playing() { u.confirm_delete(jobs, asked, (count, bytes, scenes), whole); });
+        });
+    }
+    /// `sums`: how many videos, how many bytes and how many saved scenes. `whole`: nothing of these titles is left behind.
+    fn confirm_delete(&mut self, jobs: Vec<Doomed>, asked: usize, sums: (i64, i64, i64), whole: bool) {
+        let d = self.db(); let (count, bytes, scenes) = sums;
         if jobs.is_empty() { self.say("These files aren't available right now."); return; }
         let forever: Vec<&str> = jobs.iter().filter(|j| j.permanent).map(|j| j.what.as_str()).collect();
         let all_forever = forever.len() == jobs.len();
@@ -497,52 +510,71 @@ impl Ui {
         };
         self.app.set_menu_for(id as i32); self.app.set_menu(model(v));
     }
+    /// The menu of the lit title, for the keyboard.
+    fn key_menu(&mut self) {
+        let s = self.selected; let Some((r, c)) = self.at.get(&s).copied() else { return }; if self.lit != s { self.select(s, true); }
+        let (w, row) = if self.app.get_spines() { (0.0, 372.0) } else { (self.app.get_cover_width() + 26.0, self.app.get_cover_width() * 1.5 + 84.0) };
+        let x = 40.0 + if w > 0.0 { c as f32 * w } else { (0..c).filter_map(|i| self.rows[r].row_data(i)).map(|k| k.spine).sum::<f32>() };
+        self.app.set_menu_x(x + 24.0); self.app.set_menu_y(110.0 + r as f32 * row + self.app.get_shelf_scroll() + 60.0); self.open_menu(s);
+    }
+    /// The menu of one episode, film or file on a title's page.
+    fn file_menu(&mut self, id: i64) {
+        let Ok(Some(f)) = self.db().file(id) else { return }; let item = |key: &str, label: &str| MenuItem { key: key.into(), label: label.into(), danger: key == "file delete" };
+        let mut v = vec![]; let begun = f.position > 5.0 && !f.watched;
+        if f.online { v.push(item("file play", if begun { "Resume" } else { "Play" })); if begun { v.push(item("file restart", "Play from start")); } }
+        if f.kind != "extra" { v.push(if f.watched { item("file unwatched", "Mark unwatched") } else { item("file watched", "Mark watched") }); }
+        v.extend(self.place_items(id));
+        if f.online { v.extend([item("file rename", "Rename"), item("file reveal", "Show in folder"), item("file delete", "Delete")]); }
+        self.app.set_menu_for(id as i32); self.app.set_menu(model(v));
+    }
     /// Loads a title as if its page were open, so the page's own actions work from the shelf.
     fn target(&mut self, id: i64) { self.entry = id; self.season = -1; self.show_info(); }
     fn accept(&mut self) {
-        let d = self.db(); let p = std::mem::replace(&mut self.pending, Pending::None);
-        match p {
+        match std::mem::replace(&mut self.pending, Pending::None) {
             Pending::Delete(jobs, what) => { self.run_delete(jobs, what); return; }
-            Pending::Rename(id) => { let n = self.app.get_dlg_input().trim().to_string(); if let Ok(Some(f)) = d.file(id) { let r = ops::rename(&d, &f, &n); if self.ok(r).is_none() { self.pending = Pending::Rename(id); return; } self.say("Renamed."); } }
+            Pending::Rename(id) => if !self.rename_file(id) { self.pending = Pending::Rename(id); return; },
             Pending::Place(id) => if !self.order_after(id) { self.pending = Pending::Place(id); return; },
-            Pending::Tab(id) => self.drop_tab(id),
-            Pending::Folder(id) => self.drop_folder(id),
-            Pending::Move(mut p) => { if !(self.app.get_dlg_arr_offer() && self.app.get_dlg_arr()) { p.tell = None; } self.run_move(*p); }
-            Pending::Play(id) => self.play(Some(id), false),
-            Pending::Arr(id) => { let r = arr::remove(&d, &id); self.ok(r); self.section(7); }
             Pending::Quit => { let _ = slint::quit_event_loop(); return; }
-            Pending::Lines => self.forget_lines(),
-            Pending::Reset => { let r = update::reset_config(&d, &self.cx.paths); if self.ok(r).is_some() { self.say("Player reset. Your previous files are in the backups folder."); let f = self.app.get_file(); self.load_file(f); } }
-            Pending::Restore(_) if moving::now().is_some() => self.say(NOT_NOW),
-            Pending::Restore(p) => { let r = restore(&self.cx, &p); if self.ok(r).is_some() { self.say("Backup restored."); self.look(); } }
-            Pending::Update(v) => self.install(v),
-            Pending::None => {}
+            Pending::Restart => if self.restart() { return; },
+            Pending::Leave(to) => { if !self.save_file() { self.pending = Pending::Leave(to); return; } self.app.set_dialog("".into()); self.app.invoke_focus_shelf(); self.go(to); return; }
+            Pending::Poster(id, url, got) => if !self.take_poster(id, url, got) { return; },
+            p => self.carry_out(p),
         }
         self.app.set_dialog("".into()); self.changed(); self.app.invoke_focus_shelf();
     }
+    /// What was agreed to, where the question can close whatever comes of it.
+    fn carry_out(&mut self, p: Pending) {
+        match p {
+            Pending::Tab(id) => self.drop_tab(id),
+            Pending::Folder(id) => self.drop_folder(id),
+            Pending::Move(p) => self.start_move(*p),
+            Pending::Play(id) => self.play(Some(id), false),
+            Pending::Arr(id) => { let r = arr::remove(&self.db(), &id); self.ok(r); self.section(7); }
+            Pending::Lines => self.forget_lines(), Pending::Backups => self.drop_open_backups(),
+            Pending::Reset => self.reset_player(),
+            Pending::Restore(p) => self.restore_backup(&p),
+            Pending::Update(v) => self.fetch_update(v),
+            // `accept` sees to these, because their question may have to stay open.
+            Pending::None | Pending::Delete(..) | Pending::Rename(_) | Pending::Place(_) | Pending::Quit | Pending::Restart | Pending::Leave(_) | Pending::Poster(..) => {}
+        }
+    }
+    /// False when the new name can't be used, so that it can be changed.
+    fn rename_file(&mut self, id: i64) -> bool {
+        let d = self.db(); let n = self.app.get_dlg_input().trim().to_string(); let Ok(Some(f)) = d.file(id) else { return true };
+        let r = ops::rename(&d, &f, &n); let fine = self.ok(r).is_some(); if fine { self.say("Renamed."); } fine
+    }
+    fn start_move(&mut self, mut p: moving::Plan) { if !(self.app.get_dlg_arr_offer() && self.app.get_dlg_arr()) { p.tell = None; } self.run_move(p); }
+    fn reset_player(&mut self) { let r = update::reset_config(&self.db(), &self.cx.paths); if self.ok(r).is_some() { self.say("Player reset. Your previous files are in the backups folder."); self.reload_file(); } }
+    fn restore_backup(&mut self, p: &std::path::Path) { if moving::now().is_some() { self.say(NOT_NOW); return; } let r = restore(&self.cx, p); if self.ok(r).is_some() { self.say("Backup restored."); self.look(); } }
     fn drop_tab(&mut self, id: i64) { let d = self.db(); let n = self.tabs.iter().find(|t| t.id == id).map(|t| t.name.clone()).unwrap_or_default(); let r = d.remove_tab(id); if self.ok(r).is_some() { let _ = d.log("Removed", &format!("Shelf {n}"), "Files on disk were not touched.", 0, ""); } }
     fn drop_folder(&mut self, id: i64) { let d = self.db(); let n = d.folders(None).unwrap_or_default().into_iter().find(|f| f.id == id).map(|f| f.path).unwrap_or_default(); let r = d.remove_folder(id); if self.ok(r).is_some() { let _ = d.log("Removed", &format!("Folder {n} from its shelf"), "Files on disk were not touched.", 0, ""); } }
-    /// Looks for a newer Vitrine and asks before doing anything with it.
-    fn find_update(&mut self) {
-        self.say("Checking…");
-        std::thread::spawn(move || { let r = update::app_check(); later(move |u| match u.ok(r) {
-            Some(None) => u.say("Vitrine is up to date."),
-            Some(Some(_)) if u.app.get_dialog() != "" || u.player.is_some() => u.say("A new version is ready. Check again when you're done here."),
-            Some(Some(v)) => { u.app.set_toast("".into()); u.ask("confirm", &format!("Install Vitrine {}?", v.version), &format!("You have {}. Vitrine downloads the new version from GitHub, closes, installs it and opens again. Your library, history and settings stay as they are.", env!("CARGO_PKG_VERSION")), if moving::now().is_some() { "A title is on its way to another drive. Installing stops that. Nothing is lost: it stays complete where it was." } else { "" }, "Install", Pending::Update(v)); }
-            None => {}
-        }); });
-    }
-    fn install(&mut self, v: update::Update) {
-        let p = self.cx.paths.clone(); self.app.set_status("Downloading…".into()); self.say(&format!("Downloading Vitrine {}…", v.version));
-        std::thread::spawn(move || { let r = update::app_update(&p, &v); later(move |u| { u.app.set_status("".into()); if u.ok(r).is_some() { if let Some(p) = u.player.take() { p.close(); } let _ = slint::quit_event_loop(); } }); });
-    }
     fn search_match(&mut self) {
         let Ok(Some(e)) = self.db().entry(self.entry) else { return };
         let (t, y) = (self.app.get_dlg_input().trim().to_string(), self.app.get_dlg_input2().trim().parse().ok()); if t.is_empty() { return; }
         self.search_no += 1; let n = self.search_no; self.app.set_searching(true); self.app.set_found(ModelRc::default()); let d = self.db();
         std::thread::spawn(move || {
-            let mut v = meta::search_all(&d, &t, y, &e.kind); v.truncate(20);
-            later(move |u| { if u.search_no == n { u.app.set_searching(false); u.found.clone_from(&v); u.show_found(HashMap::new()); } });
+            let (mut v, heard) = crate::web::first(|| meta::search_all(&d, &t, y, &e.kind)); v.truncate(20);
+            later(move |u| { if u.search_no == n { u.app.set_searching(false); if !heard { u.say(if v.is_empty() { "No service answered. Is this computer online?" } else { "Not every service answered, so something may be missing here." }); } u.found.clone_from(&v); u.show_found(HashMap::new()); } });
         });
     }
     fn show_found(&mut self, img: HashMap<usize, Image>) {
@@ -557,7 +589,7 @@ impl Ui {
         let (Some(c), Ok(Some(e))) = (self.found.get(i).cloned(), self.db().entry(self.entry)) else { return };
         self.app.set_dialog("".into()); self.app.set_status("Fetching details…".into()); self.search_no += 1; let (d, art) = (self.db(), self.cx.paths.art());
         std::thread::spawn(move || {
-            let r = settle_match(&d, &art, &e, &c);
+            let r = crate::web::first(|| settle_match(&d, &art, &e, &c));
             later(move |u| {
                 u.app.set_status("".into()); let mut id = e.id;
                 if let Some(l) = u.ok(r) {
@@ -565,7 +597,7 @@ impl Ui {
                     if u.entry == e.id { u.entry = id; } if u.selected == e.id { u.selected = id; } if u.lit == e.id { u.lit = id; }
                     u.say(&if n == 0 { "Match saved. New files like it will be recognized.".to_string() } else { format!("Match saved. {} joined the title. You can undo that in Activity.", plural(n, "file")) });
                 }
-                u.app.set_info(Info::default()); u.changed(); u.need(id); u.app.invoke_focus_shelf();
+                u.app.set_info(Info::default()); u.changed(); u.need(id); u.app.invoke_focus_shelf(); u.ask_poster(id);
             });
         });
     }
@@ -573,29 +605,41 @@ impl Ui {
     // ---- settings
     fn page(&mut self, p: &str) { let now = self.app.get_page(); if now != "settings" && now != "log" { self.app.set_before(now); } self.app.set_page(p.into()); }
     fn section(&mut self, i: i32) {
-        self.app.set_section(i); let d = self.db();
-        let v = if i == 9 { update::mpv_exe(&d, &self.cx.paths).ok().and_then(|e| update::version(&e)).unwrap_or_else(|| "not installed".into()) } else { String::default() };
-        self.app.set_settings(model(settings::rows(&d, i, &v, self.lacks(i))));
+        self.app.set_section(i); self.show_section(i);
         if i == 0 { self.tab_edits(); }
-        if i == 8 { self.load_file(0); }
+        if i == 8 { self.reload_file(); }
+    }
+    fn section_rows(&mut self, i: i32) -> Vec<Setting> { let v = if i == 9 { self.mpv_version() } else { String::default() }; let held = if i == 9 { update::held(&self.db(), &self.cx.paths).join(", ") } else { String::default() }; settings::rows(&self.db(), i, &v, self.lacks(i), &held, self.care.open.len()) }
+    fn show_section(&mut self, i: i32) { let r = self.section_rows(i); self.app.set_settings(model(r)); }
+    fn name_tab(&mut self, id: i64, name: &str) { let n = name.trim(); if n.is_empty() { return; } if let Some(mut t) = self.tabs.iter().find(|t| t.id == id && t.name != n).cloned() { t.name = n.into(); let r = self.cx.db.save_tab(&t); self.ok(r); self.changed(); } }
+    /// What a shelf holds decides how its files are read and where names are looked up, so nothing goes online before this is chosen.
+    fn kind_tab(&mut self, id: i64, k: usize) {
+        let Some(mut t) = self.tabs.iter().find(|t| t.id == id).cloned() else { return }; let new = t.kind.is_empty(); if t.kind == KINDS[k] { return; } t.kind = KINDS[k].into();
+        if new { if t.name == NEW_SHELF { t.name = ["Movies", "TV shows", "Anime", "Mixed", "Videos"][k].into(); } if t.kind == "mixed" { (t.sort, t.desc) = ("added".into(), true); } }
+        let r = self.cx.db.save_tab(&t).and_then(|_| scan::reparse(&self.cx.db, t.id)); self.ok(r); let _ = self.cx.jobs.send(Job::Scan); self.changed();
+    }
+    fn add_folders(&mut self, tab: i64) {
+        if self.tabs.iter().any(|t| t.id == tab && t.kind.is_empty()) { self.say("Say what this shelf holds first."); return; } let d = self.db();
+        std::thread::spawn(move || if let Some(v) = rfd::FileDialog::new().set_title("Choose folders for this shelf").pick_folders() { for f in v { let p = f.to_string_lossy().to_string(); let x = scan::volume(&p).unwrap_or_default(); let _ = d.add_folder(tab, &p, x.0, &x.1); } later(|u| { let _ = u.cx.jobs.send(Job::Scan); u.changed(); }); });
     }
     fn tab_edits(&mut self) {
         let f = self.db().folders(None).unwrap_or_default(); self.tabs = self.db().tabs().unwrap_or_default();
-        self.app.set_tab_edits(model(self.tabs.iter().map(|t| TabEdit { id: t.id as i32, name: t.name.as_str().into(), kind: KINDS.iter().position(|k| *k == t.kind).unwrap_or(3) as i32,
+        self.app.set_tab_edits(model(self.tabs.iter().map(|t| TabEdit { id: t.id as i32, name: t.name.as_str().into(), kind: KINDS.iter().position(|k| *k == t.kind).map_or(-1, |i| i as i32),
             folders: model(f.iter().filter(|x| x.tab_id == t.id).map(|x| FolderInfo { id: x.id as i32, path: x.path.as_str().into(), label: x.label.as_str().into(), online: x.online }).collect()) }).collect()));
     }
     fn change(&mut self, k: &str, v: &str) {
         let d = self.db(); let v = v.trim(); let v = if k.starts_with("mpv.") && v.is_empty() { "-" } else { v };
         if let Some((s, by)) = (k == "sources").then(|| v.split_once(':')).flatten() { let v = meta::reorder(&d, s, by.parse().unwrap_or(0)); self.change(k, &v); return; }
-        let numeric = ["upnext", "threshold", "mpv.volmax", "mpv.subsize", "mpv.subpos"].contains(&k);
-        if numeric && v.parse::<f64>().is_err() { self.say("That needs to be a number."); }
+        if let Some((lo, hi)) = settings::range(k).filter(|(lo, hi)| !v.parse::<f64>().is_ok_and(|n| (*lo..=*hi).contains(&n))) { self.say(&format!("That needs to be a number from {lo} to {hi}.")); }
         else { let r = d.put(k, v); self.ok(r); }
         if k.starts_with("mpv.") { let r = update::write_managed(&d, &self.cx.paths); self.ok(r); }
         if k.ends_with("_name") { self.section(self.app.get_section()); return; }
         if k == "fullscreen" { self.set_full(v == "1"); }
         if matches!(k, "covers" | "glow" | "motion") { self.look(); self.arrange(); }
         if (k == "tmdb_key" || arr::is_key(k)) && !v.is_empty() { let _ = self.cx.jobs.send(Job::Rematch); }
-        let s = self.app.get_section(); let rows = settings::rows(&d, s, "", self.lacks(s)); let m = self.app.get_settings();
+        if k == "update_check" && v == "0" { self.update_out(""); }
+        if k == "player_force" && v == "1" { let r = update::ensure_config(&d, &self.cx.paths); self.ok(r); self.section(self.app.get_section()); return; }
+        let s = self.app.get_section(); let rows = self.section_rows(s); let m = self.app.get_settings();
         for (i, r) in rows.into_iter().enumerate() { if r.key == k { m.set_row_data(i, r); } }
     }
     fn background(&mut self, busy: &str, f: impl FnOnce() -> Result<String> + Send + 'static) {
@@ -614,7 +658,7 @@ impl Ui {
         match k {
             "rematch" => { let _ = self.cx.jobs.send(Job::Rematch); self.say("Looking titles up again."); }
             k if k.starts_with("arr-") => self.act_arr(k),
-            "mpv-update" => { if self.player.is_some() { return; } self.background("Checking mpv…", move || match update::mpv_check(&d)? { None => Ok("mpv is already up to date.".into()), Some(_) => update::mpv_update(&d, &p) }) }
+            "mpv-update" => { if self.player.is_some() { return; } self.background("Checking mpv…", move || update::mpv_update(&d, &p)) }
             "mpv-rollback" => self.background("Switching…", move || update::mpv_rollback(&d, &p)),
             "app-update" => self.find_update(), "changelog" => self.open_changelog(), "privacy" => self.open_privacy(),
             "licences" => { if self.app.get_licences().row_count() == 0 { self.app.set_licences(model(licence_lines())); } self.app.set_page("licences".into()); }
@@ -622,6 +666,7 @@ impl Ui {
             "backup" => self.background("Backing up…", move || d.backup(&p.backups(), 10).map(|_| "Backup saved.".into())),
             "restore" if moving::now().is_some() => self.say(NOT_NOW),
             "restore" => { let dir = p.backups(); std::thread::spawn(move || if let Some(f) = rfd::FileDialog::new().set_directory(dir).add_filter("Vitrine backup", &["db"]).pick_file() { later(move |u| u.ask("confirm", "Restore this backup?", &format!("{} replaces the current library, watch history and settings. Today's state is backed up first.", f.file_name().unwrap_or_default().to_string_lossy()), "", "Restore", Pending::Restore(f.clone()))); }); }
+            "open-backups" => self.ask("confirm", "Remove these backups?", "They're deleted for good, not put in the Recycle Bin, because your keys can be read in them. Newer backups and your library stay.", "", "Remove", Pending::Backups),
             "open-data" => explore(&p.data, false), "open-config" => explore(&p.config(), false),
             "lines-all" => self.read_older(),
             "lines-clear" => self.ask("confirm", "Clear the lines?", "The lines kept so far are removed from this PC. What you watch from now on is still read, unless you turn that off.", "", "Clear", Pending::Lines),
@@ -640,11 +685,6 @@ impl Ui {
             _ => {}
         }
     }
-    fn conf_files(&self) -> Vec<String> {
-        let c = self.cx.paths.config(); let mut v: Vec<String> = ["mpv.conf", "input.conf"].map(String::from).to_vec();
-        for (d, x) in [("scripts", "lua"), ("script-opts", "conf")] { let mut l: Vec<_> = std::fs::read_dir(c.join(d)).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.ends_with(&format!(".{x}"))).map(|n| format!("{d}/{n}")).collect(); l.sort(); v.extend(l); } v.truncate(9); v
-    }
-    fn load_file(&mut self, i: i32) { let f = self.conf_files(); self.app.set_files(strs(&f)); let i = i.clamp(0, f.len() as i32 - 1); self.app.set_file(i); self.app.set_body(std::fs::read_to_string(self.cx.paths.config().join(&f[i as usize])).unwrap_or_default().into()); self.app.set_body_dirty(false); }
 }
 
 fn play_label(next: &next::Next, begun: bool, show: bool) -> String {
@@ -721,8 +761,7 @@ fn restore(cx: &Cx, from: &std::path::Path) -> Result<()> {
     let src = rusqlite::Connection::open_with_flags(from, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let n: i64 = src.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('tabs','files','settings')", [], |r| r.get(0))?; if n != 3 { anyhow::bail!("That file isn't a Vitrine backup."); }
     cx.db.backup(&cx.paths.backups(), 11)?;
-    { let mut c = cx.db.lock(); let b = rusqlite::backup::Backup::new(&src, &mut c)?; b.run_to_completion(500, Duration::ZERO, None)?; }
-    cx.db.upgrade()?;
+    cx.db.replace(&src)?;
     let _ = cx.db.log("Restored", "Library from a backup", &from.display().to_string(), 0, ""); let _ = cx.jobs.send(Job::Scan); Ok(())
 }
 /// Vitrine's own licence and everyone else's, cut into lines short enough to show.
@@ -753,7 +792,7 @@ fn usual_folders(places: &[std::path::PathBuf]) -> Vec<(String, &'static str, Ve
 
 /// Whether a title stays lit: while the pointer is on it, or for as long as the keys are in charge.
 fn stays_lit(lit: i64, over: i64, keyed: bool) -> bool { lit != 0 && (keyed || lit == over) }
-fn wire(app: &App) { row::wire(app); drives::wire(app); week::wire(app); lines::wire(app); changelog::wire(app); wire_shelf(app); wire_info(app); wire_settings(app); wire_log(app); }
+fn wire(app: &App) { care::wire(app); row::wire(app); drives::wire(app); week::wire(app); lines::wire(app); changelog::wire(app); wire_shelf(app); wire_info(app); wire_settings(app); wire_log(app); }
 fn wire_shelf(app: &App) {
     app.on_pick_tab(|i| { ui(|u| { u.tab = i as i64; let _ = u.cx.db.put("tab", &i.to_string()); u.query.clear(); u.app.set_query("".into()); u.app.invoke_scroll_to(0.0); u.reload(); u.app.invoke_focus_shelf(); }); });
     app.on_open(|i| { ui(|u| u.open(i as i64)); });
@@ -775,22 +814,29 @@ fn wire_shelf(app: &App) {
     app.on_review(|| { ui(|u| { u.tab = REVIEW; u.query.clear(); u.app.set_query("".into()); u.reload(); }); });
     app.on_scan(|| { ui(|u| { let _ = u.cx.jobs.send(Job::Scan); }); });
     app.on_empty_act(|| { ui(|u| {
-        if u.tabs.is_empty() { let s = suggest(); let d = u.db(); if s.is_empty() { let _ = d.add_tab("Movies", "movies"); u.page("settings"); u.section(0); } else { for (n, k, p) in s { if let Ok(t) = d.add_tab(&n, k) { for f in p { let v = scan::volume(&f).unwrap_or_default(); let _ = d.add_folder(t, &f, v.0, &v.1); } } } let _ = u.cx.jobs.send(Job::Scan); } u.reload(); }
+        if u.tabs.is_empty() { let s = suggest(); let d = u.db(); if s.is_empty() { let _ = d.add_tab(NEW_SHELF, ""); u.page("settings"); u.section(0); } else { for (n, k, p) in s { if let Ok(t) = d.add_tab(&n, k) { for f in p { let v = scan::volume(&f).unwrap_or_default(); let _ = d.add_folder(t, &f, v.0, &v.1); } } } let _ = u.cx.jobs.send(Job::Scan); } u.reload(); }
         else { u.page("settings"); u.section(0); } }); });
     app.on_key(|k| ui(|u| u.key(&k)).unwrap_or(false));
     app.on_pick(|i, range| { ui(|u| u.pick(i64::from(i), range)); });
     app.on_bulk(|a| { ui(|u| u.bulk(&a)); });
+    app.on_file_menu(|i| { ui(|u| u.file_menu(i64::from(i))); });
+    app.on_key_menu(|| { ui(Ui::key_menu); });
+    let weak = app.as_weak(); app.global::<Keyboard>().on_home(move || if let Some(a) = weak.upgrade() { a.invoke_focus_shelf(); });
     app.on_open_menu(|i| { ui(|u| u.open_menu(i64::from(i))); });
     let weak = app.as_weak();
     app.on_menu_act(move |k| if let Some(a) = weak.upgrade() { menu_act(&a, &k); });
     app.on_win_act(|a| { later(move |u| u.window(&a)); });
     app.on_resized(|| { let _ = slint::invoke_from_event_loop(|| { ui(|u| { u.fill(); if u.app.get_page() == "info" { u.lay_order(); } u.show_drives(); u.show_week(); }); }); });
 }
+fn file_act(a: &App, i: i32, k: &str) {
+    match k { "play" => a.invoke_play(i), "restart" => { ui(|u| u.play(Some(i64::from(i)), true)); } "watched" => a.invoke_toggle_file(i, true), "unwatched" => a.invoke_toggle_file(i, false), "rename" => a.invoke_rename_file(i), "reveal" => a.invoke_show_file(i), "delete" => a.invoke_remove_file(i), _ => {} }
+}
 fn menu_act(a: &App, k: &str) {
     let id = i64::from(a.get_menu_for());
     if let Some(b) = k.strip_prefix("bulk ") { a.invoke_bulk(b.into()); return; }
     if let Some((f, t)) = k.strip_prefix("move ").and_then(|m| m.split_once('|')) { ui(|u| u.ask_move(id, f, t)); return; }
     if let Some(b) = k.strip_prefix("loose ") { ui(|u| u.order_act(id, b)); return; }
+    if let Some(b) = k.strip_prefix("file ") { file_act(a, id as i32, b); return; }
     match k { "open" => { ui(|u| u.open(id)); return; } "select" => { ui(|u| u.pick(id, false)); return; } "unmove" => { ui(|u| u.take_back(id)); return; } "moves" => { ui(|u| u.move_menu(id)); return; } _ => { ui(|u| u.target(id)); } }
     match k { "play" => a.invoke_play(0), "restart" => a.invoke_play_start(), "watched" => a.invoke_toggle_all(true), "unwatched" => a.invoke_toggle_all(false), "list" => { ui(|u| { let _ = u.cx.jobs.send(Job::List(id)); u.say("Refreshing the episode list…"); }); } "fix" => a.invoke_fix_match(), "reveal" => a.invoke_reveal(), "delete" => a.invoke_remove_entry(), _ => {} }
 }
@@ -803,7 +849,7 @@ fn wire_info(app: &App) {
     app.on_toggle_all(|w| { ui(|u| { let n = u.app.get_info().title.to_string(); let f = u.files_of(None).into_iter().filter(|f| f.kind != "extra").collect(); u.mark(f, n, w); }); });
     app.on_fix_match(|| { ui(|u| if let Ok(Some(e)) = u.db().entry(u.entry) { u.app.set_dlg_input(e.title.into()); u.app.set_dlg_input2(e.year.map(|y| y.to_string()).unwrap_or_default().into()); u.ask("match", "Which title is this?", "Your choice is kept, even when titles are looked up again.", "", "", Pending::None); u.search_match(); }); });
     app.on_enlarge(|| { ui(|u| u.enlarge()); });
-    app.on_pick_poster(|| { ui(|u| { let (id, d, art) = (u.entry, u.db(), u.cx.paths.art()); std::thread::spawn(move || if let Some(f) = rfd::FileDialog::new().add_filter("Images", &["jpg", "jpeg", "png", "webp"]).pick_file() { let r = std::fs::read(&f).map_err(anyhow::Error::from).and_then(|b| meta::save_poster(&d, &art, id, &b)); later(move |u| { if u.ok(r).is_some() { u.changed(); u.need(id); } }); }); }); });
+    app.on_pick_poster(|| { ui(|u| { let (id, d, art) = (u.entry, u.db(), u.cx.paths.art()); std::thread::spawn(move || if let Some(f) = rfd::FileDialog::new().add_filter("Images", &["jpg", "jpeg", "png", "webp"]).pick_file() { let r = std::fs::read(&f).map_err(anyhow::Error::from).and_then(|b| meta::choose_poster(&d, &art, id, &b)); later(move |u| { if u.ok(r).is_some() { u.changed(); u.need(id); } }); }); }); });
     app.on_deepen(|| { ui(|u| { let f = u.files_of(None); u.deepen(&f); }); });
     app.on_show_file(|i| { ui(|u| if let Some(f) = u.files_of(None).into_iter().find(|f| f.id == i64::from(i)) { if f.online { explore(&f.path(), true); } else { u.say("The drive isn't connected."); } }); });
     app.on_reveal(|| { ui(|u| if let Some(f) = u.files_of(None).into_iter().find(|f| f.online) { explore(&f.path(), true); } else { u.say("The drive isn't connected."); }); });
@@ -814,18 +860,15 @@ fn wire_info(app: &App) {
 }
 fn wire_settings(app: &App) {
     app.on_open_settings(|| { ui(|u| { u.page("settings"); let s = u.app.get_section(); u.section(s); }); });
-    app.on_pick_section(|i| { ui(|u| u.section(i)); });
     app.on_change(|k, v| { ui(|u| u.change(&k, &v)); });
     app.on_act(|k| { ui(|u| u.act(&k)); });
-    app.on_add_tab(|| { ui(|u| { let _ = u.db().add_tab("New shelf", "mixed"); u.changed(); }); });
-    app.on_name_tab(|i, n| { ui(|u| if let Some(mut t) = u.tabs.iter().find(|t| t.id == i as i64).cloned() { t.name = n.trim().into(); let _ = u.cx.db.save_tab(&t); u.changed(); }); });
-    app.on_kind_tab(|i, k| { ui(|u| if let Some(mut t) = u.tabs.iter().find(|t| t.id == i as i64).cloned() { t.kind = KINDS[k as usize].into(); let r = u.cx.db.save_tab(&t).and_then(|_| scan::reparse(&u.cx.db, t.id)); u.ok(r); let _ = u.cx.jobs.send(Job::Scan); u.changed(); }); });
+    app.on_add_tab(|| { ui(|u| { let _ = u.db().add_tab(NEW_SHELF, ""); u.changed(); }); });
+    app.on_name_tab(|i, n| { ui(|u| u.name_tab(i64::from(i), &n)); });
+    app.on_kind_tab(|i, k| { ui(|u| u.kind_tab(i64::from(i), k as usize)); });
     app.on_move_tab(|i, d| { ui(|u| { let _ = u.db().move_tab(i as i64, d); u.changed(); }); });
-    app.on_remove_tab(|i| { ui(|u| { let n = u.tabs.iter().find(|t| t.id == i as i64).map(|t| t.name.clone()).unwrap_or_default(); u.ask("confirm", &format!("Remove the {n} shelf?"), "Your files stay where they are. The watch history of its titles is removed.", "", "Remove shelf", Pending::Tab(i as i64)); }); });
-    app.on_add_folder(|i| { ui(|u| { let d = u.db(); std::thread::spawn(move || if let Some(v) = rfd::FileDialog::new().set_title("Choose folders for this shelf").pick_folders() { for f in v { let p = f.to_string_lossy().to_string(); let x = scan::volume(&p).unwrap_or_default(); let _ = d.add_folder(i as i64, &p, x.0, &x.1); } later(|u| { let _ = u.cx.jobs.send(Job::Scan); u.changed(); }); }); }); });
-    app.on_remove_folder(|i| { ui(|u| { let n = u.db().folders(None).unwrap_or_default().into_iter().find(|f| f.id == i as i64).map(|f| f.path).unwrap_or_default(); u.ask("confirm", "Remove this folder from the shelf?", &format!("{n} and its files stay on the drive. The watch history of those files is removed."), "", "Remove folder", Pending::Folder(i as i64)); }); });
-    app.on_pick_file(|i| { ui(|u| u.load_file(i)); });
-    app.on_save_file(|| { ui(|u| { let f = u.conf_files(); if let Some(n) = f.get(u.app.get_file() as usize) { let r = std::fs::write(u.cx.paths.config().join(n), u.app.get_body().as_str()).map_err(anyhow::Error::from); if u.ok(r).is_some() { u.app.set_body_dirty(false); let n = n.clone(); u.say(&format!("Saved {n}.")); } } }); });
+    app.on_remove_tab(|i| { ui(|u| { let n = u.tabs.iter().find(|t| t.id == i as i64).map(|t| t.name.clone()).unwrap_or_default(); u.ask("confirm", &format!("Remove the {n} shelf?"), "Your files stay where they are. If you add them again, Vitrine still knows what you've watched.", "", "Remove shelf", Pending::Tab(i as i64)); }); });
+    app.on_add_folder(|i| { ui(|u| u.add_folders(i64::from(i))); });
+    app.on_remove_folder(|i| { ui(|u| { let n = u.db().folders(None).unwrap_or_default().into_iter().find(|f| f.id == i as i64).map(|f| f.path).unwrap_or_default(); u.ask("confirm", "Remove this folder from the shelf?", &format!("{n} and its files stay on the drive. If you add it again, Vitrine still knows what you've watched."), "", "Remove folder", Pending::Folder(i as i64)); }); });
 }
 fn wire_log(app: &App) {
     app.on_open_log(|| { ui(|u| { u.page("log"); show_log(u); }); });
@@ -893,7 +936,7 @@ fn drive_view(x: &App, g: &dyn Fn(usize) -> String, n: i32, l: &str) -> bool {
 }
 #[cfg(debug_assertions)] fn key_named(n: &str) -> SharedString {
     use slint::platform::Key;
-    match n { "ctrl" => Key::Control.into(), "shift" => Key::Shift.into(), "del" => Key::Delete.into(), "tab" => Key::Tab.into(), "enter" => Key::Return.into(), "left" => Key::LeftArrow.into(), "right" => Key::RightArrow.into(), "esc" => Key::Escape.into(), "space" => " ".into(), "above" => Key::UpArrow.into(), "below" => Key::DownArrow.into(), "next" => Key::PageDown.into(), k => k.into() }
+    match n { "ctrl" => Key::Control.into(), "shift" => Key::Shift.into(), "del" => Key::Delete.into(), "tab" => Key::Tab.into(), "enter" => Key::Return.into(), "left" => Key::LeftArrow.into(), "right" => Key::RightArrow.into(), "esc" => Key::Escape.into(), "space" => " ".into(), "above" => Key::UpArrow.into(), "below" => Key::DownArrow.into(), "next" => Key::PageDown.into(), "menu" => Key::Menu.into(), k => k.into() }
 }
 #[cfg(debug_assertions)]
 fn drive_input(x: &App, g: &dyn Fn(usize) -> String, l: &str) -> bool {
