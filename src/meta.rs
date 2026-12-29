@@ -392,8 +392,9 @@ pub fn save_poster(db: &Db, art: &Path, id: i64, bytes: &[u8]) -> Result<()> {
     if !old.is_empty() && old != name { let _ = std::fs::remove_file(art.join(&old)); let _ = std::fs::remove_file(art.join(glow_name(&old))); let _ = std::fs::remove_file(art.join(large_name(&old))); }
     Ok(())
 }
+#[derive(Default)]
 struct Posters { own: bool, name: String, offer: String, declined: String }
-fn posters(db: &Db, id: i64) -> Posters { db.lock().query_row("SELECT own_poster,poster,offer,declined FROM entries WHERE id=?1", [id], |r| Ok(Posters { own: r.get(0)?, name: r.get(1)?, offer: r.get(2)?, declined: r.get(3)? })).unwrap_or(Posters { own: false, name: String::default(), offer: String::default(), declined: String::default() }) }
+fn posters(db: &Db, id: i64) -> Posters { db.lock().query_row("SELECT own_poster,poster,offer,declined FROM entries WHERE id=?1", [id], |r| Ok(Posters { own: r.get(0)?, name: r.get(1)?, offer: r.get(2)?, declined: r.get(3)? })).unwrap_or_default() }
 /// A poster the person picked. The one it takes the place of isn't offered again.
 pub fn choose_poster(db: &Db, art: &Path, id: i64, bytes: &[u8]) -> Result<()> { save_poster(db, art, id, bytes)?; db.lock().execute("UPDATE entries SET own_poster=1,declined=poster_url,offer='' WHERE id=?1", [id])?; Ok(()) }
 /// The person wants the offered poster after all.

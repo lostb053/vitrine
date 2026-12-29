@@ -112,16 +112,21 @@ fn refresh(cx: &Cx, tried: &HashMap<i64, i64>, todo: &[crate::db::Entry], t: &Vo
     Ok(())
 }
 
-fn identify(cx: &Cx, rematch: bool, t: &Voice) -> Result<()> {
+/// The titles that need looking up, and when each was last tried.
+fn unnamed(cx: &Cx, rematch: bool) -> Result<(Vec<crate::db::Entry>, HashMap<i64, i64>)> {
     let kinds: HashMap<i64, String> = cx.db.tabs()?.into_iter().map(|t| (t.id, t.kind)).collect();
     let tried: HashMap<i64, i64> = { let c = cx.db.lock(); let mut s = c.prepare("SELECT id,tried FROM entries")?; let v = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?; v };
     // Sonarr and Radarr are exact, so their titles are only redone when something else is preferred.
     let arr_first = meta::order(&cx.db)[0].0 == "arr";
     // Unmatched titles get another chance after a week; new releases often appear online later.
     let week = crate::db::now() - 7 * 86400;
-    let todo: Vec<_> = cx.db.entries(None)?.into_iter().filter(|e| kinds.get(&e.tab_id).is_some_and(|k| k != "plain" && k != "") && e.online && match e.matched.as_str() {
+    let todo: Vec<_> = cx.db.entries(None)?.into_iter().filter(|e| kinds.get(&e.tab_id).is_some_and(|k| k != "plain" && !k.is_empty()) && e.online && match e.matched.as_str() {
         "manual" => false, "auto" => rematch && !(arr_first && matches!(e.provider.as_str(), "Sonarr" | "Radarr")), _ => rematch || tried.get(&e.id).is_none_or(|t| *t < week) }).collect();
-    refresh(cx, &tried, &todo, t)?; let art = cx.paths.art();
+    Ok((todo, tried))
+}
+
+fn identify(cx: &Cx, rematch: bool, t: &Voice) -> Result<()> {
+    let (todo, tried) = unnamed(cx, rematch)?; refresh(cx, &tried, &todo, t)?; let art = cx.paths.art();
     if todo.is_empty() { return Ok(()); }
     t.status("Finding titles…".into());
     let ses = arr::Session::new(&cx.db); let (n, total) = (AtomicUsize::new(0), todo.len()); let last = Mutex::new(Instant::now()); let open = AtomicUsize::new(0);
@@ -134,11 +139,13 @@ fn identify(cx: &Cx, rematch: bool, t: &Voice) -> Result<()> {
         t.status(format!("Finding titles, {} of {total}", (i + 1).min(total)));
         let mut l = last.lock().unwrap(); if l.elapsed() > Duration::from_millis(1200) { *l = Instant::now(); t.changed(); }
     }); });
-    // First after a quarter of an hour, then less and less often, in case a service is gone for days.
-    static SILENT: AtomicU32 = AtomicU32::new(0);
-    let open = open.into_inner(); if open == 0 { SILENT.store(0, Ordering::Relaxed); } else { again(&mut LATER.lock().unwrap().1, (15 * 60) << SILENT.fetch_add(1, Ordering::Relaxed).min(5)); if rematch { t.say(format!("{open} of {total} titles couldn't be looked up, because a service didn't answer. Vitrine tries again later.")); } }
-    ses.note(&cx.db)?; t.changed();
+    ask_later(open.into_inner(), total, rematch, t); ses.note(&cx.db)?; t.changed();
     Ok(())
+}
+/// Looks up the titles again that no service answered for: first after a quarter of an hour, then less and less often, in case one is gone for days.
+fn ask_later(open: usize, total: usize, rematch: bool, t: &Voice) {
+    static SILENT: AtomicU32 = AtomicU32::new(0);
+    if open == 0 { SILENT.store(0, Ordering::Relaxed); } else { again(&mut LATER.lock().unwrap().1, (15 * 60) << SILENT.fetch_add(1, Ordering::Relaxed).min(5)); if rematch { t.say(format!("{open} of {total} titles couldn't be looked up, because a service didn't answer. Vitrine tries again later.")); } }
 }
 
 fn probe_all(cx: &Cx, t: &Voice) -> Result<()> {

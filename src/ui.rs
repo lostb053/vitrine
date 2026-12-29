@@ -533,18 +533,17 @@ impl Ui {
         let d = self.db(); let p = std::mem::replace(&mut self.pending, Pending::None);
         match p {
             Pending::Delete(jobs, what) => { self.run_delete(jobs, what); return; }
-            Pending::Rename(id) => { let n = self.app.get_dlg_input().trim().to_string(); if let Ok(Some(f)) = d.file(id) { let r = ops::rename(&d, &f, &n); if self.ok(r).is_none() { self.pending = Pending::Rename(id); return; } self.say("Renamed."); } }
+            Pending::Rename(id) => { if !self.rename_file(id) { self.pending = Pending::Rename(id); return; } }
             Pending::Place(id) => if !self.order_after(id) { self.pending = Pending::Place(id); return; },
             Pending::Tab(id) => self.drop_tab(id),
             Pending::Folder(id) => self.drop_folder(id),
-            Pending::Move(mut p) => { if !(self.app.get_dlg_arr_offer() && self.app.get_dlg_arr()) { p.tell = None; } self.run_move(*p); }
+            Pending::Move(p) => self.start_move(*p),
             Pending::Play(id) => self.play(Some(id), false),
             Pending::Arr(id) => { let r = arr::remove(&d, &id); self.ok(r); self.section(7); }
             Pending::Quit => { let _ = slint::quit_event_loop(); return; }
             Pending::Lines => self.forget_lines(),
-            Pending::Reset => { let r = update::reset_config(&d, &self.cx.paths); if self.ok(r).is_some() { self.say("Player reset. Your previous files are in the backups folder."); self.reload_file(); } }
-            Pending::Restore(_) if moving::now().is_some() => self.say(NOT_NOW),
-            Pending::Restore(p) => { let r = restore(&self.cx, &p); if self.ok(r).is_some() { self.say("Backup restored."); self.look(); } }
+            Pending::Reset => self.reset_player(),
+            Pending::Restore(p) => self.restore_backup(&p),
             Pending::Update(v) => self.fetch_update(v),
             Pending::Restart => if self.restart() { return; },
             Pending::Leave(to) => { if !self.save_file() { self.pending = Pending::Leave(to); return; } self.app.set_dialog("".into()); self.app.invoke_focus_shelf(); self.go(to); return; }
@@ -553,6 +552,14 @@ impl Ui {
         }
         self.app.set_dialog("".into()); self.changed(); self.app.invoke_focus_shelf();
     }
+    /// False when the new name can't be used, so that it can be changed.
+    fn rename_file(&mut self, id: i64) -> bool {
+        let d = self.db(); let n = self.app.get_dlg_input().trim().to_string(); let Ok(Some(f)) = d.file(id) else { return true };
+        let r = ops::rename(&d, &f, &n); let fine = self.ok(r).is_some(); if fine { self.say("Renamed."); } fine
+    }
+    fn start_move(&mut self, mut p: moving::Plan) { if !(self.app.get_dlg_arr_offer() && self.app.get_dlg_arr()) { p.tell = None; } self.run_move(p); }
+    fn reset_player(&mut self) { let r = update::reset_config(&self.db(), &self.cx.paths); if self.ok(r).is_some() { self.say("Player reset. Your previous files are in the backups folder."); self.reload_file(); } }
+    fn restore_backup(&mut self, p: &std::path::Path) { if moving::now().is_some() { self.say(NOT_NOW); return; } let r = restore(&self.cx, p); if self.ok(r).is_some() { self.say("Backup restored."); self.look(); } }
     fn drop_tab(&mut self, id: i64) { let d = self.db(); let n = self.tabs.iter().find(|t| t.id == id).map(|t| t.name.clone()).unwrap_or_default(); let r = d.remove_tab(id); if self.ok(r).is_some() { let _ = d.log("Removed", &format!("Shelf {n}"), "Files on disk were not touched.", 0, ""); } }
     fn drop_folder(&mut self, id: i64) { let d = self.db(); let n = d.folders(None).unwrap_or_default().into_iter().find(|f| f.id == id).map(|f| f.path).unwrap_or_default(); let r = d.remove_folder(id); if self.ok(r).is_some() { let _ = d.log("Removed", &format!("Folder {n} from its shelf"), "Files on disk were not touched.", 0, ""); } }
     fn search_match(&mut self) {

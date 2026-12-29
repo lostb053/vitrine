@@ -21,15 +21,21 @@ static FREED: Condvar = Condvar::new();
 pub struct Hand { scan: bool, drive: String }
 impl Drop for Hand {
     fn drop(&mut self) {
-        let mut b = BUSY.lock(); if self.scan { b.scans -= 1; } else { b.others -= 1; }
-        if let Some(n) = b.drives.as_mut().and_then(|d| d.get_mut(&self.drive)) { *n -= 1; } drop(b); FREED.notify_all();
+        {
+            let mut b = BUSY.lock(); if self.scan { b.scans -= 1; } else { b.others -= 1; }
+            if let Some(n) = b.drives.as_mut().and_then(|d| d.get_mut(&self.drive)) { *n -= 1; }
+        }
+        FREED.notify_all();
     }
 }
 fn take(scan: bool, path: &str) -> Hand {
-    let drive = path.get(..2).unwrap_or("").to_uppercase(); let mut b = BUSY.lock(); if scan { b.waiting += 1; }
-    while !b.free(scan, &drive) { FREED.wait(&mut b); }
-    if scan { b.waiting -= 1; b.scans += 1; } else { b.others += 1; } *b.drives.get_or_insert_default().entry(drive.clone()).or_default() += 1;
-    let h = Hand { scan, drive }; drop(b); FREED.notify_all(); h
+    let drive = path.get(..2).unwrap_or("").to_uppercase();
+    {
+        let mut b = BUSY.lock(); if scan { b.waiting += 1; }
+        while !b.free(scan, &drive) { FREED.wait(&mut b); }
+        if scan { b.waiting -= 1; b.scans += 1; } else { b.others += 1; } *b.drives.get_or_insert_default().entry(drive.clone()).or_default() += 1;
+    }
+    FREED.notify_all(); Hand { scan, drive }
 }
 /// Waits until this folder may be looked through.
 pub fn scan(path: &str) -> Hand { take(true, path) }
