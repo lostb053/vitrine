@@ -40,16 +40,19 @@ CREATE TABLE IF NOT EXISTS moves(id INTEGER PRIMARY KEY, state TEXT NOT NULL, pl
 CREATE TABLE IF NOT EXISTS airs(entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE, season INTEGER NOT NULL, episode INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(entry_id, season, episode));
 CREATE TABLE IF NOT EXISTS names(name TEXT PRIMARY KEY, provider TEXT NOT NULL, provider_id TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, year INTEGER, tvdb INTEGER, tmdb INTEGER, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS runs(tab_id INTEGER PRIMARY KEY REFERENCES tabs(id) ON DELETE CASCADE, titles TEXT NOT NULL, queue TEXT NOT NULL, file INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS history(title TEXT NOT NULL, item TEXT NOT NULL, season INTEGER, episode INTEGER, span TEXT NOT NULL, watched INTEGER NOT NULL, position REAL NOT NULL, played REAL NOT NULL, last_watched INTEGER NOT NULL, at INTEGER NOT NULL,
+  file INTEGER REFERENCES files(id) ON DELETE SET NULL, PRIMARY KEY(title, item));
+CREATE INDEX IF NOT EXISTS history_file ON history(file);
 "#;
 /// Columns that later versions added, as (table, column, definition). Older libraries and backups get them when they are opened.
 const ADDED: &[(&str, &str, &str)] = &[("files", "released", "TEXT NOT NULL DEFAULT ''"), ("entries", "arr", "TEXT NOT NULL DEFAULT ''"), ("entries", "arr_item", "INTEGER NOT NULL DEFAULT 0"), ("entries", "listed", "INTEGER NOT NULL DEFAULT 0")];
-fn migrate(c: &Connection) -> Result<()> {
+fn migrate(c: &mut Connection) -> Result<()> {
     c.execute_batch(SCHEMA)?;
     for (table, column, def) in ADDED {
         let there: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)", [table, column], |r| r.get(0))?;
         if !there { c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {def}"))?; }
     }
-    seal_keys(c)
+    seal_keys(c)?; crate::history::fill(c)
 }
 /// Encrypts the API keys that an older version stored as they are.
 fn seal_keys(c: &Connection) -> Result<()> {
@@ -135,14 +138,16 @@ fn history(f: &mut MediaFile, r: &Row) -> rusqlite::Result<()> {
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(p) = path.parent() { std::fs::create_dir_all(p)?; }
-        let c = Connection::open(path)?;
+        let mut c = Connection::open(path)?;
         c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")?;
-        migrate(&c)?;
+        // History moves from the files to their episodes only once, so the library as it was is kept.
+        if crate::history::is_old(&c)? { seal_keys(&c)?; let to = path.with_file_name("backups"); if let Err(e) = copy(&c, &to, "vitrine-before-1.7") { crate::note(&format!("backup before the update: {e:#}")); } }
+        migrate(&mut c)?;
         Ok(Self { c: Arc::new(Mutex::new(c)) })
     }
     pub fn lock(&self) -> MutexGuard<'_, Connection> { self.c.lock() }
     /// Brings a library that was just copied in, perhaps from an older version, up to date.
-    pub fn upgrade(&self) -> Result<()> { migrate(&self.lock()) }
+    pub fn upgrade(&self) -> Result<()> { migrate(&mut self.lock()) }
 
     // ---- settings
     pub fn get(&self, k: &str) -> String {
@@ -231,16 +236,18 @@ impl Db {
     pub fn file(&self, id: i64) -> Result<Option<MediaFile>> { Ok(self.lock().query_row(&format!("{FILE_SQL} WHERE f.id=?1"), [id], file).optional()?) }
     /// Every episode the lists know of, and those that were watched and then deleted.
     pub fn listing(&self, entry: i64) -> Result<crate::next::Known> { let c = self.lock(); let mut s = c.prepare_cached("SELECT season,episode,aired FROM episodes WHERE entry_id=?1 ORDER BY season,episode")?; let v = s.query_map([entry], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
-        let mut s = c.prepare_cached("SELECT season,episode,COALESCE(episode_end,episode) FROM files WHERE entry_id=?1 AND missing=1 AND watched=1 AND season IS NOT NULL AND episode IS NOT NULL")?; let over = s.query_map([entry], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+        let over = crate::history::watched(&c, entry)?.into_iter().map(|(s, e)| (s, e, e)).collect();
         Ok(crate::next::Known { rows: v, over })
     }
     pub fn progress(&self, p: &crate::track::Progress) -> Result<()> {
         // `watched` is only ever added here; un-marking is an explicit user action.
-        self.lock().execute("UPDATE files SET position=?2,played=?3,watched=MAX(watched,?4),last_watched=?5 WHERE id=?1", params![p.file, p.position, p.played, p.watched, now()])?; Ok(())
+        let mut c = self.lock(); let t = c.transaction()?;
+        t.execute("UPDATE files SET position=?2,played=?3,watched=MAX(watched,?4),last_watched=?5 WHERE id=?1", params![p.file, p.position, p.played, p.watched, now()])?;
+        crate::history::keep(&t, p.file)?; t.commit()?; Ok(())
     }
     pub fn mark(&self, ids: &[i64], watched: bool) -> Result<()> {
         let mut c = self.lock(); let t = c.transaction()?;
-        for i in ids { t.execute("UPDATE files SET watched=?2,position=0,played=0,last_watched=CASE WHEN ?2 THEN ?3 ELSE last_watched END WHERE id=?1", params![i, watched, now()])?; }
+        for i in ids { t.execute("UPDATE files SET watched=?2,position=0,played=0,last_watched=CASE WHEN ?2 THEN ?3 ELSE last_watched END WHERE id=?1", params![i, watched, now()])?; crate::history::keep(&t, *i)?; }
         t.commit()?; Ok(())
     }
     /// Entries with no files left at all, not even remembered missing ones.
@@ -263,14 +270,17 @@ impl Db {
     /// Consistent copy even while the app is writing. Keeps the newest `keep`.
     pub fn backup(&self, dir: &Path, keep: usize) -> Result<PathBuf> {
         std::fs::create_dir_all(dir)?;
-        let to = dir.join(format!("vitrine-{}.db", jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S")));
-        let mut dst = Connection::open(&to)?;
-        { let c = self.lock(); let b = rusqlite::backup::Backup::new(&c, &mut dst)?; b.run_to_completion(200, std::time::Duration::ZERO, None)?; }
-        let mut all: Vec<_> = std::fs::read_dir(dir)?.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("vitrine-") && n.to_string_lossy().ends_with(".db"))).collect();
+        let to = copy(&self.lock(), dir, &format!("vitrine-{}", jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S")))?;
+        let mut all: Vec<_> = std::fs::read_dir(dir)?.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("vitrine-2") && n.to_string_lossy().ends_with(".db"))).collect();
         all.sort();
         for p in all.iter().take(all.len().saturating_sub(keep)) { let _ = std::fs::remove_file(p); }
         Ok(to)
     }
+}
+
+fn copy(c: &Connection, dir: &Path, name: &str) -> Result<PathBuf> {
+    std::fs::create_dir_all(dir)?; let to = dir.join(format!("{name}.db")); let mut dst = Connection::open(&to)?;
+    rusqlite::backup::Backup::new(c, &mut dst)?.run_to_completion(200, std::time::Duration::ZERO, None)?; Ok(to)
 }
 
 /// Every setting's default lives here.
@@ -296,7 +306,8 @@ mod tests {
             assert_eq!((db.get("sonarr_key"), db.logs(9).unwrap().len(), db.tabs().unwrap().len(), db.folders(None).unwrap().len()), ("old-key".into(), 1, 1, 1));
             let kept: String = db.lock().query_row("SELECT v FROM settings WHERE k='sonarr_key'", [], |r| r.get(0)).unwrap(); assert!(secret::sealed(&kept), "{kept}");
         }
-        for f in std::fs::read_dir(&d).unwrap().flatten() { assert!(!std::fs::read(f.path()).unwrap().windows(7).any(|w| w == b"old-key"), "{:?} still has the key", f.path()); }
+        let files: Vec<_> = [d.clone(), d.join("backups")].iter().flat_map(|d| std::fs::read_dir(d).unwrap().flatten()).filter(|f| f.path().is_file()).collect(); assert!(files.len() > 1);
+        for f in files { assert!(!std::fs::read(f.path()).unwrap().windows(7).any(|w| w == b"old-key"), "{:?} still has the key", f.path()); }
         let _ = std::fs::remove_dir_all(d);
     }
 }

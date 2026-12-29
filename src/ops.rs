@@ -180,7 +180,7 @@ fn undo_rename(db: &Db, v: &serde_json::Value) -> Result<String> {
 }
 fn undo_mark(db: &Db, v: &serde_json::Value) -> Result<String> {
     for r in v["was"].as_array().into_iter().flatten() {
-        db.lock().execute("UPDATE files SET watched=?2,position=?3,played=?4 WHERE id=?1", rusqlite::params![r[0].as_i64(), r[1].as_bool(), r[2].as_f64(), r[3].as_f64()])?;
+        let c = db.lock(); c.execute("UPDATE files SET watched=?2,position=?3,played=?4 WHERE id=?1", rusqlite::params![r[0].as_i64(), r[1].as_bool(), r[2].as_f64(), r[3].as_f64()])?; crate::history::keep(&c, r[0].as_i64().unwrap_or(0))?;
     }
     Ok("Watched marks restored.".into())
 }

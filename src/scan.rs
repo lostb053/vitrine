@@ -112,6 +112,8 @@ fn compare<'a>(c: &rusqlite::Connection, f: &Folder, seen: &'a [Seen], complete:
             Some((id, size, mtime, missing)) => {
                 if size != x.size || mtime != x.mtime { c.execute("UPDATE files SET size=?2,mtime=?3,probed=0,missing=0 WHERE id=?1", params![id, x.size, x.mtime])?; }
                 else if missing { c.execute("UPDATE files SET missing=0 WHERE id=?1", [id])?; }
+                // Another copy may have been watched while this one was gone.
+                if missing { crate::history::take(c, id)?; }
             }
             None => fresh.push(x),
         }
@@ -128,13 +130,13 @@ fn store(c: &rusqlite::Connection, f: &Folder, x: &Seen, kind: Kind, rep: &mut R
     if let Some(id) = old {
         c.execute("UPDATE files SET entry_id=?2,folder_id=?3,rel=?4,kind=?5,season=?6,episode=?7,episode_end=?8,title=?9,year=?10,source=?11,missing=0 WHERE id=?1",
             params![id, entry, f.id, x.rel, p.file_kind, p.season, p.episode, p.episode_end, p.title, p.file_year, p.source])?;
-        rep.moved += 1; rep.gone = rep.gone.saturating_sub(1);
+        crate::history::moved(c, id)?; rep.moved += 1; rep.gone = rep.gone.saturating_sub(1);
     } else {
         let added = if x.added > 0 { x.added.min(now()) } else { now() };
         c.execute("INSERT INTO files(entry_id,folder_id,rel,size,mtime,added,kind,season,episode,episode_end,title,year,source) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
             params![entry, f.id, x.rel, x.size, x.mtime, added, p.file_kind, p.season, p.episode, p.episode_end, p.title, p.file_year, p.source])?;
-        rep.new += 1;
-        if let Some((name, title)) = spot.by { let k = known.entry(title).or_default(); k.0.insert(name); k.1.push((c.last_insert_rowid(), x.rel.clone())); }
+        let id = c.last_insert_rowid(); crate::history::take(c, id)?; rep.new += 1;
+        if let Some((name, title)) = spot.by { let k = known.entry(title).or_default(); k.0.insert(name); k.1.push((id, x.rel.clone())); }
     }
     Ok(())
 }
@@ -196,7 +198,7 @@ mod tests {
     }
 }
 
-/// Reads every name in a shelf again after its type changed. Watch history stays with the files.
+/// Reads every name in a shelf again after its type changed. Watch history goes along.
 pub fn reparse(db: &Db, tab: i64) -> Result<()> {
     let kind = db.tabs()?.into_iter().find(|t| t.id == tab).map(|t| Kind::from_str(&t.kind)).unwrap_or(Kind::Mixed);
     let mut c = db.lock(); let tx = c.transaction()?;

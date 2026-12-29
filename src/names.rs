@@ -166,7 +166,7 @@ fn home(c: &Connection, tab: i64, p: &Parsed, k: &Known, own: Option<i64>) -> Re
 }
 /// Moves a file to the entry it belongs to, with the numbers its name gives it.
 pub fn assign(c: &Connection, file: i64, s: &Spot) -> Result<()> {
-    let p = &s.p; c.execute("UPDATE files SET entry_id=?2,kind=?3,season=?4,episode=?5,episode_end=?6,title=?7,year=?8,source=?9 WHERE id=?1", params![file, s.entry, p.file_kind, p.season, p.episode, p.episode_end, p.title, p.file_year, p.source])?; Ok(())
+    let p = &s.p; c.execute("UPDATE files SET entry_id=?2,kind=?3,season=?4,episode=?5,episode_end=?6,title=?7,year=?8,source=?9 WHERE id=?1", params![file, s.entry, p.file_kind, p.season, p.episode, p.episode_end, p.title, p.file_year, p.source])?; crate::history::moved(c, file)
 }
 
 fn remember(c: &Connection, names: &[String], k: &Known) -> Result<()> {
@@ -203,6 +203,8 @@ fn learn_in(c: &mut Connection, entry: i64, k: &Known, still: bool) -> Result<Le
     let files = files_of(&t, entry)?; out.names = teach(&t, &files, kind, k)?;
     if k.show() || !t.query_row("SELECT EXISTS(SELECT 1 FROM files WHERE entry_id=?1 AND kind='episode')", [entry], |r| r.get(0))? { t.execute("UPDATE entries SET kind=?2 WHERE id=?1", params![entry, k.kind])?; }
     if k.show() && !still { gather(&t, tab, kind, k, files, &mut out)?; }
+    // From now on the title is also known by its number, whatever its files are called.
+    for (id, _) in files_of(&t, out.entry)? { crate::history::moved(&t, id)?; }
     t.commit()?; Ok(out)
 }
 fn gather(t: &Connection, tab: i64, kind: Kind, k: &Known, files: Vec<Row>, out: &mut Learned) -> Result<()> {
