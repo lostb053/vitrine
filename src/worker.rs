@@ -268,7 +268,7 @@ mod tests {
     #[test] fn only_the_folder_that_changed_is_scanned() {
         let state = [(1, r"F:\TV".to_string(), true), (2, r"F:\TV Anime\".into(), true), (3, r"G:\".into(), true), (4, r"F:\TV\Kids".into(), true)];
         let of = |v: &[&str]| { let mut c = Changed::default(); for p in v { c.add(&[p.into()], &state); } match c.job() { Job::Folders(v) => v, _ => vec![] } };
-        assert_eq!(of(&[r"f:\tv\Show\a.mkv", r"F:\TV\Show\b.mkv"]), [1]); assert_eq!(of(&[r"F:\TV Anime\a.mkv", r"G:\b.mkv"]), [2, 3]); assert_eq!(of(&[r"F:\TV\Kids\a.mkv"]), [1, 4]); assert_eq!(of(&[r"F:\TVs\a.mkv"]), []);
+        assert_eq!(of(&[r"f:\tv\Show\a.mkv", r"F:\TV\Show\b.mkv"]), [1]); assert_eq!(of(&[r"F:\TV Anime\a.mkv", r"G:\b.mkv"]), [2, 3]); assert_eq!(of(&[r"F:\TV\Kids\a.mkv"]), [1, 4]); assert_eq!(of(&[r"F:\TVs\a.mkv"]), Vec::<i64>::new());
         assert_eq!(touched(Err(notify::Error::generic("lost count"))), Some(vec![])); let mut c = Changed::default(); c.add(&[], &state); assert!(matches!(c.job(), Job::Scan));
     }
     #[test] fn a_file_that_grows_is_left_alone() {
