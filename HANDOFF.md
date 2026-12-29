@@ -44,7 +44,7 @@ Numbers are those of the audit. "Now" is what 1.7.0 does.
 - 8: also an option that updates player files even if they were edited, off at first.
 - 20: several workers, four at most.
 - 22: no builds that have to be signed by hand.
-- Player: the wheel goes back or forward 5 seconds, a right click plays or pauses, and a right click on the speed resets it. Chosen along with that: the wheel changes the volume over the volume bar and speaker, and a left click still plays or pauses too.
+- Player: the wheel goes back or forward 5 seconds, a right click plays or pauses, and a right click on the speed resets it. Chosen along with that: the wheel changes the volume over the volume bar and speaker, and a left click still plays or pauses too. mpv's own right-click menu is replaced by an Options button.
 
 ## Notes
 

@@ -39,6 +39,7 @@ Press **K** while something plays to see these in the player. That list shows th
 | Key | What it does |
 | --- | --- |
 | I | Media info |
+| O, or the menu key | Options: shape and size of the picture, sound output, timing of sound and subtitles, second subtitles, repeat |
 | K | The list of keys |
 | C | Mark where a scene starts, then where it ends, then save it. Enter works for the last two as well |
 | Ctrl + S | Save a picture of the video to the desktop |
@@ -54,6 +55,7 @@ Press **K** while something plays to see these in the player. That list shows th
 | Audio, Subtitles | Previous or next track | List |
 | Chapters | Previous or next chapter | List |
 | An open list | Scroll | Choose |
+| Options: a timing | 0.1 seconds earlier or later | Right-click for in time |
 | Volume bar | Louder or quieter | Set it. The notch is 100% |
 | Speaker | Louder or quieter | Mute |
 | Anywhere else | Back or forward 5 seconds | Play or pause, with either button. Double-click for full screen |

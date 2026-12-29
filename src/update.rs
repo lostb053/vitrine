@@ -27,6 +27,7 @@ const SHIPPED: &[(&str, &[&str])] = &[
         "c6f2fd2b3b7da9fe5477722a530359d825446086c8dad5b87d06c1d8ac789fd4",
         "1bda4b5e88c9aade51eb5ec650de5b1ab10b18b9013c7fbc7c7ed54ebadfff1c",
         "86d765195cf72420ac9fb572ad2fadb66ffb1c4c93185114ccd829c7ed049f12",
+        "cfc5f2ee61717c3e8b17f075291928e1b3cbb3c9b8db2ba257999c65a9ca05af",
     ]),
     ("scripts/vitrine.lua", &[
         "f2876541ab61d10a11c6447c7e959f30e386c194aa73e676ec391fd03550b788",
@@ -40,6 +41,7 @@ const SHIPPED: &[(&str, &[&str])] = &[
         "64ff100fc218be6ae14ca5975af200365de35596ff12cfd8b619728fed2de5f0",
         "7d8a2b2e7043c202a6962df7581f9c5ced3f6a786692b902ba86ab68e098ec92",
         "33147e7ac2338058dfc46086dc8e85f29eae2ee3faa61888cf05bfad2c28ec49",
+        "b3f6c4d73f4d9d6bcd1c1494354f22b0928dadc691a5291b1fd74e253e281887",
     ]),
 ];
 
