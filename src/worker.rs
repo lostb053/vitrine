@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub enum Job { Scan, Rematch, /** Titles and runtimes that are still open, without a scan. */ Look, /** Only the episode lists that are due. */ Lists, /** One show's episode list, now. */ List(i64) }
+pub enum Job { Scan, /** Only these folders. */ Folders(Vec<i64>), Rematch, /** Titles and runtimes that are still open, without a scan. */ Look, /** Only the episode lists that are due. */ Lists, /** One show's episode list, now. */ List(i64) }
 pub enum News { Status(String), Changed, Say(String), /** A newer version of Vitrine is out. */ Update(String) }
 
 #[derive(Clone)]
@@ -46,9 +46,11 @@ pub fn start(cx: Cx, rx: Receiver<Job>, tell: impl Fn(News) + Send + Sync + 'sta
         let again = v.contains(&true); if let Err(e) = find_titles(&c, again, t) { crate::note(&format!("titles: {e:#}")); } t.changed(); let _ = l.send(Work::Due(again));
     });
     let c = cx.clone(); let details = worker(voice(3), move |_: Vec<()>, t| { if let Err(e) = probe_all(&c, t) { crate::note(&format!("runtimes: {e:#}")); } t.changed(); });
-    let (c, t2, d2) = (cx.clone(), titles.clone(), details.clone()); let scans = worker(voice(0), move |v: Vec<bool>, t| {
-        if let Err(e) = look_through(&c, t) { crate::note(&format!("scan: {e:#}")); t.say(format!("Scanning stopped: {e}")); }
-        t.changed(); let _ = t2.send(v.contains(&true)); let _ = d2.send(());
+    let (c, t2, d2) = (cx.clone(), titles.clone(), details.clone()); let scans = worker(voice(0), move |v: Vec<Where>, t| {
+        // One request for everything covers those for single folders.
+        let mut only: Vec<i64> = vec![]; let all = v.iter().fold(false, |all, w| match w { Where::All(_) => true, Where::Some(f) => { only.extend(f); all } });
+        if let Err(e) = look_through(&c, (!all).then_some(only.as_slice()), t) { crate::note(&format!("scan: {e:#}")); t.say(format!("Scanning stopped: {e}")); }
+        t.changed(); let _ = t2.send(v.iter().any(|w| matches!(w, Where::All(true)))); let _ = d2.send(());
     });
     let c = cx.clone();
     std::thread::spawn(move || {
@@ -56,18 +58,20 @@ pub fn start(cx: Cx, rx: Receiver<Job>, tell: impl Fn(News) + Send + Sync + 'sta
         if let Err(e) = crate::moving::recover(&c.db) { crate::note(&format!("finishing a move: {e:#}")); }
         if let Err(e) = crate::scenes::tidy(&c.db) { crate::note(&format!("an unfinished scene: {e:#}")); }
         while let Ok(j) = rx.recv() { let _ = match j {
-            Job::Scan => scans.send(false).is_ok(), Job::Rematch => scans.send(true).is_ok(), Job::Look => titles.send(false).is_ok() && details.send(()).is_ok(),
+            Job::Scan => scans.send(Where::All(false)).is_ok(), Job::Rematch => scans.send(Where::All(true)).is_ok(), Job::Folders(v) => scans.send(Where::Some(v)).is_ok(), Job::Look => titles.send(false).is_ok() && details.send(()).is_ok(),
             Job::Lists => lists.send(Work::Due(false)).is_ok(), Job::List(id) => lists.send(Work::One(id)).is_ok(),
         }; }
     });
     std::thread::spawn(move || watch(cx, board));
 }
+/// What to scan: everything (true: and look titles up again), or only some folders.
+enum Where { All(bool), Some(Vec<i64>) }
 /// Episode lists to fetch: those that are due (true: every show that is airing or has open names), or one show's.
 enum Work { Due(bool), One(i64) }
 
-fn look_through(cx: &Cx, t: &Voice) -> Result<()> {
+fn look_through(cx: &Cx, only: Option<&[i64]>, t: &Voice) -> Result<()> {
     if let Err(e) = crate::moving::recover(&cx.db) { crate::note(&format!("finishing a move: {e:#}")); }
-    scan::scan(&cx.db, None, |s| t.status(format!("{s}…")))?;
+    scan::scan(&cx.db, only, |s| t.status(format!("{s}…")))?;
     if let Err(e) = crate::disks::refresh(&cx.db) { crate::note(&format!("drives: {e:#}")); } Ok(())
 }
 fn find_titles(cx: &Cx, rematch: bool, t: &Voice) -> Result<()> {
@@ -79,8 +83,14 @@ fn find_titles(cx: &Cx, rematch: bool, t: &Voice) -> Result<()> {
     if let Err(e) = crate::stings::ask(&cx.db) { crate::note(&format!("scenes in the credits: {e:#}")); } Ok(())
 }
 
-/// When to look again at what didn't work out, as (scan, look).
-static LATER: Mutex<(Option<Instant>, Option<Instant>)> = Mutex::new((None, None));
+/// When to look again at what didn't work out.
+struct Later { scan: Option<Instant>, /** What to scan then. */ folders: Vec<i64>, look: Option<Instant> }
+static LATER: Mutex<Later> = Mutex::new(Later { scan: None, folders: vec![], look: None });
+/// What is due by now.
+fn due() -> Option<Job> {
+    let mut l = LATER.lock().unwrap(); let now = |t: &mut Option<Instant>| t.take_if(|t| *t <= Instant::now()).is_some();
+    if now(&mut l.scan) { Some(Job::Folders(std::mem::take(&mut l.folders))) } else { now(&mut l.look).then_some(Job::Look) }
+}
 fn again(t: &mut Option<Instant>, secs: u64) { let at = Instant::now() + Duration::from_secs(secs); if t.is_none_or(|t| t > at) { *t = Some(at); } }
 
 /// Fetches the episode lists that are due. `all`: every show that is airing or has open names.
@@ -145,16 +155,16 @@ fn identify(cx: &Cx, rematch: bool, t: &Voice) -> Result<()> {
 /// Looks up the titles again that no service answered for: first after a quarter of an hour, then less and less often, in case one is gone for days.
 fn ask_later(open: usize, total: usize, rematch: bool, t: &Voice) {
     static SILENT: AtomicU32 = AtomicU32::new(0);
-    if open == 0 { SILENT.store(0, Ordering::Relaxed); } else { again(&mut LATER.lock().unwrap().1, (15 * 60) << SILENT.fetch_add(1, Ordering::Relaxed).min(5)); if rematch { t.say(format!("{open} of {total} titles couldn't be looked up, because a service didn't answer. Vitrine tries again later.")); } }
+    if open == 0 { SILENT.store(0, Ordering::Relaxed); } else { again(&mut LATER.lock().unwrap().look, (15 * 60) << SILENT.fetch_add(1, Ordering::Relaxed).min(5)); if rematch { t.say(format!("{open} of {total} titles couldn't be looked up, because a service didn't answer. Vitrine tries again later.")); } }
 }
 
 fn probe_all(cx: &Cx, t: &Voice) -> Result<()> {
     let mut drives: HashMap<String, Vec<Unread>> = HashMap::new(); let mut total = 0;
     {
         let c = cx.db.lock();
-        let mut s = c.prepare("SELECT f.id,d.path,f.rel,f.size,f.probed FROM files f JOIN folders d ON d.id=f.folder_id WHERE (f.probed=0 OR (f.probed>1 AND f.again<=?1)) AND f.missing=0 AND d.online=1 ORDER BY f.added DESC")?;
+        let mut s = c.prepare("SELECT f.id,d.path,f.rel,f.size,f.probed,d.id FROM files f JOIN folders d ON d.id=f.folder_id WHERE (f.probed=0 OR (f.probed>1 AND f.again<=?1)) AND f.missing=0 AND d.online=1 ORDER BY f.added DESC")?;
         let mut q = s.query([crate::db::now()])?;
-        while let Some(r) = q.next()? { let root: String = r.get(1)?; let rel: String = r.get(2)?; total += 1; drives.entry(root.get(..2).unwrap_or("").to_uppercase()).or_default().push(Unread { id: r.get(0)?, path: PathBuf::from(&root).join(rel), size: r.get(3)?, tries: r.get::<_, i64>(4)?.max(1) }); }
+        while let Some(r) = q.next()? { let root: String = r.get(1)?; let rel: String = r.get(2)?; total += 1; drives.entry(root.get(..2).unwrap_or("").to_uppercase()).or_default().push(Unread { id: r.get(0)?, folder: r.get(5)?, path: PathBuf::from(&root).join(rel), size: r.get(3)?, tries: r.get::<_, i64>(4)?.max(1) }); }
     }
     if total == 0 { return Ok(()); }
     let Some(exe) = probe::ffprobe(&cx.db) else { t.say("ffprobe wasn't found, so runtimes are missing. Set its location in Settings, Library.".into()); return Ok(()); };
@@ -162,15 +172,15 @@ fn probe_all(cx: &Cx, t: &Voice) -> Result<()> {
     // Two at a time per drive keeps hard disks from thrashing.
     std::thread::scope(|s| for list in drives.values() { let next = Arc::new(AtomicUsize::new(0)); for _ in 0..2 {
         let (next, exe, done, last) = (next.clone(), &exe, &done, &last);
-        s.spawn(move || while let Some(Unread { id, path: p, size, tries }) = list.get(next.fetch_add(1, Ordering::Relaxed)) {
+        s.spawn(move || while let Some(Unread { id, folder, path: p, size, tries }) = list.get(next.fetch_add(1, Ordering::Relaxed)) {
             let _hand = hands::other(&p.to_string_lossy());
             // Still being copied or downloaded: a scan notes its new size, and then it's read.
-            if growing(p, *size) { again(&mut LATER.lock().unwrap().0, 45); continue; }
+            if growing(p, *size) { let mut l = LATER.lock().unwrap(); again(&mut l.scan, 45); if !l.folders.contains(folder) { l.folders.push(*folder); } continue; }
             match probe::probe(exe, p) {
                 Ok((d, info)) => { let _ = cx.db.lock().execute("UPDATE files SET duration=?2,info=?3,probed=1 WHERE id=?1", rusqlite::params![id, d, info]); }
                 // A vanished drive is retried at the next scan. A file that is there but unreadable may not be complete yet, so it gets more chances, further and further apart.
                 Err(e) => if p.is_file() {
-                    crate::note(&format!("ffprobe {}: {e:#}", p.display())); let rest = [300, 3600, 86400, 7 * 86400][(tries - 1).clamp(0, 3) as usize]; again(&mut LATER.lock().unwrap().1, rest + 5);
+                    crate::note(&format!("ffprobe {}: {e:#}", p.display())); let rest = [300, 3600, 86400, 7 * 86400][(tries - 1).clamp(0, 3) as usize]; again(&mut LATER.lock().unwrap().look, rest + 5);
                     let _ = cx.db.lock().execute("UPDATE files SET probed=?2,again=?3 WHERE id=?1", rusqlite::params![id, tries + 1, crate::db::now() + rest as i64]);
                 },
             }
@@ -182,7 +192,7 @@ fn probe_all(cx: &Cx, t: &Voice) -> Result<()> {
     Ok(())
 }
 
-struct Unread { id: i64, path: PathBuf, size: i64, tries: i64 }
+struct Unread { id: i64, folder: i64, path: PathBuf, size: i64, tries: i64 }
 /// Whether something is still being written to this file.
 fn growing(p: &std::path::Path, size: i64) -> bool { std::fs::metadata(p).is_ok_and(|m| m.len() as i64 != size || m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|e| e < Duration::from_secs(20)))) }
 
@@ -195,30 +205,51 @@ fn look_for_update(db: &Db, now: i64, check: impl FnOnce() -> Result<Option<Stri
     match r { Ok(v) => { let _ = db.put("update_found", v.as_deref().unwrap_or("")); v } Err(e) => { crate::note(&format!("looking for a new version: {e:#}")); None } }
 }
 
-/// Rescans shortly after files change or a drive comes or goes.
+/// The files that came, went or got another name. None at all when Windows lost count, because then anything may have changed.
+fn touched(e: notify::Result<notify::Event>) -> Option<Vec<PathBuf>> {
+    let Ok(e) = e else { return Some(vec![]) }; if e.need_rescan() { return Some(vec![]); }
+    (e.kind.is_create() || e.kind.is_remove() || matches!(e.kind, notify::EventKind::Modify(notify::event::ModifyKind::Name(_)))).then_some(e.paths)
+}
+/// The folders that something changed in since the last scan.
+#[derive(Default)]
+struct Changed { all: bool, folders: Vec<i64> }
+impl Changed {
+    /// `state`: every folder, as (number, path, whether its drive is there).
+    fn add(&mut self, paths: &[PathBuf], state: &[(i64, String, bool)]) {
+        let low = |p: &str| p.to_lowercase().replace('/', "\\"); if paths.is_empty() { self.all = true; }
+        for p in paths {
+            let p = low(&p.to_string_lossy()); let mut known = false;
+            for (id, f, _) in state { if p.strip_prefix(low(f).trim_end_matches('\\')).is_some_and(|r| r.is_empty() || r.starts_with('\\')) { known = true; if !self.folders.contains(id) { self.folders.push(*id); } } }
+            if !known { self.all = true; }
+        }
+    }
+    fn job(self) -> Job { if self.all { Job::Scan } else { Job::Folders(self.folders) } }
+}
+/// Rescans shortly after files change or a drive comes or goes, and only where that happened.
 fn watch(cx: Cx, board: Arc<Board>) {
     use notify::{RecursiveMode, Watcher};
     let (tx, rx) = crossbeam_channel::unbounded();
     let mut w: Option<notify::RecommendedWatcher>; let mut state: Vec<(i64, String, bool)> = vec![];
-    let mut dirty: Option<Instant> = None; let mut asked = Instant::now();
+    let mut dirty: Option<Instant> = None; let mut changed = Changed::default(); let mut asked = Instant::now();
     loop {
         // For windows that stay open for days.
         if asked.elapsed() > Duration::from_secs(6 * 3600) { asked = Instant::now(); let _ = cx.jobs.send(Job::Lists); }
-        { let mut l = LATER.lock().unwrap(); let due = |t: &mut Option<Instant>| { let d = t.is_some_and(|t| t <= Instant::now()); if d { *t = None; } d }; if due(&mut l.0) { let _ = cx.jobs.send(Job::Scan); } else if due(&mut l.1) { let _ = cx.jobs.send(Job::Look); } }
+        if let Some(j) = due() { let _ = cx.jobs.send(j); }
         if let Some(v) = look_for_update(&cx.db, crate::db::now(), || Ok(crate::update::app_check()?.map(|u| u.version))) { (board.tell)(News::Update(v)); }
         let mut now = vec![];
         for mut f in cx.db.folders(None).unwrap_or_default() { scan::locate(&mut f); now.push((f.id, f.path, f.online)); }
         if now != state {
-            let first = state.is_empty(); state = now;
+            // A drive that came or went, or a new folder. The others stay as they are.
+            let first = state.is_empty(); let new: Vec<i64> = now.iter().filter(|f| !state.contains(f)).map(|f| f.0).collect(); state = now;
             let t = tx.clone();
-            w = notify::recommended_watcher(move |e: notify::Result<notify::Event>| if let Ok(e) = e { if e.kind.is_create() || e.kind.is_remove() || matches!(e.kind, notify::EventKind::Modify(notify::event::ModifyKind::Name(_))) { let _ = t.send(()); } }).ok();
+            w = notify::recommended_watcher(move |e: notify::Result<notify::Event>| if let Some(v) = touched(e) { let _ = t.send(v); }).ok();
             if let Some(w) = &mut w { for (_, p, on) in &state { if *on { if let Err(e) = w.watch(p.as_ref(), RecursiveMode::Recursive) { crate::note(&format!("watching {p}: {e}")); } } } }
-            if !first { let _ = cx.jobs.send(Job::Scan); }
+            if !first && !new.is_empty() { let _ = cx.jobs.send(Job::Folders(new)); }
         }
         let until = Instant::now() + Duration::from_secs(15);
         while Instant::now() < until {
-            if rx.recv_timeout(Duration::from_secs(1)).is_ok() { while rx.try_recv().is_ok() {} dirty = Some(Instant::now()); }
-            if dirty.is_some_and(|d| d.elapsed() > Duration::from_secs(4)) { dirty = None; let _ = cx.jobs.send(Job::Scan); }
+            if let Ok(p) = rx.recv_timeout(Duration::from_secs(1)) { for p in std::iter::once(p).chain(rx.try_iter()) { changed.add(&p, &state); } dirty = Some(Instant::now()); }
+            if dirty.is_some_and(|d| d.elapsed() > Duration::from_secs(4)) { dirty = None; let _ = cx.jobs.send(std::mem::take(&mut changed).job()); }
         }
     }
 }
@@ -233,6 +264,12 @@ mod tests {
         assert_eq!(look_for_update(&db, t, || Ok(Some("9.0.0".into()))), Some("9.0.0".into())); assert_eq!((look_for_update(&db, t + WEEK - 1, || panic!("too soon")), db.get("update_found")), (None, "9.0.0".into()));
         assert_eq!(look_for_update(&db, t + WEEK, || anyhow::bail!("no internet")), None); assert_eq!(look_for_update(&db, t + WEEK + 86400, || Ok(None)), None); assert_eq!(db.get("update_found"), "");
         drop(db); let _ = std::fs::remove_dir_all(d);
+    }
+    #[test] fn only_the_folder_that_changed_is_scanned() {
+        let state = [(1, r"F:\TV".to_string(), true), (2, r"F:\TV Anime\".into(), true), (3, r"G:\".into(), true), (4, r"F:\TV\Kids".into(), true)];
+        let of = |v: &[&str]| { let mut c = Changed::default(); for p in v { c.add(&[p.into()], &state); } match c.job() { Job::Folders(v) => v, _ => vec![] } };
+        assert_eq!(of(&[r"f:\tv\Show\a.mkv", r"F:\TV\Show\b.mkv"]), [1]); assert_eq!(of(&[r"F:\TV Anime\a.mkv", r"G:\b.mkv"]), [2, 3]); assert_eq!(of(&[r"F:\TV\Kids\a.mkv"]), [1, 4]); assert_eq!(of(&[r"F:\TVs\a.mkv"]), []);
+        assert_eq!(touched(Err(notify::Error::generic("lost count"))), Some(vec![])); let mut c = Changed::default(); c.add(&[], &state); assert!(matches!(c.job(), Job::Scan));
     }
     #[test] fn a_file_that_grows_is_left_alone() {
         let p = std::env::temp_dir().join(format!("vitrine-grows-{}.mkv", std::process::id())); std::fs::write(&p, "abc").unwrap(); assert!(growing(&p, 3));

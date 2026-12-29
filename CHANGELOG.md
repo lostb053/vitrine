@@ -27,6 +27,7 @@ What's new in each version, newest first. The text of a release is taken from he
 - Renaming, moving or deleting "Dune" no longer takes the subtitles of "Dune Part Two" along.
 - When a service doesn't answer or there's no internet, titles are tried again after a few minutes instead of a week. Vitrine also keeps to the pace each service allows.
 - Files that are still being copied or downloaded are read once they're complete, and one that couldn't be read gets more chances.
+- When something changes in one folder, only that folder is scanned again, so the other drives can sleep.
 - What you type in Settings is saved when you go to another page or close Vitrine. Player files ask whether to save.
 - A player file that isn't plain text is no longer shown as empty, and saving always goes to the file you opened.
 - Player files you never edited are always recognised, so they keep getting updates.

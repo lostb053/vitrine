@@ -65,10 +65,11 @@ fn walk(root: &str) -> (Vec<Seen>, bool) {
 /// Held while the library is compared with the disk, and while a moved title changes from one to the other.
 pub static COMPARING: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
-pub fn scan(db: &Db, only_tab: Option<i64>, mut progress: impl FnMut(&str)) -> Result<Report> {
+/// `only`: the folders to look through, or all of them.
+pub fn scan(db: &Db, only: Option<&[i64]>, mut progress: impl FnMut(&str)) -> Result<Report> {
     let _one = COMPARING.lock(); let mut rep = Report::default();
     let kinds: HashMap<i64, Kind> = db.tabs()?.into_iter().map(|t| (t.id, Kind::from_str(&t.kind))).collect();
-    let mut folders = db.folders(only_tab)?;
+    let mut folders = db.folders(None)?; if let Some(v) = only { folders.retain(|f| v.contains(&f.id)); }
     for f in &mut folders { locate(f); db.set_folder(f)?; if !f.online { rep.offline += 1; } }
     let online: Vec<_> = folders.into_iter().filter(|f| f.online).collect();
     progress("Looking through folders");
@@ -185,6 +186,15 @@ mod tests {
         std::fs::remove_file(d.join(r"lib\Show (2020)\Show - S01E01 - Uno.mkv")).unwrap();
         assert_eq!(scan(&db, None, |_| {}).unwrap().gone, 1); assert_eq!(db.entries(None).unwrap()[0].count, 1);
         drop(db); let _ = std::fs::remove_dir_all(d);
+    }
+    #[test] fn one_folder_leaves_the_others_alone() {
+        let (db, d, t) = setup("one"); let two = d.join("more"); std::fs::create_dir_all(&two).unwrap(); db.add_folder(t, two.to_str().unwrap(), 0, "").unwrap(); let id: Vec<i64> = db.folders(None).unwrap().iter().map(|f| f.id).collect();
+        put(&d, "Show - S01E01.mkv", "a"); std::fs::write(two.join("Show - S01E02.mkv"), "bb").unwrap();
+        assert_eq!(scan(&db, Some(&id[1..]), |_| {}).unwrap().new, 1); assert_eq!(scan(&db, Some(&id[..1]), |_| {}).unwrap().new, 1); let e = db.entries(None).unwrap()[0].id;
+        // What went from the folder that isn't looked at isn't noticed, and what moved between two that are is still the same file.
+        std::fs::rename(d.join(r"lib\Show - S01E01.mkv"), two.join("Show - S01E01.mkv")).unwrap(); assert_eq!(scan(&db, Some(&id), |_| {}).unwrap(), Report { moved: 1, ..Report::default() });
+        std::fs::remove_file(two.join("Show - S01E02.mkv")).unwrap(); assert_eq!(scan(&db, Some(&id[..1]), |_| {}).unwrap(), Report::default()); assert_eq!(db.files(e).unwrap().len(), 2);
+        assert_eq!(scan(&db, Some(&id[1..]), |_| {}).unwrap().gone, 1); drop(db); let _ = std::fs::remove_dir_all(d);
     }
     #[test] fn pool_merges_folders_and_films() {
         let (db, d, t) = setup("pool");
