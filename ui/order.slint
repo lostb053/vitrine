@@ -106,5 +106,5 @@ export component OrderRow inherits Rectangle {
     Timer { interval: 90ms; running: root.dragging && root.lean != 0; triggered => { root.lean = 0; } }
     Timer { interval: T.glide; running: root.landing; triggered => { root.landing = false; } }
     Data { y: 84px; width: 100%; height: 20px; overflow: elide; vertical-alignment: center; color: root.dragging ? T.ink : T.dim;
-        text: root.dragging ? root.where : ta.has-hover ? root.hint(ta.mouse-x - root.pan) : root.can-move ? "Drag a film or special to where you'd watch it. Play follows." : ""; }
+        text: root.dragging ? root.where : ta.has-hover ? root.hint(ta.mouse-x - root.pan) : root.can-move ? "Drag a movie or special to where you'd watch it. Play follows." : ""; }
 }

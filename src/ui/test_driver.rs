@@ -130,7 +130,12 @@ pub(super) fn drive_view(x: &App, g: &dyn Fn(usize) -> String, n: i32, l: &str) 
         "act0" => x.invoke_empty_act(),
         "play" => x.invoke_play(n),
         "play-shelf" => x.invoke_play_shelf(),
-        "season" => x.invoke_pick_season(n),
+        "season" => {
+            ui(|u| {
+                u.season = n;
+                u.show_info();
+            });
+        }
         "page" => x.set_page(g(1).into()),
         "settings" => {
             x.set_section(n);

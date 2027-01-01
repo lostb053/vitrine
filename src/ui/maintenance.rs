@@ -5,7 +5,7 @@ use super::*;
 #[derive(Clone, Copy)]
 pub enum Goal {
     File(i32),
-    Section(i32),
+    Section(Section),
     Back,
     Close,
 }
@@ -59,13 +59,13 @@ impl Ui {
     }
     pub(super) fn unsaved(&self) -> bool {
         self.app.get_page() == "settings"
-            && self.app.get_section() == 8
+            && self.at_section(Section::PlayerFiles)
             && self.app.get_body_dirty()
     }
     pub(super) fn go(&mut self, to: Goal) {
         match to {
             Goal::File(i) => self.load_file(i),
-            Goal::Section(i) => self.section(i),
+            Goal::Section(s) => self.section(s),
             Goal::Back => {
                 let p = self.app.get_before();
                 self.app.set_page(p);
@@ -186,9 +186,9 @@ impl Ui {
                 if u.maintenance.mpv != v || u.maintenance.open != open {
                     u.maintenance.mpv = v;
                     u.maintenance.open = open;
-                    if u.app.get_page() == "settings" && u.app.get_section() == 9 {
+                    if u.app.get_page() == "settings" && u.at_section(Section::Updates) {
                         u.save_draft();
-                        u.show_section(9);
+                        u.show_section(Section::Updates);
                     }
                 }
             });
@@ -230,7 +230,7 @@ impl Ui {
             )
         });
         self.maintenance.open = left;
-        self.section(9);
+        self.section(Section::Updates);
     }
 
     // ---- posters
@@ -466,7 +466,7 @@ pub(super) fn wire(app: &App) {
     app.on_pick_section(|i| {
         ui(|u| {
             if i != u.app.get_section() {
-                u.leave(Goal::Section(i));
+                u.leave(Goal::Section(Section::at(i)));
             }
         });
     });

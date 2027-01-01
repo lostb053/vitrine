@@ -106,7 +106,7 @@ impl File {
             }
             Some(s) if self.first > 0 => format!("S{s} E{}", self.first),
             _ => if self.kind == "movie" {
-                "Film"
+                "Movie"
             } else {
                 "Video"
             }
@@ -533,7 +533,11 @@ mod tests {
             (w.spaces.len(), w.more.iter().sum::<usize>()),
             (MOST, 20 - MOST)
         );
-        assert!(w.spaces.iter().all(|s| s.came && s.parts[0].code == "Film"));
+        assert!(
+            w.spaces
+                .iter()
+                .all(|s| s.came && s.parts[0].code == "Movie")
+        );
         drop(db);
         let _ = std::fs::remove_dir_all(d);
     }

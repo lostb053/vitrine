@@ -487,7 +487,7 @@ fn loose_card(f: &MediaFile, show: &str, skip: bool, base: OrderPiece) -> OrderP
         kind: if film { 1 } else { 2 },
         film,
         name: if film {
-            "Film".into()
+            "Movie".into()
         } else {
             player::label(f).into()
         },

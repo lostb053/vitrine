@@ -5,19 +5,45 @@ use crate::online::meta;
 use crate::system::update;
 use slint::{ModelRc, SharedString, VecModel};
 
-pub const SECTIONS: &[&str] = &[
-    "Shelves",
-    "Library",
-    "Look",
-    "Playback",
-    "Video",
-    "Audio",
-    "Subtitles",
-    "Sonarr and Radarr",
-    "Player files",
-    "Updates and backup",
-    "About",
-];
+/// The pages of the settings, in the order they are listed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Section {
+    Shelves,
+    Library,
+    Look,
+    Playback,
+    Video,
+    Audio,
+    Subtitles,
+    Services,
+    PlayerFiles,
+    Updates,
+    About,
+}
+impl Section {
+    /// `ui/pages.slint` draws "Shelves", "Player files" and "About" in its own way and knows them by these names.
+    pub const ALL: [(Self, &str); 11] = [
+        (Self::Shelves, "Shelves"),
+        (Self::Library, "Library"),
+        (Self::Look, "Look"),
+        (Self::Playback, "Playback"),
+        (Self::Video, "Video"),
+        (Self::Audio, "Audio"),
+        (Self::Subtitles, "Subtitles"),
+        (Self::Services, "Sonarr and Radarr"),
+        (Self::PlayerFiles, "Player files"),
+        (Self::Updates, "Updates and backup"),
+        (Self::About, "About"),
+    ];
+    /// The section at this place in the list. Anything else is the first one.
+    pub fn at(i: i32) -> Self {
+        let i = usize::try_from(i).unwrap_or(0);
+        Self::ALL.get(i).map_or(Self::Shelves, |s| s.0)
+    }
+    pub fn index(self) -> i32 {
+        Self::ALL.iter().position(|s| s.0 == self).unwrap_or(0) as i32
+    }
+}
 
 fn row(k: &str, label: &str, help: &str, kind: &str, value: String, unit: &str) -> crate::Setting {
     crate::Setting {
@@ -55,14 +81,62 @@ fn choice(
 
 /// Address and key of every Sonarr and Radarr. Those after the first also have a name, and can be removed.
 fn arr_rows(db: &Db) -> Vec<crate::Setting> {
-    arr::ids(db).iter().flat_map(|id| {
-        let (n, k) = (arr::name(db, id), |x: &str| format!("{id}_{x}")); let app = arr::usual_name(&id[..6]); let port = if app == "Sonarr" { "8989" } else { "7878" }; let more = id.len() > 6; let mut v = vec![];
-        if more { v.push(row(&k("name"), &format!("{}, name", arr::usual_name(id)), "Shown wherever Vitrine mentions it.", "text", db.get(&k("name")), &arr::usual_name(id))); }
-        let risky = if arr::exposed(&db.get(&k("url"))) { "This address isn't encrypted and seems to be outside your home, so the key can be read on the way. Use one that starts with https:// if there is one. It's fine if you reach it through a VPN." } else { "" };
-        v.push(row(&k("url"), &format!("{n} address"), risky, "text", db.get(&k("url")), &format!("http://localhost:{port}"))); v.push(row(&k("key"), &format!("{n} key"), &format!("In {app}: Settings, General, API Key."), "secret", db.get(&k("key")), "Paste it here"));
-        if more { v.push(row(&format!("arr-remove {id}"), &format!("Remove {n}"), "", "button", String::default(), "Remove")); }
-        v
-    }).collect()
+    arr::ids(db).iter().flat_map(|id| one_arr(db, id)).collect()
+}
+fn one_arr(db: &Db, id: &str) -> Vec<crate::Setting> {
+    let name = arr::name(db, id);
+    let usual = arr::usual_name(id);
+    let app = arr::usual_name(&id[..6]);
+    let port = if app == "Sonarr" { "8989" } else { "7878" };
+    let more = id.len() > 6;
+    let (k_name, k_url, k_key) = (
+        format!("{id}_name"),
+        format!("{id}_url"),
+        format!("{id}_key"),
+    );
+    let mut v = vec![];
+    if more {
+        v.push(row(
+            &k_name,
+            &format!("{usual}, name"),
+            "Shown wherever Vitrine mentions it.",
+            "text",
+            db.get(&k_name),
+            &usual,
+        ));
+    }
+    let risky = if arr::exposed(&db.get(&k_url)) {
+        "This address isn't encrypted and seems to be outside your home, so the key can be read on the way. Use one that starts with https:// if there is one. It's fine if you reach it through a VPN."
+    } else {
+        ""
+    };
+    v.push(row(
+        &k_url,
+        &format!("{name} address"),
+        risky,
+        "text",
+        db.get(&k_url),
+        &format!("http://localhost:{port}"),
+    ));
+    v.push(row(
+        &k_key,
+        &format!("{name} key"),
+        &format!("In {app}: Settings, General, API Key."),
+        "secret",
+        db.get(&k_key),
+        "Paste it here",
+    ));
+    if more {
+        v.push(row(
+            &format!("arr-remove {id}"),
+            &format!("Remove {name}"),
+            "",
+            "button",
+            String::default(),
+            "Remove",
+        ));
+    }
+    v
 }
 fn order(db: &Db) -> crate::Setting {
     let o = meta::order(db);
@@ -96,7 +170,7 @@ pub fn range(k: &str) -> Option<(f64, f64)> {
 /// `lacks`: what the screen can't do, as (it only has one rate, it doesn't have HDR). `open`: backups that still hold readable keys. `held`: player files that are older than Vitrine's, because the person edited them.
 pub fn rows(
     db: &Db,
-    section: i32,
+    section: Section,
     mpv: &str,
     lacks: (bool, bool),
     held: &str,
@@ -114,8 +188,8 @@ pub fn rows(
     let num = |k: &str, l: &str, h: &str, u: &str| row(k, l, h, "number", g(k), u);
     let sec = |k: &str, l: &str, h: &str| row(k, l, h, "secret", g(k), "Paste it here");
     let btn = |k: &str, l: &str, h: &str, b: &str| row(k, l, h, "button", String::default(), b);
-    match SECTIONS.get(section as usize).copied().unwrap_or("") {
-        "Library" => vec![
+    match section {
+        Section::Library => vec![
             sec(
                 "tmdb_key",
                 "TMDB key",
@@ -140,7 +214,7 @@ pub fn rows(
                 "Automatic",
             ),
         ],
-        "Look" => vec![
+        Section::Look => vec![
             tog(
                 "fullscreen",
                 "Full screen",
@@ -155,7 +229,7 @@ pub fn rows(
             ),
             tog(
                 "glow",
-                "Poster light",
+                "Glow behind posters",
                 "The room takes on the colours of the poster you're on.",
             ),
             tog(
@@ -169,7 +243,7 @@ pub fn rows(
                 "Plots of episodes you haven't watched stay hidden.",
             ),
         ],
-        "Playback" => vec![
+        Section::Playback => vec![
             tog(
                 "autoplay",
                 "Continue to the next episode",
@@ -184,7 +258,7 @@ pub fn rows(
             tog(
                 "stings",
                 "Scenes in the credits",
-                "Says so near the end of a film that has one. Needs a TMDB key.",
+                "Says so near the end of a movie that has one. Needs a TMDB key.",
             ),
             num(
                 "threshold",
@@ -206,7 +280,7 @@ pub fn rows(
                 "Lands on the exact moment, a little slower on large files.",
             ),
         ],
-        "Video" => vec![
+        Section::Video => vec![
             choice(
                 "mpv.quality",
                 "Quality",
@@ -233,16 +307,16 @@ pub fn rows(
             ),
             tog(
                 "screen_rate",
-                "Match the screen to the film",
+                "Match the screen to the movie",
                 if lacks.0 {
                     "This screen only has one refresh rate, so nothing changes on it."
                 } else {
-                    "In full screen, the refresh rate changes to one the film's frames fit into. The screen goes black for a moment, and goes back when you're done."
+                    "In full screen, the refresh rate changes to one the movie's frames fit into. The screen goes black for a moment, and goes back when you're done."
                 },
             ),
             tog(
                 "screen_hdr",
-                "Turn on HDR for HDR films",
+                "Turn on HDR for HDR movies",
                 if lacks.1 {
                     "This screen doesn't have HDR, so nothing changes on it."
                 } else {
@@ -250,7 +324,7 @@ pub fn rows(
                 },
             ),
         ],
-        "Audio" => vec![
+        Section::Audio => vec![
             txt(
                 "mpv.alang",
                 "Preferred languages",
@@ -264,7 +338,7 @@ pub fn rows(
             ),
             num("mpv.volmax", "Loudest volume", "", "percent"),
         ],
-        "Subtitles" => vec![
+        Section::Subtitles => vec![
             tog("mpv.subson", "Show subtitles", ""),
             txt(
                 "mpv.slang",
@@ -289,33 +363,53 @@ pub fn rows(
             ),
             tog(
                 "lines",
-                "Keep the lines",
+                "Keep subtitle lines for Find a line",
                 "So you can find something that was said in what you've watched. Kept on this PC only. Subtitles that are pictures can't be searched.",
             ),
             btn(
                 "lines-all",
-                "Lines from before",
+                "Read what you've already watched",
                 "Reads the subtitles of everything you've watched so far. It works through whole files, so this can take hours. It waits while you watch.",
                 "Read them",
             ),
             btn(
                 "lines-clear",
-                "Clear the lines",
+                "Clear subtitle lines",
                 "Removes all lines kept so far.",
                 "Clear",
             ),
         ],
-        "Sonarr and Radarr" => {
+        Section::Services => {
             let mut v = arr_rows(db);
             v.extend([
-            btn("arr-add sonarr", "One more Sonarr", "If you run several, such as one for anime. Each title remembers which one manages it.", "Add Sonarr"), btn("arr-add radarr", "One more Radarr", "", "Add Radarr"),
-            btn("arr-detect", "Keys on this PC", "Reads both keys from Sonarr's and Radarr's own settings files.", "Find keys"),
-            btn("arr-test", "Connection", "Titles they manage are matched exactly.", "Test"),
-            tog("arr_delete", "Also remove titles there when I delete them", "This only sets the starting position of the switch in the delete window."),
-        ]);
+                btn(
+                    "arr-add sonarr",
+                    "Another Sonarr",
+                    "If you run several, such as one for anime. Each title remembers which one manages it.",
+                    "Add Sonarr",
+                ),
+                btn("arr-add radarr", "Another Radarr", "", "Add Radarr"),
+                btn(
+                    "arr-detect",
+                    "Saved API keys",
+                    "Reads both keys from Sonarr's and Radarr's own settings files on this PC.",
+                    "Find keys",
+                ),
+                btn(
+                    "arr-test",
+                    "Connection",
+                    "Titles they manage are matched exactly.",
+                    "Test",
+                ),
+                tog(
+                    "arr_delete",
+                    "Also remove titles there when I delete them",
+                    "This only sets the starting position of the switch in the delete window.",
+                ),
+            ]);
             v
         }
-        "Updates and backup" => {
+        Section::Updates => {
             let mut v = vec![
                 btn(
                     "mpv-update",
@@ -384,11 +478,26 @@ pub fn rows(
                 ),
             ];
             if open > 0 {
-                v.insert(v.len() - 1, btn("open-backups", "Old backups with readable keys", &format!("{} from before Vitrine encrypted your TMDB, Sonarr and Radarr keys. Anyone who gets hold of {} can read them.", if open == 1 { "One backup is".to_string() } else { format!("{open} backups are") }, if open == 1 { "it" } else { "one" }), if open == 1 { "Remove it" } else { "Remove them" }));
+                let (count, which, act) = if open == 1 {
+                    ("One backup is".to_string(), "it", "Remove it")
+                } else {
+                    (format!("{open} backups are"), "one", "Remove them")
+                };
+                v.insert(
+                    v.len() - 1,
+                    btn(
+                        "open-backups",
+                        "Old backups with readable keys",
+                        &format!(
+                            "{count} from before Vitrine encrypted your TMDB, Sonarr and Radarr keys. Anyone who gets hold of {which} can read them."
+                        ),
+                        act,
+                    ),
+                );
             }
             v
         }
-        "About" => vec![
+        Section::About => vec![
             btn(
                 "web https://github.com/lostb053/vitrine",
                 &format!("Vitrine {}", env!("CARGO_PKG_VERSION")),
@@ -438,6 +547,22 @@ pub fn rows(
                 "Open AniList",
             ),
         ],
-        _ => vec![],
+        Section::Shelves | Section::PlayerFiles => vec![],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn every_section_finds_its_place() {
+        for (i, (s, _)) in Section::ALL.iter().enumerate() {
+            assert_eq!((s.index(), Section::at(i as i32)), (i as i32, *s));
+        }
+        let page = include_str!("../../ui/pages.slint");
+        for s in [Section::Shelves, Section::PlayerFiles, Section::About] {
+            let name = Section::ALL[s.index() as usize].1;
+            assert!(page.contains(&format!("== \"{name}\"")), "{name}");
+        }
     }
 }

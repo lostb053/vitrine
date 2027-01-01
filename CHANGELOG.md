@@ -2,6 +2,21 @@
 
 What's new in each version, newest first. The text of a release is taken from here.
 
+## 1.8.24
+
+**Changed**
+- One name for each thing. Films are movies everywhere, a drive is connected or not connected, "Show in folder" does the same for titles and files, and "Player files" are no longer also called config.
+- Clearer names in Settings: "Glow behind posters", "Keep subtitle lines for Find a line", "Another Sonarr" and "Saved API keys".
+- The time you have and "Pick for me" are one group above the shelf.
+- "Delete season" is red, and further away from "Mark season watched".
+
+**Fixed**
+- Messages that sent you to parts of Settings that don't exist now give the right name.
+- The arrows that move a shelf in Settings stay inside their card when the window is small.
+- The empty Activity page no longer leaves out most of what it lists.
+
+Inside, the code is now formatted in the usual way, sorted into folders, and rid of a few unused parts.
+
 ## 1.8.0
 
 **New**

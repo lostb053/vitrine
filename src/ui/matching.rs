@@ -96,7 +96,7 @@ impl Ui {
                     provider: format!(
                         "{} {}",
                         c.provider,
-                        if c.kind == "movie" { "film" } else { "show" }
+                        if c.kind == "movie" { "movie" } else { "show" }
                     )
                     .into(),
                     plot: c.plot.replace('\n', " ").into(),
@@ -158,7 +158,7 @@ impl Ui {
                         u.lit = id;
                     }
                     u.say(&if n == 0 {
-                        "Match saved. New files like it will be recognized.".to_string()
+                        "Match saved. New files like it will be recognised.".to_string()
                     } else {
                         format!(
                             "Match saved. {} joined the title. You can undo that in Activity.",

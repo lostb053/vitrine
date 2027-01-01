@@ -7,16 +7,16 @@ pub(super) fn play_label(next: &up_next::Next, begun: bool, show: bool) -> Strin
         Some(n) if next.gap.is_some() => format!(
             "Skip to {}",
             if n.kind == "movie" {
-                "the film".into()
+                "the movie".into()
             } else {
                 player::label(n)
             }
         ),
         Some(n) if n.kind == "movie" && show => {
             if n.position > 5.0 {
-                "Resume the film".into()
+                "Resume the movie".into()
             } else {
-                "Continue with the film".into()
+                "Continue with the movie".into()
             }
         }
         None => match &next.gap {
@@ -241,12 +241,6 @@ pub(super) fn wire_info(app: &App) {
     app.on_play_start(|| {
         ui(|u| u.play(None, true));
     });
-    app.on_pick_season(|s| {
-        ui(|u| {
-            u.season = s;
-            u.show_info();
-        });
-    });
     app.on_toggle_file(|i, w| {
         ui(|u| {
             if let Ok(Some(f)) = u.db().file(i as i64) {
@@ -446,9 +440,7 @@ impl Ui {
             title: e.title.as_str().into(),
             meta: facts(&e).into(),
             plot: e.plot.as_str().into(),
-            genres: e.genres.as_str().into(),
             people: e.people.as_str().into(),
-            source: e.provider.as_str().into(),
             size: size(e.size).into(),
             runtime: time(e.duration).into(),
             count: contents.into(),

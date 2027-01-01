@@ -100,7 +100,7 @@ export component InfoView inherits Rectangle {
     in property <[FileInfo]> ribbon;
     in property <int> season;
     in property <bool> deep; in property <[Spec]> specs; in property <[PathLine]> paths; callback deepen(); callback show-file(int);
-    callback back(); callback play(int); callback play-start(); callback pick-season(int); callback toggle(int, bool); callback toggle-season(int, bool); callback toggle-all(bool);
+    callback back(); callback play(int); callback play-start(); callback toggle(int, bool); callback toggle-season(int, bool); callback toggle-all(bool);
     callback fix(); callback poster(); callback enlarge(); callback reveal(); callback rename(int); callback remove-file(int); callback remove-season(int); callback remove-entry();
     in property <[OrderPiece]> order; in property <OrderPiece> order-held; in property <length> order-width; in property <int> order-cursor; in property <length> order-cursor-x; in property <bool> order-moves; in property <string> order-where;
     pure callback order-hint(length) -> string;
@@ -154,7 +154,7 @@ export component InfoView inherits Rectangle {
                     if root.info.plot != "": Text { text: root.info.plot; wrap: word-wrap; font-family: T.text; font-size: 15px; color: T.ink; }
                     if root.info.people != "": Text { text: "With " + root.info.people; wrap: word-wrap; font-family: T.text; font-size: 13px; color: T.dim; }
                     HorizontalLayout { alignment: start; spacing: 0px; padding-left: -10px;
-                        Quiet { text: "Fix match"; clicked => { root.fix(); } } Quiet { text: "Change poster"; clicked => { root.poster(); } } Quiet { text: "Open folder"; clicked => { root.reveal(); } } Quiet { text: "Delete"; danger: true; clicked => { root.remove-entry(); } } }
+                        Quiet { text: "Fix match"; clicked => { root.fix(); } } Quiet { text: "Change poster"; clicked => { root.poster(); } } Quiet { text: "Show in folder"; clicked => { root.reveal(); } } Quiet { text: "Delete"; danger: true; clicked => { root.remove-entry(); } } }
                 }
                 Rectangle { horizontal-stretch: 1; }
             }
@@ -184,7 +184,8 @@ export component InfoView inherits Rectangle {
                 HorizontalLayout { height: 20px; hint := Data { text: ""; horizontal-stretch: 1; overflow: elide; } 
                     for s in root.seasons: HorizontalLayout { if s.number == root.season: HorizontalLayout { spacing: 16px; Data { text: s.runtime; } Data { text: s.size; }
                         sa := TouchArea { width: 164px; mouse-cursor: pointer; clicked => { root.toggle-season(s.number, s.watched < s.total); } Data { text: s.watched < s.total ? "Mark season watched" : "Mark season unwatched"; color: sa.has-hover ? T.ink : T.dim; } }
-                        sd := TouchArea { width: 96px; mouse-cursor: pointer; clicked => { root.remove-season(s.number); } Data { text: "Delete season"; color: sd.has-hover ? T.danger : T.dim; } } } } }
+                        Rectangle { width: 14px; }
+                        sd := TouchArea { width: 96px; mouse-cursor: pointer; clicked => { root.remove-season(s.number); } Data { text: "Delete season"; color: sd.has-hover ? T.danger : T.danger.with-alpha(0.8); } } } } }
                 VerticalLayout { spacing: 2px; for e[i] in root.ribbon: Episode { f: e; tint: root.info.color; chosen: root.lit-row == i; seen(y, h) => { root.lit-row = i; root.show(y, h); } step(d) => { root.step(i, d); } menu(x, y) => { root.file-menu(e.id, x, y); } play => { root.play(e.id); } toggle => { root.toggle(e.id, !e.watched); } rename => { root.rename(e.id); } remove => { root.remove-file(e.id); } order(x, y) => { root.order-menu(e.id, x, y); } } }
             }
             if root.films.length > 0: VerticalLayout { spacing: 10px;

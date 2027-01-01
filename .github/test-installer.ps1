@@ -91,7 +91,7 @@ Invoke-Quietly $Last
 $old = Open-Vitrine
 Start-Sleep 5
 Add-Content "$data\mpv-config\mpv.conf" '# kept by the installer test'
-# The arguments are those of app_update in src/update.rs. The installer closes the old Vitrine and opens the new one.
+# The arguments are those of app_update in src/system/update.rs. The installer closes the old Vitrine and opens the new one.
 Invoke-Quietly $Setup '/SILENT', '/CLOSEAPPLICATIONS', '/UPDATE=1'
 Assert-Updated $old
 $new = $null

@@ -1,5 +1,5 @@
 export struct Card { id: int, title: string, year: string, sub: string, poster: image, ready: bool, color: color, spine: length, offline: bool, drive: string, left: int, watched: float, done: bool, picked: bool, selected: bool, review: bool }
-export struct Shelf { cards: [Card], from: int }
+export struct Shelf { cards: [Card] }
 export struct TabInfo { id: int, name: string, kind: int }
 export struct FolderInfo { id: int, path: string, label: string, online: bool }
 export struct TabEdit { id: int, name: string, kind: int, folders: [FolderInfo] }
@@ -7,7 +7,7 @@ export struct MenuItem { key: string, label: string, danger: bool }
 export struct SpecLine { main: string, note: string }
 export struct Spec { heading: string, tight: bool, lines: [SpecLine] }
 export struct PathLine { id: int, head: bool, code: string, text: string, size: string, full: string, offline: bool }
-export struct Info { id: int, title: string, meta: string, plot: string, genres: string, people: string, source: string, size: string, runtime: string, count: string, video: string, audio: string, subs: string, drive: string,
+export struct Info { id: int, title: string, meta: string, plot: string, people: string, size: string, runtime: string, count: string, video: string, audio: string, subs: string, drive: string,
     poster: image, backdrop: image, has-backdrop: bool, glow: image, color: color, play: string, offline: bool, watched-all: bool, matched: string, gap: string, note: string, stuck: bool }
 export struct SeasonInfo { name: string, number: int, watched: int, total: int, runtime: string, size: string }
 export struct FileInfo { id: int, code: string, title: string, plot: string, detail: string, runtime: string, size: string, weight: float, progress: float, watched: bool, offline: bool, now: bool, season: int, loose: bool }

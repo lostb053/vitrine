@@ -25,25 +25,28 @@ GitHub Actions runs the same steps on every pull request. To publish a release, 
 
 | Path | Contents |
 | --- | --- |
-| `src/parse.rs` | Reads titles, seasons and episodes from file names |
-| `src/scan.rs`, `src/worker.rs`, `src/hands.rs` | Indexing, change detection, background work, and how much of it runs at once |
-| `src/names.rs` | Learns names from matches made by hand |
-| `src/web.rs`, `src/meta.rs`, `src/arr.rs`, `src/lists.rs` | Online lookups, posters and episode lists |
-| `src/player.rs`, `src/mpv.rs`, `src/track.rs` | Playback, mpv control, watch tracking |
-| `src/scenes.rs`, `src/stings.rs`, `src/screen.rs` | Saved scenes, scenes in the credits, refresh rate and HDR |
-| `src/week.rs`, `src/lines.rs` | This week, and searching subtitles |
-| `src/history.rs` | What was watched, kept by episode |
-| `src/order.rs`, `src/next.rs`, `src/run.rs` | Watching order, what comes next, and where a shelf was left |
-| `src/moving.rs`, `src/disks.rs` | Moving titles between drives |
-| `src/ops.rs` | Delete, rename and undo |
-| `src/update.rs`, `src/changelog.rs` | Updates of mpv and Vitrine, what's new in each version, and the privacy policy |
-| `src/secret.rs` | Encrypts the API keys |
-| `ui/` | Interface, written in Slint |
+| `src/main.rs` | Start, error log, and the one window at a time |
+| `src/library/` | What is on the shelves |
+| &nbsp;&nbsp;`db`, `history` | The database, and what was watched, kept by episode |
+| &nbsp;&nbsp;`scan`, `parse`, `names` | Finding changes on disk, reading file names, and learning names from matches made by hand |
+| &nbsp;&nbsp;`order`, `up_next`, `shelf_position`, `week` | Watching order, what comes next, where a shelf was left, and This week |
+| &nbsp;&nbsp;`lines` | Searching subtitles, for Find a line |
+| &nbsp;&nbsp;`ops`, `moving`, `disks` | Delete, rename and undo, and moving titles between drives |
+| `src/online/` | What is looked up online |
+| &nbsp;&nbsp;`web`, `meta`, `arr`, `lists` | Asking the services, details and posters, Sonarr and Radarr, and episode lists |
+| &nbsp;&nbsp;`credits_scenes`, `changelog` | Scenes in the credits, what's new in each version, and the privacy policy |
+| `src/player.rs`, `src/player/` | Playback, mpv control, watch tracking, saved scenes, ffprobe, refresh rate and HDR |
+| `src/system/` | Windows itself |
+| &nbsp;&nbsp;`win`, `secret` | The window and the video in it, and encrypting the API keys |
+| &nbsp;&nbsp;`worker`, `job_limits` | Background work, and how much of it runs at once |
+| &nbsp;&nbsp;`update` | Updates of mpv and Vitrine, and the player files |
+| `src/ui.rs`, `src/ui/` | Connects the pages to the rest, with a file for each page or part of one |
+| `ui/` | The pages themselves, in Slint. `app.slint` holds them together and `kit.slint` has the buttons and colours |
 | `assets/mpv/` | Default player config and overlay |
 
 ## Good to know
 
-After changing a file in `assets/mpv`, add its checksum to `SHIPPED` in `src/update.rs`, so that later versions recognise it. A test prints the line.
+After changing a file in `assets/mpv`, add its checksum to `SHIPPED` in `src/system/update.rs`, so that later versions recognise it. A test prints the line.
 
 After changing dependencies, bring the third-party licence list up to date. The tests fail if it is behind.
 

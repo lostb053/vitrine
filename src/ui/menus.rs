@@ -219,7 +219,7 @@ impl Ui {
                     self.back_item(e.id)
                         .unwrap_or_else(|| item("moves", "Move to another drive")),
                 );
-                v.push(item("reveal", "Open folder"));
+                v.push(item("reveal", "Show in folder"));
                 v.push(item("delete", "Delete"));
             }
             v

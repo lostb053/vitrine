@@ -228,7 +228,7 @@ pub fn scan(db: &Db, only: Option<&[i64]>, mut progress: impl FnMut(&str)) -> Re
         let (ids, rels): (Vec<i64>, Vec<String>) = files.into_iter().unzip();
         let n = ids.len();
         db.log(
-            "Recognized",
+            "Recognised",
             &format!("{n} new file{} as {title}", if n == 1 { "" } else { "s" }),
             &rels.join("\n"),
             0,

@@ -117,7 +117,12 @@ impl Ui {
                 label: format!("{text}, {title}, {place}, {time}").into(),
                 title: title.into(),
                 place: place.into(),
-                time: if f.online { time } else { "Unplugged".into() }.into(),
+                time: if f.online {
+                    time
+                } else {
+                    "Not connected".into()
+                }
+                .into(),
                 before: h.before.as_str().into(),
                 after: h.after.as_str().into(),
                 words: w.clone().into(),

@@ -275,7 +275,7 @@ fn gather(
 ) -> Result<()> {
     let root = PathBuf::from(&f.path);
     if !f.online || !root.is_dir() {
-        bail!("{} isn't plugged in.", p.from_name);
+        bail!("{} isn't connected.", p.from_name);
     }
     let t = target(folders, f, p)?;
     let into = t.path.clone();
@@ -382,7 +382,7 @@ fn target(folders: &[Folder], f: &Folder, p: &Plan) -> Result<Target> {
     let any = there
         .iter()
         .find(|x| Path::new(&x.path).is_dir())
-        .ok_or_else(|| anyhow!("{} isn't plugged in.", p.to_name))?;
+        .ok_or_else(|| anyhow!("{} isn't connected.", p.to_name))?;
     let own: Vec<&&Folder> = there
         .iter()
         .filter(|x| x.tab_id == f.tab_id && Path::new(&x.path).is_dir())
@@ -400,7 +400,7 @@ fn target(folders: &[Folder], f: &Folder, p: &Plan) -> Result<Target> {
         });
     }
     let root = disks::of(&any.path)
-        .ok_or_else(|| anyhow!("{} isn't plugged in.", p.to_name))?
+        .ok_or_else(|| anyhow!("{} isn't connected.", p.to_name))?
         .root;
     let name = last(&f.path).unwrap_or_else(|| "Vitrine".into());
     for n in [name.clone(), format!("{name} (Vitrine)")] {
@@ -421,7 +421,7 @@ fn target(folders: &[Folder], f: &Folder, p: &Plan) -> Result<Target> {
         });
     }
     bail!(
-        "This shelf has no folder on {}. Add one in Settings, Library first.",
+        "This shelf has no folder on {}. Add one in Settings, Shelves first.",
         p.to_name
     )
 }
@@ -473,7 +473,7 @@ fn check(p: &Plan, free: impl Fn(&disks::Disk) -> i64) -> Result<()> {
             );
         }
     }
-    let d = target_drive(p).ok_or_else(|| anyhow!("{} isn't plugged in.", p.to_name))?;
+    let d = target_drive(p).ok_or_else(|| anyhow!("{} isn't connected.", p.to_name))?;
     let need = p.bytes() + spare(&d.letter);
     let free = free(&d);
     if free < need {
@@ -1096,7 +1096,7 @@ fn finish(db: &Db, id: i64, p: &Plan) -> Result<Left> {
                 };
             if away {
                 left.push(i.clone());
-                why = "a drive isn't plugged in".into();
+                why = "a drive isn't connected".into();
             }
             continue;
         }

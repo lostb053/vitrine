@@ -964,7 +964,7 @@ mod tests {
         let log = db.logs(1).unwrap().remove(0);
         assert_eq!(
             (log.kind.as_str(), log.summary.as_str()),
-            ("Recognized", "1 new file as The Star Inn")
+            ("Recognised", "1 new file as The Star Inn")
         );
         // Undone, the file has its own card, and the name is forgotten.
         crate::library::ops::undo(&db, log.id).unwrap();

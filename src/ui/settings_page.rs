@@ -118,8 +118,13 @@ pub(super) fn wire_settings(app: &App) {
     app.on_open_settings(|| {
         ui(|u| {
             u.page("settings");
-            let s = u.app.get_section();
-            u.section(s);
+            u.same_section();
+        });
+    });
+    app.on_add_key(|| {
+        ui(|u| {
+            u.page("settings");
+            u.section(Section::Library);
         });
     });
     app.on_change(|k, v| {
@@ -146,11 +151,43 @@ pub(super) fn wire_settings(app: &App) {
             u.changed();
         });
     });
-    app.on_remove_tab(|i| { ui(|u| { let n = u.tabs.iter().find(|t| t.id == i as i64).map(|t| t.name.clone()).unwrap_or_default(); u.ask("confirm", &format!("Remove the {n} shelf?"), "Your files stay where they are. If you add them again, Vitrine still knows what you've watched.", "", "Remove shelf", Pending::Tab(i as i64)); }); });
+    app.on_remove_tab(|i| {
+        ui(|u| u.ask_drop_tab(i64::from(i)));
+    });
     app.on_add_folder(|i| {
         ui(|u| u.add_folders(i64::from(i)));
     });
-    app.on_remove_folder(|i| { ui(|u| { let n = u.db().folders(None).unwrap_or_default().into_iter().find(|f| f.id == i as i64).map(|f| f.path).unwrap_or_default(); u.ask("confirm", "Remove this folder from the shelf?", &format!("{n} and its files stay on the drive. If you add it again, Vitrine still knows what you've watched."), "", "Remove folder", Pending::Folder(i as i64)); }); });
+    app.on_remove_folder(|i| {
+        ui(|u| u.ask_drop_folder(i64::from(i)));
+    });
+}
+
+/// Lets the person pick a backup file, and asks before it replaces anything.
+fn choose_backup(dir: std::path::PathBuf) {
+    std::thread::spawn(move || {
+        let Some(f) = rfd::FileDialog::new()
+            .set_directory(dir)
+            .add_filter("Vitrine backup", &["db"])
+            .pick_file()
+        else {
+            return;
+        };
+        let name = f.file_name().unwrap_or_default();
+        let text = format!(
+            "{} replaces the current library, watch history and settings. Today's state is backed up first.",
+            name.to_string_lossy()
+        );
+        later(move |u| {
+            u.ask(
+                "confirm",
+                "Restore this backup?",
+                &text,
+                "",
+                "Restore",
+                Pending::Restore(f.clone()),
+            );
+        });
+    });
 }
 
 pub(super) const NEW_SHELF: &str = "New shelf";
@@ -159,46 +196,53 @@ pub(super) const KINDS: [&str; 5] = ["movies", "shows", "anime", "mixed", "plain
 
 impl Ui {
     /// What this screen can't do, for the page about video.
-    pub(super) fn lacks(&self, section: i32) -> (bool, bool) {
-        if section != 4 {
+    pub(super) fn lacks(&self, section: Section) -> (bool, bool) {
+        if section != Section::Video {
             return (false, false);
         }
         win::slint_hwnd(self.app.window())
             .and_then(screen::here)
             .map_or((false, false), |s| screen::lacks(&s))
     }
-    pub(super) fn section(&mut self, i: i32) {
-        self.app.set_section(i);
-        self.show_section(i);
-        if i == 0 {
+    pub(super) fn at_section(&self, s: Section) -> bool {
+        Section::at(self.app.get_section()) == s
+    }
+    /// Draws the open section again.
+    pub(super) fn same_section(&mut self) {
+        self.section(Section::at(self.app.get_section()));
+    }
+    pub(super) fn section(&mut self, s: Section) {
+        self.app.set_section(s.index());
+        self.show_section(s);
+        if s == Section::Shelves {
             self.tab_edits();
         }
-        if i == 8 {
+        if s == Section::PlayerFiles {
             self.reload_file();
         }
     }
-    pub(super) fn section_rows(&mut self, i: i32) -> Vec<Setting> {
-        let v = if i == 9 {
+    pub(super) fn section_rows(&mut self, s: Section) -> Vec<Setting> {
+        let v = if s == Section::Updates {
             self.mpv_version()
         } else {
             String::default()
         };
-        let held = if i == 9 {
+        let held = if s == Section::Updates {
             update::held(&self.db(), &self.cx.paths).join(", ")
         } else {
             String::default()
         };
         settings::rows(
             &self.db(),
-            i,
+            s,
             &v,
-            self.lacks(i),
+            self.lacks(s),
             &held,
             self.maintenance.open.len(),
         )
     }
-    pub(super) fn show_section(&mut self, i: i32) {
-        let r = self.section_rows(i);
+    pub(super) fn show_section(&mut self, s: Section) {
+        let r = self.section_rows(s);
         self.app.set_settings(model(r));
     }
     pub(super) fn name_tab(&mut self, id: i64, name: &str) {
@@ -322,7 +366,7 @@ impl Ui {
             self.ok(r);
         }
         if k.ends_with("_name") {
-            self.section(self.app.get_section());
+            self.same_section();
             return;
         }
         if k == "fullscreen" {
@@ -341,10 +385,10 @@ impl Ui {
         if k == "player_force" && v == "1" {
             let r = update::ensure_config(&d, &self.cx.paths);
             self.ok(r);
-            self.section(self.app.get_section());
+            self.same_section();
             return;
         }
-        let s = self.app.get_section();
+        let s = Section::at(self.app.get_section());
         let rows = self.section_rows(s);
         let m = self.app.get_settings();
         for (i, r) in rows.into_iter().enumerate() {
@@ -381,29 +425,70 @@ impl Ui {
             self.say(&format!("Found {}.", got.join(" and ")));
             let _ = self.cx.jobs.send(Job::Rematch);
         }
-        self.section(7);
+        self.section(Section::Services);
     }
     pub(super) fn act(&mut self, k: &str) {
         let (d, p) = (self.db(), self.cx.paths.clone());
         match k {
-            "rematch" => { let _ = self.cx.jobs.send(Job::Rematch); self.say("Looking titles up again."); }
+            "rematch" => {
+                let _ = self.cx.jobs.send(Job::Rematch);
+                self.say("Looking titles up again.");
+            }
             k if k.starts_with("arr-") => self.act_arr(k),
-            "mpv-update" | "mpv-rollback" if self.player.is_some() => self.say("Close the player first."),
-            "mpv-update" => { self.background("Checking mpv…", move || update::mpv_update(&d, &p)) }
+            "mpv-update" | "mpv-rollback" if self.player.is_some() => {
+                self.say("Close the player first.");
+            }
+            "mpv-update" => self.background("Checking mpv…", move || update::mpv_update(&d, &p)),
             "mpv-rollback" => self.background("Switching…", move || update::mpv_rollback(&d, &p)),
-            "app-update" => self.find_update(), "changelog" => self.open_changelog(), "privacy" => self.open_privacy(),
-            "licences" => { if self.app.get_licences().row_count() == 0 { self.app.set_licences(model(licence_lines())); } self.app.set_page("licences".into()); }
-            k if k.starts_with("web https://") => { let _ = std::process::Command::new("explorer.exe").arg(&k[4..]).spawn(); }
-            "backup" => self.background("Backing up…", move || d.backup(&p.backups(), 10).map(|_| "Backup saved.".into())),
+            "app-update" => self.find_update(),
+            "changelog" => self.open_changelog(),
+            "privacy" => self.open_privacy(),
+            "licences" => {
+                if self.app.get_licences().row_count() == 0 {
+                    self.app.set_licences(model(licence_lines()));
+                }
+                self.app.set_page("licences".into());
+            }
+            k if k.starts_with("web https://") => {
+                let _ = std::process::Command::new("explorer.exe")
+                    .arg(&k[4..])
+                    .spawn();
+            }
+            "backup" => self.background("Backing up…", move || {
+                d.backup(&p.backups(), 10).map(|_| "Backup saved.".into())
+            }),
             "restore" if moving::now().is_some() => self.say(NOT_NOW),
-            "restore" => { let dir = p.backups(); std::thread::spawn(move || if let Some(f) = rfd::FileDialog::new().set_directory(dir).add_filter("Vitrine backup", &["db"]).pick_file() { later(move |u| u.ask("confirm", "Restore this backup?", &format!("{} replaces the current library, watch history and settings. Today's state is backed up first.", f.file_name().unwrap_or_default().to_string_lossy()), "", "Restore", Pending::Restore(f.clone()))); }); }
-            "open-backups" => self.ask("confirm", "Remove these backups?", "They're deleted for good, not put in the Recycle Bin, because your keys can be read in them. Newer backups and your library stay.", "", "Remove", Pending::Backups),
-            "open-data" => explore(&p.data, false), "open-config" => explore(&p.config(), false),
+            "restore" => choose_backup(p.backups()),
+            "open-data" => explore(&p.data, false),
+            "open-config" => explore(&p.config(), false),
             "lines-all" => self.read_older(),
-            "lines-clear" => self.ask("confirm", "Clear the lines?", "The lines kept so far are removed from this PC. What you watch from now on is still read, unless you turn that off.", "", "Clear", Pending::Lines),
-            "reset-config" => self.ask("confirm", "Reset the player?", "Player files and the player options in Settings go back to their defaults. Your current files are kept in the backups folder.", "", "Reset player", Pending::Reset),
-            _ => {}
+            _ => self.ask_act(k),
         }
+    }
+    /// The buttons that ask before they do anything.
+    fn ask_act(&mut self, k: &str) {
+        let (head, text, act, then) = match k {
+            "open-backups" => (
+                "Remove these backups?",
+                "They're deleted for good, not put in the Recycle Bin, because your keys can be read in them. Newer backups and your library stay.",
+                "Remove",
+                Pending::Backups,
+            ),
+            "lines-clear" => (
+                "Clear subtitle lines?",
+                "The subtitle lines kept so far are removed from this PC. What you watch from now on is still read, unless you turn that off.",
+                "Clear",
+                Pending::Lines,
+            ),
+            "reset-config" => (
+                "Reset player files?",
+                "Player files and the player options in Settings go back to their defaults. Your current files are kept in the backups folder.",
+                "Reset player files",
+                Pending::Reset,
+            ),
+            _ => return,
+        };
+        self.ask("confirm", head, text, "", act, then);
     }
     /// The buttons of the Sonarr and Radarr settings.
     pub(super) fn act_arr(&mut self, k: &str) {
@@ -413,7 +498,7 @@ impl Ui {
             "arr-add sonarr" | "arr-add radarr" => {
                 let r = arr::add(&d, &k[8..]);
                 self.ok(r);
-                self.section(7);
+                self.section(Section::Services);
             }
             k if k.starts_with("arr-remove ") => {
                 let id = k[11..].to_string();
@@ -423,6 +508,33 @@ impl Ui {
             "arr-test" => self.background("Testing…", move || Ok(test_arr(&d))),
             _ => {}
         }
+    }
+    fn ask_drop_tab(&mut self, id: i64) {
+        let n = self.tabs.iter().find(|t| t.id == id);
+        let n = n.map(|t| t.name.clone()).unwrap_or_default();
+        self.ask(
+            "confirm",
+            &format!("Remove the {n} shelf?"),
+            "Your files stay where they are. If you add them again, Vitrine still knows what you've watched.",
+            "",
+            "Remove shelf",
+            Pending::Tab(id),
+        );
+    }
+    fn ask_drop_folder(&mut self, id: i64) {
+        let all = self.db().folders(None).unwrap_or_default();
+        let n = all.into_iter().find(|f| f.id == id);
+        let n = n.map(|f| f.path).unwrap_or_default();
+        self.ask(
+            "confirm",
+            "Remove this folder from the shelf?",
+            &format!(
+                "{n} and its files stay on the drive. If you add it again, Vitrine still knows what you've watched."
+            ),
+            "",
+            "Remove folder",
+            Pending::Folder(id),
+        );
     }
     pub(super) fn drop_tab(&mut self, id: i64) {
         let d = self.db();

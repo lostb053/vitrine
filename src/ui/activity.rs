@@ -66,7 +66,8 @@ pub(super) fn show_log(u: &mut Ui) {
                         .strftime("%-d %b, %H:%M")
                         .to_string()
                         .into(),
-                    kind: l.kind.into(),
+                    // Older entries have it with a z.
+                    kind: l.kind.replace("Recognized", "Recognised").into(),
                     summary: l.summary.into(),
                     detail: if n > 1 {
                         format!("{first}  and {} more", n - 1)

@@ -1,4 +1,4 @@
-//! What comes next in a show, also when the file for it is missing or on a drive that isn't plugged in.
+//! What comes next in a show, also when the file for it is missing or on a drive that isn't connected.
 use crate::library::db::MediaFile;
 use crate::library::order;
 use crate::player::{latest, resume_point};
@@ -34,7 +34,7 @@ pub fn words(g: &Gap, drive: &str) -> String {
     match g {
         Gap::Missing(c, false) => format!("{c} is next, but it isn't on your shelves."),
         Gap::Missing(c, true) => format!("{c} are next, but they aren't on your shelves."),
-        Gap::Away(c, _) => format!("{c} is next, but it's on {drive}, which isn't plugged in."),
+        Gap::Away(c, _) => format!("{c} is next, but it's on {drive}, which isn't connected."),
     }
 }
 
@@ -273,7 +273,7 @@ mod tests {
             (
                 3,
                 Some(Gap::Away("S1 E2".into(), 7)),
-                "S1 E2 is next, but it's on H Portable, which isn't plugged in."
+                "S1 E2 is next, but it's on H Portable, which isn't connected."
             )
         );
         v[2].online = false;

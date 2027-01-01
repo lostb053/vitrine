@@ -72,13 +72,13 @@ fn state_text(s: &disks::Shown) -> String {
         return if s.seen > 0 {
             format!("Last seen {}", day(s.seen))
         } else {
-            "Not plugged in".into()
+            "Not connected".into()
         };
     }
     if s.nearly_full() {
         "Nearly full".into()
     } else {
-        "Plugged in".into()
+        "Connected".into()
     }
 }
 
@@ -417,9 +417,9 @@ impl Ui {
         if from == to {
             (false, "Let go over another drive".into())
         } else if !a.online {
-            (false, format!("{} isn't plugged in", a.name()))
+            (false, format!("{} isn't connected", a.name()))
         } else if !b.online {
-            (false, format!("{} isn't plugged in", b.name()))
+            (false, format!("{} isn't connected", b.name()))
         } else if free < need + moving::spare(&b.disk.letter) {
             (
                 false,
@@ -607,7 +607,7 @@ impl Ui {
     pub(super) fn move_menu(&mut self, entry: i64) {
         let v = self.move_items(entry, None);
         if v.is_empty() {
-            self.say("There's no other drive on your shelves that is plugged in. Add a folder from one in Settings, Shelves.");
+            self.say("There's no other drive on your shelves that is connected. Add a folder from one in Settings, Shelves.");
             return;
         }
         self.app.set_menu_for(entry as i32);
@@ -822,8 +822,18 @@ fn move_words(
         );
     }
     m += "\n\nVitrine copies everything, reads the copies back to check them, and only then removes the originals. If more titles are in line, the originals stay until all are copied, so you can still take one back. You can go on using Vitrine and stop at any time. History and watching order stay.";
-    let warn = match who { Ok(v) if v.is_empty() => String::default(), Ok(v) => { let n = v.iter().map(|h| h.name.as_str()).collect::<Vec<_>>().join(" and "); format!("{n} {} this title. Its path there has to change to the new folder too, or it will think the files are gone and may download them again.", if v.len() == 1 { "manages" } else { "manage" }) }
-        Err(_) => "Sonarr or Radarr didn't answer. If one of them manages this title, its path there has to change to the new folder too, or it may download the files again.".into() };
+    let warn = match who {
+        Ok(v) if v.is_empty() => String::default(),
+        Ok(v) => {
+            let n = v.iter().map(|h| h.name.as_str()).collect::<Vec<_>>();
+            format!(
+                "{} {} this title. Its path there has to change to the new folder too, or it will think the files are gone and may download them again.",
+                n.join(" and "),
+                if v.len() == 1 { "manages" } else { "manage" }
+            )
+        }
+        Err(_) => "Sonarr or Radarr didn't answer. If one of them manages this title, its path there has to change to the new folder too, or it may download the files again.".into(),
+    };
     (m, warn)
 }
 

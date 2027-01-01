@@ -104,7 +104,7 @@ pub fn name(title: &str, label: &str, at: f64) -> String {
         t => t,
     };
     let label = label.replace('\u{2013}', "-");
-    if label == "Film" {
+    if label == "Movie" {
         format!("{title} - {clock}")
     } else {
         format!("{title} - {label} - {clock}")
@@ -345,7 +345,7 @@ fn save(c: &Cut, tell: impl Fn(f64)) -> Result<Option<(PathBuf, String)>> {
     let dir = c
         .file
         .parent()
-        .ok_or_else(|| anyhow!("The film has no folder"))?;
+        .ok_or_else(|| anyhow!("The movie has no folder"))?;
     let part = PathBuf::from(format!("{}{PART}", unused(dir, &c.name).display()));
     c.db.put(UNFINISHED, &part.to_string_lossy())?;
     let r = write(c, true, &part, &tell).and_then(|r| match r {
@@ -373,7 +373,7 @@ fn finish(
         Ok(false) => return Ok(None),
         Err(why) => {
             crate::note(&format!("saving a scene: {why}"));
-            bail!("The scene couldn't be written beside the film.");
+            bail!("The scene couldn't be written beside the movie.");
         }
     }
     let length = c
@@ -473,14 +473,14 @@ mod tests {
     #[test]
     fn names_work_in_windows() {
         assert_eq!(
-            name("Harbour of Glass", "Film", 3723.9),
+            name("Harbour of Glass", "Movie", 3723.9),
             "Harbour of Glass - 1.02.03"
         );
         assert_eq!(
             name("What: \"If\"?  Yes/No", "S1 E3\u{2013}4", 62.0),
             "What If Yes No - S1 E3-4 - 1.02"
         );
-        assert_eq!(name("...", "Film", 0.0), "Scene - 0.00");
+        assert_eq!(name("...", "Movie", 0.0), "Scene - 0.00");
         assert!(name(&"long ".repeat(80), "S1 E1", 5.0).len() < 120);
     }
     #[test]

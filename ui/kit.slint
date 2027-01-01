@@ -15,7 +15,6 @@ export global T {
     out property <string> display: "Sitka Display";
     out property <string> text: "Segoe UI Variable Text";
     out property <string> data: "Bahnschrift";
-    in-out property <float> zoom: 1;
     // Everything that moves uses these. Without motion they are all nothing, and things are simply where they end up.
     in-out property <bool> motion: true;
     out property <duration> quick: motion ? 160ms : 0ms;
@@ -191,7 +190,6 @@ export component Field inherits Rectangle {
     /// With `searches`, Down or Enter go on to what was found and Esc clears. With `asks`, Esc is left to the question around it.
     in property <bool> searches; in property <bool> asks; callback down(); callback cleared();
     public function grab() { ti.focus(); }
-    out property <bool> active: ti.has-focus;
     height: 34px; min-width: 120px; border-radius: 8px; background: #0a100f; border-width: 1px; border-color: ti.has-focus ? T.light : T.line;
     clip: true;
     ti := TextInput {

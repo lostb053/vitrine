@@ -398,17 +398,6 @@ impl Ui {
         p
     }
 }
-/// Hours, minutes and seconds.
-fn clock(s: f64) -> String {
-    let t = s.max(0.0) as i64;
-    let (h, m, s) = (t / 3600, t / 60 % 60, t % 60);
-    if h > 0 {
-        format!("{h}:{m:02}:{s:02}")
-    } else {
-        format!("{m}:{s:02}")
-    }
-}
-
 pub(super) fn wire(app: &App) {
     let m = app.global::<Mini>();
     m.on_open(|| {

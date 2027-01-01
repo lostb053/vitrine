@@ -58,7 +58,7 @@ fn note(s: &Space, on: Date, now: i64) -> String {
         .iter()
         .any(|p| matches!(p.state, Is::Here { online: false, .. }))
     {
-        return "Unplugged".into();
+        return "Not connected".into();
     }
     if seen(s) == n {
         return "Watched".into();
@@ -468,7 +468,10 @@ mod tests {
         assert_eq!(note(&one(Is::Late, None), on, now), "Not here yet");
         assert_eq!(note(&one(Is::Due, None), on, now), "Due");
         assert_eq!(note(&one(Is::Gone, None), on, now), "Watched");
-        assert_eq!(note(&one(got(false, false), None), on, now), "Unplugged");
+        assert_eq!(
+            note(&one(got(false, false), None), on, now),
+            "Not connected"
+        );
         assert!(note(&one(got(false, true), None), on, now).starts_with("Arrived "));
         let hour = week::local(now - 60).strftime("%H:%M").to_string();
         assert_eq!(

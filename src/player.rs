@@ -25,7 +25,7 @@ pub fn label(f: &MediaFile) -> String {
             Some(x) => format!("S{s} E{e}\u{2013}{x}"),
             None => format!("S{s} E{e}"),
         },
-        _ if f.kind == "movie" => "Film".into(),
+        _ if f.kind == "movie" => "Movie".into(),
         _ => "Video".into(),
     }
 }
@@ -221,7 +221,7 @@ impl Player {
             .flat_map(|t| &t.1)
             .any(|f| Some(f.id) == start && !f.online)
         {
-            bail!("The drive with this file is not connected.");
+            bail!("The drive with this file isn't connected.");
         }
         let (parts, mut at) = line_up(titles, start, !db.on("skip_specials"));
         let q = whole(&parts);
@@ -446,7 +446,7 @@ fn controls(p: &Part, gaps: &[Option<crate::library::up_next::Gap>], sting: &str
     };
     let left = |g: &Option<crate::library::up_next::Gap>| match g {
         Some(crate::library::up_next::Gap::Missing(c, _)) => format!("{c} missing"),
-        Some(crate::library::up_next::Gap::Away(c, _)) => format!("{c} unplugged"),
+        Some(crate::library::up_next::Gap::Away(c, _)) => format!("{c} not connected"),
         None => String::default(),
     };
     p.queue.iter().zip(gaps).map(|(f, g)| json!({"entry": entry.id, "accent": accent, "alang": entry.alang, "slang": entry.slang, "gap": left(g), "sting": if f.kind == "movie" { sting } else { "" }, "label": label(f), "title": if f.title.is_empty() && f.kind != "episode" { stem(f) } else { f.title.clone() }, "show": entry.title, "season": f.season.unwrap_or(-1), "dur": f.duration, "watched": f.watched})).collect()

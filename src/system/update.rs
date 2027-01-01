@@ -207,7 +207,7 @@ pub fn reset_config(db: &Db, p: &Paths) -> Result<PathBuf> {
     ensure_config(db, p)?;
     db.log(
         "Reset",
-        "Player config back to defaults",
+        "Player files back to defaults",
         &format!("Previous files are in {}", to.display()),
         0,
         "",
@@ -215,7 +215,7 @@ pub fn reset_config(db: &Db, p: &Paths) -> Result<PathBuf> {
     Ok(to)
 }
 
-/// (setting key, default, how each value is written to vitrine.conf)
+/// What a player setting is until the person changes it.
 pub fn mpv_default(k: &str) -> &'static str {
     match k {
         "mpv.quality" => "balanced",
@@ -334,7 +334,9 @@ pub fn mpv_exe(db: &Db, p: &Paths) -> Result<PathBuf> {
         return Ok(e);
     }
     let src = crate::player::probe::find("mpv").ok_or_else(|| {
-        anyhow!("mpv isn't installed yet. Open Settings, Updates and choose Update mpv.")
+        anyhow!(
+            "mpv isn't installed yet. Open Settings, Updates and backup, and choose Update mpv."
+        )
     })?;
     let to = p.mpv().join("copied");
     std::fs::create_dir_all(&to)?;

@@ -286,7 +286,7 @@ impl Ui {
             Pending::Arr(id) => {
                 let r = arr::remove(&self.db(), &id);
                 self.ok(r);
-                self.section(7);
+                self.section(Section::Services);
             }
             Pending::Lines => self.forget_lines(),
             Pending::Backups => self.drop_open_backups(),

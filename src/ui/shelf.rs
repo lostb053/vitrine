@@ -206,7 +206,7 @@ pub(super) fn wire_shelf(app: &App) {
                 if s.is_empty() {
                     let _ = d.add_tab(NEW_SHELF, "");
                     u.page("settings");
-                    u.section(0);
+                    u.section(Section::Shelves);
                 } else {
                     for (n, k, p) in s {
                         if let Ok(t) = d.add_tab(&n, k) {
@@ -221,7 +221,7 @@ pub(super) fn wire_shelf(app: &App) {
                 u.reload();
             } else {
                 u.page("settings");
-                u.section(0);
+                u.section(Section::Shelves);
             }
         });
     });
@@ -499,7 +499,6 @@ impl Ui {
                     .iter()
                     .map(|r| Shelf {
                         cards: r.clone().into(),
-                        from: 0,
                     })
                     .collect(),
             ));

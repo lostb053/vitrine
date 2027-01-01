@@ -42,6 +42,7 @@ mod week;
 use activity::*;
 use dialogs::*;
 use menus::*;
+use settings::Section;
 use settings_page::*;
 use shelf::*;
 use title::*;
@@ -191,7 +192,7 @@ pub fn run(paths: Paths) -> Result<()> {
     };
     let dtx = decoders(&paths.art());
 
-    app.set_sections(strs(settings::SECTIONS));
+    app.set_sections(strs(&Section::ALL.map(|s| s.1)));
     let last: i64 = db.get("tab").parse().unwrap_or(1);
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -469,7 +470,7 @@ impl Ui {
             "drives" => self.show_drives(),
             "week" => self.show_week(),
             "lines" => self.show_lines(),
-            "settings" if self.app.get_section() == 0 => self.tab_edits(),
+            "settings" if self.at_section(Section::Shelves) => self.tab_edits(),
             _ => {}
         }
     }
@@ -564,9 +565,8 @@ impl Ui {
                     u.say(&s);
                 }
                 if u.app.get_page() == "settings" {
-                    let i = u.app.get_section();
-                    if i != 8 {
-                        u.section(i);
+                    if !u.at_section(Section::PlayerFiles) {
+                        u.same_section();
                     }
                 }
             });
@@ -574,12 +574,14 @@ impl Ui {
     }
 }
 
+/// Hours, minutes and seconds.
 fn clock(s: f64) -> String {
-    let s = s as i64;
-    if s >= 3600 {
-        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    let t = s.max(0.0) as i64;
+    let (h, m, s) = (t / 3600, t / 60 % 60, t % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
     } else {
-        format!("{}:{:02}", s / 60, s % 60)
+        format!("{m}:{s:02}")
     }
 }
 fn explore(p: &std::path::Path, select: bool) {
