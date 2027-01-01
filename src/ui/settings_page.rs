@@ -121,12 +121,6 @@ pub(super) fn wire_settings(app: &App) {
             u.same_section();
         });
     });
-    app.on_add_key(|| {
-        ui(|u| {
-            u.page("settings");
-            u.section(Section::Library);
-        });
-    });
     app.on_change(|k, v| {
         ui(|u| u.change(&k, &v));
     });

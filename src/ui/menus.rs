@@ -26,6 +26,10 @@ pub(super) fn menu_act(a: &App, k: &str) {
         ui(|u| u.ask_move(id, f, t));
         return;
     }
+    if let Some(b) = k.strip_prefix("notice ") {
+        ui(|u| u.notice_act(b));
+        return;
+    }
     if let Some(b) = k.strip_prefix("loose ") {
         ui(|u| u.order_act(id, b));
         return;

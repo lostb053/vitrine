@@ -185,14 +185,6 @@ pub(super) fn wire_shelf(app: &App) {
     app.on_play_shelf(|| {
         ui(Ui::play_shelf);
     });
-    app.on_review(|| {
-        ui(|u| {
-            u.tab = REVIEW;
-            u.query.clear();
-            u.app.set_query("".into());
-            u.reload();
-        });
-    });
     app.on_scan(|| {
         ui(|u| {
             let _ = u.cx.jobs.send(Job::Scan);

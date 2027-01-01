@@ -14,6 +14,10 @@ pub enum Goal {
 pub struct State {
     /** The player file that is open, by name: the list can change underneath it. */
     file: String,
+    /** What the line below the shelf asks for, besides an update. */
+    pub checks: Vec<MenuItem>,
+    /** What it says about a new version, or nothing. */
+    update_note: String,
     /** Downloaded, and only waiting for a restart. */
     ready: Option<update::Update>,
     /** It's already looking for a good moment. */
@@ -336,14 +340,40 @@ impl Ui {
     /// Says so on the shelf, and nothing more.
     pub(super) fn update_out(&mut self, version: &str) {
         if self.maintenance.ready.is_none() {
-            self.app.set_update_note(
-                if version.is_empty() {
-                    String::default()
-                } else {
-                    format!("Vitrine {version} is out")
-                }
-                .into(),
-            );
+            self.say_update(if version.is_empty() {
+                String::default()
+            } else {
+                format!("Vitrine {version} is out")
+            });
+        }
+    }
+    fn say_update(&mut self, note: String) {
+        self.maintenance.update_note = note;
+        self.show_notices();
+    }
+    /// What the line below the shelf asks for. `menu_act` answers when one of them is clicked.
+    pub(super) fn show_notices(&self) {
+        let mut v = self.maintenance.checks.clone();
+        if !self.maintenance.update_note.is_empty() {
+            v.push(notice("update", &self.maintenance.update_note));
+        }
+        self.app.set_notices(model(v));
+    }
+    pub(super) fn notice_act(&mut self, k: &str) {
+        match k {
+            "key" => {
+                self.page("settings");
+                self.section(Section::Library);
+            }
+            "matches" => {
+                self.tab = REVIEW;
+                self.query.clear();
+                self.app.set_query("".into());
+                self.reload();
+            }
+            "posters" => self.next_poster(),
+            "update" => self.update_act(),
+            _ => {}
         }
     }
     pub(super) fn update_act(&mut self) {
@@ -383,14 +413,13 @@ impl Ui {
     }
     pub(super) fn fetch_update(&mut self, v: update::Update) {
         let p = self.cx.paths.clone();
-        self.app
-            .set_update_note(format!("Downloading Vitrine {}…", v.version).into());
+        self.say_update(format!("Downloading Vitrine {}…", v.version));
         std::thread::spawn(move || {
             let r = update::app_download(&p, &v);
             later(move |u| {
                 if u.ok(r).is_some() {
                     u.maintenance.ready = Some(v);
-                    u.app.set_update_note("Restart to update".into());
+                    u.say_update("Restart to update".into());
                     u.wait_for_restart();
                 } else {
                     u.update_out(&v.version);
@@ -459,6 +488,33 @@ impl Ui {
     }
 }
 
+fn notice(key: &str, label: &str) -> MenuItem {
+    MenuItem {
+        key: format!("notice {key}").into(),
+        label: label.into(),
+        danger: false,
+    }
+}
+/// What is waiting for the person: a key for posters, matches that are a guess, and posters to choose between.
+pub(super) fn checks(key: bool, matches: i64, posters: i64) -> Vec<MenuItem> {
+    let mut v = vec![];
+    if key {
+        v.push(notice("key", "Add a key for movie posters"));
+    }
+    for (k, n, one, many) in [
+        ("matches", matches, "match", "matches"),
+        ("posters", posters, "poster", "posters"),
+    ] {
+        if n > 0 {
+            v.push(notice(
+                k,
+                &format!("Check {n} {}", if n == 1 { one } else { many }),
+            ));
+        }
+    }
+    v
+}
+
 pub(super) fn wire(app: &App) {
     app.on_leave_settings(|| {
         ui(|u| u.leave(Goal::Back));
@@ -483,10 +539,23 @@ pub(super) fn wire(app: &App) {
     app.on_dlg_other_act(|| {
         ui(|u| u.other());
     });
-    app.on_check_posters(|| {
-        ui(|u| u.next_poster());
-    });
-    app.on_update_act(|| {
-        ui(|u| u.update_act());
-    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_what_waits_is_listed() {
+        let said = |k, m, p| {
+            checks(k, m, p)
+                .iter()
+                .map(|n| (n.key.to_string(), n.label.to_string()))
+                .collect::<Vec<_>>()
+        };
+        assert!(said(false, 0, 0).is_empty());
+        let v = said(true, 1, 2);
+        assert_eq!(v[0].0, "notice key");
+        assert_eq!(v[1], ("notice matches".into(), "Check 1 match".into()));
+        assert_eq!(v[2], ("notice posters".into(), "Check 2 posters".into()));
+    }
 }

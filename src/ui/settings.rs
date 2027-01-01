@@ -291,9 +291,10 @@ pub fn rows(
             choice(
                 "mpv.hwdec",
                 "Hardware decoding",
-                "",
+                "Automatic copies pictures back from the graphics card, which suits all effects, but not for 4K, where that can be too slow.",
                 g("mpv.hwdec"),
                 &[
+                    ("Automatic", "auto"),
                     ("Off", "no"),
                     ("Safe copy", "auto-copy-safe"),
                     ("Direct", "auto-safe"),
@@ -451,12 +452,6 @@ pub fn rows(
                             "Held back because you edited it: {held}. With this on, Vitrine's newer version replaces it, and yours goes to the backups folder."
                         )
                     },
-                ),
-                btn(
-                    "changelog",
-                    "Changelog",
-                    "What's new in each version.",
-                    "Read it",
                 ),
                 btn(
                     "backup",

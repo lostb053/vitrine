@@ -190,7 +190,6 @@ pub(super) fn file_info(f: &MediaFile, hide: bool, now: bool) -> FileInfo {
         detail: det.join("  ·  ").into(),
         runtime: time(f.duration).into(),
         size: size(f.size).into(),
-        weight: (f.duration as f32).max(60.0),
         progress: if f.duration > 0.0 {
             (f.position / f.duration) as f32
         } else {
@@ -501,7 +500,7 @@ impl Ui {
                 })
                 .collect(),
         ));
-        self.app.set_ribbon(model(
+        self.app.set_episodes(model(
             files
                 .iter()
                 .filter(|f| f.kind == "episode" && f.season == Some(self.season))

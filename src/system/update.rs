@@ -30,7 +30,10 @@ const FILES: &[(&str, &str)] = &[
 const SHIPPED: &[(&str, &[&str])] = &[
     (
         "mpv.conf",
-        &["171dad8e7bdf4cb00581e5375eb49cf0a1ab69553612e2e51429280e21140880"],
+        &[
+            "171dad8e7bdf4cb00581e5375eb49cf0a1ab69553612e2e51429280e21140880",
+            "8982f0a74a355ca13d94fee9e36012bd4d2623dd3526bee2cf580d0ab75e43f0",
+        ],
     ),
     (
         "input.conf",
@@ -219,7 +222,7 @@ pub fn reset_config(db: &Db, p: &Paths) -> Result<PathBuf> {
 pub fn mpv_default(k: &str) -> &'static str {
     match k {
         "mpv.quality" => "balanced",
-        "mpv.hwdec" => "auto-copy-safe",
+        "mpv.hwdec" => "auto",
         "mpv.deband" => "1",
         "mpv.smooth" => "0",
         "mpv.volmax" => "200",
@@ -263,7 +266,16 @@ pub fn write_managed(db: &Db, p: &Paths) -> Result<()> {
         "fast" => o += "profile=fast\n",
         _ => {}
     }
-    o += &format!("hwdec={}\n", clean(g("mpv.hwdec")));
+    let decoding = clean(g("mpv.hwdec"));
+    let automatic = decoding == "auto";
+    o += &format!(
+        "hwdec={}\n",
+        if automatic {
+            "auto-copy-safe"
+        } else {
+            &decoding
+        }
+    );
     o += if on("mpv.deband") {
         "deband=yes\ndeband-iterations=1\ndeband-threshold=35\ndeband-range=16\ndeband-grain=5\n"
     } else {
@@ -301,6 +313,10 @@ pub fn write_managed(db: &Db, p: &Paths) -> Result<()> {
     o += &format!("speed={}\n", num("mpv.speed", 0.25, 4.0));
     if on("mpv.exact") {
         o += "hr-seek=yes\n";
+    }
+    // Copying every frame is too slow for some PCs at this size. Last, as a profile lasts until the file ends.
+    if automatic {
+        o += "[direct-4k]\nprofile-cond=width >= 3840 and height >= 2160\nprofile-restore=copy\nhwdec=auto-safe\n";
     }
     std::fs::create_dir_all(p.config())?;
     std::fs::write(p.config().join("vitrine.conf"), o)?;
@@ -575,6 +591,31 @@ pub fn app_start(p: &Paths, u: &Update) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_automatic_decoding_changes_with_the_picture() {
+        let d = std::env::temp_dir().join(format!("vitrine-decoding-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let p = Paths { data: d.clone() };
+        let db = Db::open(&p.db()).unwrap();
+        let written = |v: &str| {
+            db.put("mpv.hwdec", v).unwrap();
+            write_managed(&db, &p).unwrap();
+            let t = std::fs::read_to_string(p.config().join("vitrine.conf")).unwrap();
+            t.lines()
+                .filter_map(|l| l.strip_prefix("hwdec="))
+                .map(String::from)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(written(""), ["auto-copy-safe", "auto-safe"]);
+        assert_eq!(written("auto"), ["auto-copy-safe", "auto-safe"]);
+        for v in ["no", "auto-copy-safe", "auto-safe"] {
+            assert_eq!(written(v), [v]);
+        }
+        // What the settings write is the only place that says it.
+        assert!(!FILES[0].1.contains("hwdec"));
+        drop(db);
+        let _ = std::fs::remove_dir_all(d);
+    }
     #[test]
     fn every_shipped_file_is_known() {
         for (n, body) in FILES {

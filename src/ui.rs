@@ -41,6 +41,7 @@ mod title;
 mod week;
 use activity::*;
 use dialogs::*;
+use maintenance::checks;
 use menus::*;
 use settings::Section;
 use settings_page::*;
@@ -446,19 +447,17 @@ impl Ui {
             .filter(|t| t.kind == "plain")
             .map(|t| t.id)
             .collect();
-        self.app.set_review_count(
-            self.entries
-                .iter()
-                .filter(|e| e.matched == "review" && !plain.contains(&e.tab_id))
-                .count() as i32,
-        );
-        self.app
-            .set_poster_count(self.entries.iter().filter(|e| !e.offer.is_empty()).count() as i32);
-        self.app.set_need_key(
-            self.cur_tab().is_some_and(|t| t.kind == "movies")
-                && d.get("tmdb_key").is_empty()
-                && !arr::all(&d).iter().any(|a| !a.sonarr),
-        );
+        let reviews = self
+            .entries
+            .iter()
+            .filter(|e| e.matched == "review" && !plain.contains(&e.tab_id))
+            .count();
+        let posters = self.entries.iter().filter(|e| !e.offer.is_empty()).count();
+        let key = self.cur_tab().is_some_and(|t| t.kind == "movies")
+            && d.get("tmdb_key").is_empty()
+            && !arr::all(&d).iter().any(|a| !a.sonarr);
+        self.maintenance.checks = checks(key, reviews as i64, posters as i64);
+        self.show_notices();
         self.arrange();
     }
     /// New data arrived in the background: refresh in place without losing the scroll position.

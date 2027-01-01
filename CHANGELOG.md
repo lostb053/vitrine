@@ -2,15 +2,21 @@
 
 What's new in each version, newest first. The text of a release is taken from here.
 
-## 1.8.24
+## 1.8.29
 
 **Changed**
+- When several things need a look, such as matches, posters and a new version, the line below the shelf has one button that lists them. They used to push each other out of the window.
+- The season blocks on a show's page stay, and the strip of episodes below them is gone. It repeated the list.
+- Hardware decoding has a new choice, "Automatic", which is what it did before.
+- The changelog is listed once in Settings, under About.
 - One name for each thing. Films are movies everywhere, a drive is connected or not connected, "Show in folder" does the same for titles and files, and "Player files" are no longer also called config.
 - Clearer names in Settings: "Glow behind posters", "Keep subtitle lines for Find a line", "Another Sonarr" and "Saved API keys".
 - The time you have and "Pick for me" are one group above the shelf.
-- "Delete season" is red, and further away from "Mark season watched".
+- "Delete season" is red, like every other delete.
 
 **Fixed**
+- Hardware decoding stays off for 4K video if you turned it off, and "Safe copy" counts for it too.
+- Tab also reaches "Mark season watched", "Delete season" and the file paths.
 - Messages that sent you to parts of Settings that don't exist now give the right name.
 - The arrows that move a shelf in Settings stay inside their card when the window is small.
 - The empty Activity page no longer leaves out most of what it lists.
