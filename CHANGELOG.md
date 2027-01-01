@@ -2,6 +2,14 @@
 
 What's new in each version, newest first. The text of a release is taken from here.
 
+## 1.8.31
+
+**Changed**
+- The season blocks on a show's page fill the whole row.
+
+**Fixed**
+- "Pick something to watch" above the shelf is as wide as its contents again. In a wide window 1.8.29 pulled it apart.
+
 ## 1.8.29
 
 **Changed**
