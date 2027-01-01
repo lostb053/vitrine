@@ -178,11 +178,11 @@ export component App inherits Window {
                     VerticalLayout { alignment: center; sort-btn := Quiet { text: (root.width < 1160px ? "By " : "Sorted by ") + root.sorts[root.sort].to-lowercase(); on: sort-menu.visible; clicked => { root.sort-at = root.sort; sort-menu.visible = !sort-menu.visible; keys.focus(); } } }
                     VerticalLayout { alignment: center; Quiet { text: root.desc ? "↓" : "↑"; accessible-label: root.desc ? "Largest or newest first" : "Smallest or oldest first"; clicked => { root.flip-desc(); } } }
                     Rectangle { horizontal-stretch: 1; }
-                    // How much time there is, and something that fits into it: they belong together.
-                    VerticalLayout { alignment: center;
-                        Rectangle { height: 36px; border-radius: 10px; background: #ffffff0a;
+                    // How much time there is, and something that fits into it: they belong together, and take no more room than they need.
+                    VerticalLayout { alignment: center; horizontal-stretch: 0;
+                        Rectangle { height: 36px; horizontal-stretch: 0; border-radius: 10px; background: #ffffff0a;
                             HorizontalLayout { padding-left: 12px; padding-right: 2px; spacing: 8px;
-                                if root.width >= 1160px: Label { text: "Pick something to watch"; vertical-alignment: center; color: T.dim; }
+                                if root.width >= 1160px: Label { text: "Pick something to watch"; width: self.preferred-width + 8px; vertical-alignment: center; color: T.dim; }
                                 // "I have ... minutes"
                                 Data { text: root.have < 5 ? "I have all the time" : "I have " + round(root.have) + (root.width < 1160px ? " min" : " minutes"); vertical-alignment: center; color: root.have < 5 ? T.dim : T.ink; }
                                 Rectangle { min-width: 48px; preferred-width: 170px; max-width: 170px; // shorter when the row is full

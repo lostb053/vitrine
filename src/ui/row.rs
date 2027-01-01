@@ -71,9 +71,9 @@ fn sync(m: &VecModel<OrderPiece>, new: Vec<OrderPiece>) {
 }
 
 impl Ui {
-    /// The row's width: the window without the page's margins and scroll bar.
+    /// The row's width: the window without the page's margins. A pixel less, so rounding never makes it scroll.
     fn row_width(&self) -> f32 {
-        (self.width() - 94.0).max(200.0)
+        (self.width() - 81.0).max(200.0)
     }
     pub(super) fn show_order(&mut self, files: &[MediaFile]) {
         if self.row.drag.is_some() {

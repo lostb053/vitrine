@@ -35,7 +35,7 @@ const LEAST: f32 = 64.0;
 /// This many specials in a row, none of them placed, are shown as one stack.
 const STACK: usize = 4;
 
-/// The line in pieces, `width` wide if it fits. `slot` leaves room in front of that step.
+/// The line in pieces, `width` wide if it fits: the seasons share what the cards leave, by their episodes. `slot` leaves room in front of that step.
 pub fn layout(line: &[Step], slot: Option<usize>, width: f32) -> Vec<Piece> {
     let mut v: Vec<Piece> = vec![];
     let mut i = 0;
@@ -99,7 +99,7 @@ pub fn layout(line: &[Step], slot: Option<usize>, width: f32) -> Vec<Piece> {
     for p in &mut v {
         p.x = x;
         p.w = if p.kind == Kind::Season {
-            LEAST + (free * p.len as f32).min(34.0 * p.len as f32)
+            LEAST + free * p.len as f32
         } else {
             CARD
         };
@@ -202,6 +202,15 @@ mod tests {
         assert!(p.windows(2).all(|w| w[1].x >= w[0].x + w[0].w) && width(&p) <= 1000.0);
         // Too narrow: nothing gets thinner than it can be read, the row just grows longer.
         assert!(width(&layout(&l, None, 100.0)) > 100.0);
+    }
+    #[test]
+    fn seasons_fill_the_row() {
+        let v = show();
+        let l = order::single(&v);
+        for w in [800.0, 1840.0, 3760.0] {
+            assert!((width(&layout(&l, None, w)) - w).abs() < 0.1);
+        }
+        assert!((width(&layout(&l[..6], None, 1840.0)) - 1840.0).abs() < 0.1);
     }
     #[test]
     fn a_drop_inside_a_season_splits_it() {
