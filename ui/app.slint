@@ -1,4 +1,4 @@
-import { T, Curve, Btn, Quiet, Label, Data, Title, Segments, Field, Toggle, WinBtns, Grip, PlayBtn, Draft, Press, Keyboard } from "kit.slint";
+import { T, Curve, Btn, Quiet, Label, Data, Title, Segments, Field, WinBtns, Grip, PlayBtn, Draft, Press, Keyboard } from "kit.slint";
 import { Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine, MenuItem, OrderPiece, OrderTick } from "types.slint";
 import { ShelfView } from "shelf.slint";
 import { InfoView } from "info.slint";
@@ -60,12 +60,12 @@ export component App inherits Window {
     in property <image> glow; in property <bool> glow-on: true; in property <image> glow-old;
     in property <bool> glow-flip;
     in property <string> plate-title; in property <string> plate-line; in property <string> plate-more;
-    in property <string> status; in property <int> review-count; in property <int> poster-count; in property <string> update-note; in property <bool> need-key;
+    in property <string> status;
     in property <string> toast;
     in property <string> empty-title; in property <string> empty-text; in property <string> empty-action;
 
     in property <image> large; in-out property <bool> poster-open; // the poster of a title, seen up close
-    in property <Info> info; in property <[SeasonInfo]> seasons; in property <[FileInfo]> films; in property <[FileInfo]> ribbon; in property <int> season;
+    in property <Info> info; in property <[SeasonInfo]> seasons; in property <[FileInfo]> films; in property <[FileInfo]> episodes; in property <int> season;
     in property <[OrderPiece]> order; in property <OrderPiece> order-held; in property <length> order-width; in property <int> order-cursor: -1; in property <length> order-cursor-x; in property <bool> order-moves; in property <string> order-where;
     pure callback order-hint(length) -> string;
     callback order-grab(length) -> bool; callback order-drag(length); callback order-drop(bool); callback order-tap(length); callback order-key(string) -> bool; callback order-menu(int);
@@ -74,15 +74,15 @@ export component App inherits Window {
     in property <[LogLine]> lines; in property <[string]> licences;
     in-out property <string> dialog; in property <string> dlg-heading; in property <string> dlg-message; in property <string> dlg-warning; in property <string> dlg-action; in property <bool> dlg-arr-offer; in property <string> dlg-arr-label;
     in property <string> dlg-other; in property <string> dlg-cancel-label; in property <image> dlg-old; in property <image> dlg-new; in property <string> dlg-note;
-    callback dlg-other-act(); callback leave-settings(); callback check-posters(); callback update-act();
+    callback dlg-other-act(); callback leave-settings();
     in-out property <bool> dlg-arr; in-out property <string> dlg-input; in-out property <string> dlg-input2; in property <[Found]> found; in property <bool> searching;
     in-out property <string> query <=> search.text;
 
     callback pick-tab(int); callback open(int); callback hover(int); callback unhover(int); callback settle(); callback need(int); callback set-sort(int); callback flip-desc(); callback set-view(bool); callback set-spine-by(int); callback searched(string);
-    callback play-shelf(); callback surprise(); callback review(); callback scan(); callback empty-act(); callback key(string) -> bool;
-    callback play(int); callback play-start(); callback pick-season(int); callback toggle-file(int, bool); callback toggle-season(int, bool); callback toggle-all(bool);
+    callback play-shelf(); callback surprise(); callback scan(); callback empty-act(); callback key(string) -> bool;
+    callback play(int); callback play-start(); callback toggle-file(int, bool); callback toggle-season(int, bool); callback toggle-all(bool);
     callback fix-match(); callback pick-poster(); callback enlarge(); callback reveal(); callback rename-file(int); callback remove-file(int); callback remove-season(int); callback remove-entry();
-    callback open-settings(); callback pick-section(int); callback change(string, string); callback act(string);
+    callback open-settings(); in property <[MenuItem]> notices; callback pick-section(int); callback change(string, string); callback act(string);
     callback add-tab(); callback name-tab(int, string); callback kind-tab(int, int); callback move-tab(int, int); callback remove-tab(int); callback add-folder(int); callback remove-folder(int);
     callback pick-file(int); callback save-file();
     callback open-log(); callback open-drives(); callback open-week(); callback open-lines(); callback undo(int); callback open-errors();
@@ -178,18 +178,23 @@ export component App inherits Window {
                     VerticalLayout { alignment: center; sort-btn := Quiet { text: (root.width < 1160px ? "By " : "Sorted by ") + root.sorts[root.sort].to-lowercase(); on: sort-menu.visible; clicked => { root.sort-at = root.sort; sort-menu.visible = !sort-menu.visible; keys.focus(); } } }
                     VerticalLayout { alignment: center; Quiet { text: root.desc ? "↓" : "↑"; accessible-label: root.desc ? "Largest or newest first" : "Smallest or oldest first"; clicked => { root.flip-desc(); } } }
                     Rectangle { horizontal-stretch: 1; }
-                    // "I have ... minutes"
-                    Data { text: root.have < 5 ? "I have all the time" : "I have " + round(root.have) + (root.width < 1160px ? " min" : " minutes"); vertical-alignment: center; color: root.have < 5 ? T.dim : T.ink; }
-                    Rectangle { min-width: 48px; preferred-width: 170px; max-width: 170px; // shorter when the row is full
-                        track := Rectangle { height: 3px; border-radius: 1px; background: T.line; Rectangle { x: 0; width: parent.width * min(1, root.have / 180); background: T.light; } }
-                        Rectangle { x: (parent.width - 14px) * min(1, root.have / 180); width: 14px; height: 14px; border-radius: 7px; background: T.ink; }
-                        accessible-role: slider; accessible-label: "Minutes I have"; accessible-value: root.have;
-                        FocusScope { focus-on-click: false;
-                            key-pressed(e) => { if (e.text == Key.LeftArrow) { root.have = max(0, root.have - 5); return accept; } if (e.text == Key.RightArrow) { root.have = min(180, root.have + 5); return accept; } reject }
-                            Rectangle { x: -6px; y: (parent.height - 24px) / 2; width: parent.width + 12px; height: 24px; border-radius: 12px; border-width: parent.has-focus ? 2px : 0px; border-color: T.ink; } }
-                        sl := TouchArea { mouse-cursor: pointer; function set() { root.have = round(max(0, min(180, self.mouse-x / self.width * 180)) / 5) * 5; } moved => { self.set(); } clicked => { self.set(); } } }
-                    Rectangle { width: 4px; }
-                    VerticalLayout { alignment: center; Quiet { text: "Pick for me"; clicked => { root.surprise(); } } }
+                    // How much time there is, and something that fits into it: they belong together.
+                    VerticalLayout { alignment: center;
+                        Rectangle { height: 36px; border-radius: 10px; background: #ffffff0a;
+                            HorizontalLayout { padding-left: 12px; padding-right: 2px; spacing: 8px;
+                                if root.width >= 1160px: Label { text: "Pick something to watch"; vertical-alignment: center; color: T.dim; }
+                                // "I have ... minutes"
+                                Data { text: root.have < 5 ? "I have all the time" : "I have " + round(root.have) + (root.width < 1160px ? " min" : " minutes"); vertical-alignment: center; color: root.have < 5 ? T.dim : T.ink; }
+                                Rectangle { min-width: 48px; preferred-width: 170px; max-width: 170px; // shorter when the row is full
+                                    track := Rectangle { height: 3px; border-radius: 1px; background: T.line; Rectangle { x: 0; width: parent.width * min(1, root.have / 180); background: T.light; } }
+                                    Rectangle { x: (parent.width - 14px) * min(1, root.have / 180); width: 14px; height: 14px; border-radius: 7px; background: T.ink; }
+                                    accessible-role: slider; accessible-label: "Minutes I have"; accessible-value: root.have;
+                                    FocusScope { focus-on-click: false;
+                                        key-pressed(e) => { if (e.text == Key.LeftArrow) { root.have = max(0, root.have - 5); return accept; } if (e.text == Key.RightArrow) { root.have = min(180, root.have + 5); return accept; } reject }
+                                        Rectangle { x: -6px; y: (parent.height - 24px) / 2; width: parent.width + 12px; height: 24px; border-radius: 12px; border-width: parent.has-focus ? 2px : 0px; border-color: T.ink; } }
+                                    sl := TouchArea { mouse-cursor: pointer; function set() { root.have = round(max(0, min(180, self.mouse-x / self.width * 180)) / 5) * 5; } moved => { self.set(); } clicked => { self.set(); } } }
+                                VerticalLayout { alignment: center; Quiet { text: "Pick for me"; clicked => { root.surprise(); } } }
+                            } } }
                     if root.spines: VerticalLayout { alignment: center; Segments { options: ["By runtime", "By size"]; current: root.spine-by; picked(i) => { root.set-spine-by(i); } } }
                     VerticalLayout { alignment: center; Segments { options: ["Covers", "Spines"]; current: root.spines ? 1 : 0; picked(i) => { root.set-view(i == 1); } } }
                 }
@@ -212,10 +217,10 @@ export component App inherits Window {
                         Data { text: root.plate-more; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
                         Data { text: root.status; vertical-alignment: center; horizontal-alignment: right; }
                         if Drives.moving != "": VerticalLayout { alignment: center; Quiet { text: Drives.moving + ", " + Drives.moving-more; on: true; clicked => { root.open-drives(); } } }
-                        if root.need-key: VerticalLayout { alignment: center; Quiet { text: "Add a key for movie posters"; on: true; clicked => { root.section = 1; root.open-settings(); } } }
-                        if root.review-count > 0: VerticalLayout { alignment: center; Quiet { text: "Check " + root.review-count + (root.review-count == 1 ? " match" : " matches"); on: true; clicked => { root.review(); } } }
-                        if root.poster-count > 0: VerticalLayout { alignment: center; Quiet { text: "Check " + root.poster-count + (root.poster-count == 1 ? " poster" : " posters"); on: true; clicked => { root.check-posters(); } } }
-                        if root.update-note != "": VerticalLayout { alignment: center; Quiet { text: root.update-note; on: true; clicked => { root.update-act(); } } }
+                        // One notice stands here by itself. More of them share a button, so the line never runs out of the window.
+                        if root.notices.length == 1: VerticalLayout { alignment: center; Quiet { text: root.notices[0].label; on: true; clicked => { root.menu-act(root.notices[0].key); } } }
+                        if root.notices.length > 1: VerticalLayout { alignment: center; many := Quiet { text: root.notices.length + " things to check"; on: true;
+                            clicked => { root.menu-x = many.absolute-position.x; root.menu-y = root.height - 58px - root.notices.length * 34px - 16px; root.menu = root.notices; } } }
                         VerticalLayout { alignment: center; Quiet { text: "Scan now"; clicked => { root.scan(); } } } } }
             }
             if root.empty-title != "": VerticalLayout { width: 560px; height: 260px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; spacing: 14px; alignment: center;
@@ -225,11 +230,11 @@ export component App inherits Window {
             if sort-menu.visible: TouchArea { clicked => { sort-menu.visible = false; } }
             sort-menu := Menu { visible: false; x: sort-btn.absolute-position.x; y: 108px; at: root.sort-at; options: root.sorts; current: root.sort; picked(i) => { self.visible = false; root.set-sort(i); } }
         }
-        if root.page == "info": InfoView { menu-open: root.menu.length > 0 || root.dialog != ""; property <int> down: root.to-rows; changed down => { self.first-row(); } file-menu(i, x, y) => { root.menu-x = x; root.menu-y = y; root.file-menu(i); } info: root.info; seasons: root.seasons; films: root.films; ribbon: root.ribbon; season: root.season; deep: root.deep; specs: root.specs; paths: root.paths; deepen => { root.deep = !root.deep; root.deepen(); } show-file(i) => { root.show-file(i); }
+        if root.page == "info": InfoView { menu-open: root.menu.length > 0 || root.dialog != ""; property <int> down: root.to-rows; changed down => { self.first-row(); } file-menu(i, x, y) => { root.menu-x = x; root.menu-y = y; root.file-menu(i); } info: root.info; seasons: root.seasons; films: root.films; episodes: root.episodes; season: root.season; deep: root.deep; specs: root.specs; paths: root.paths; deepen => { root.deep = !root.deep; root.deepen(); } show-file(i) => { root.show-file(i); }
             order: root.order; order-held: root.order-held; order-width: root.order-width; order-cursor: root.order-cursor; order-cursor-x: root.order-cursor-x; order-moves: root.order-moves; order-where: root.order-where;
             order-hint(x) => { root.order-hint(x) } order-grab(x) => { root.order-grab(x) } order-drag(x) => { root.order-drag(x); } order-drop(k) => { root.order-drop(k); } order-key(k) => { root.order-key(k) }
             order-tap(x, ax, ay) => { root.menu-x = ax; root.menu-y = ay; root.order-tap(x); } order-menu(i, ax, ay) => { root.menu-x = ax; root.menu-y = ay; root.order-menu(i); }
-            back => { root.go-back(); } play(i) => { root.play(i); } play-start => { root.play-start(); } pick-season(i) => { root.pick-season(i); }
+            back => { root.go-back(); } play(i) => { root.play(i); } play-start => { root.play-start(); }
             toggle(i, w) => { root.toggle-file(i, w); } toggle-season(i, w) => { root.toggle-season(i, w); } toggle-all(w) => { root.toggle-all(w); }
             fix => { root.fix-match(); } poster => { root.pick-poster(); } enlarge => { root.enlarge(); root.focus-shelf(); } reveal => { root.reveal(); } rename(i) => { root.rename-file(i); } remove-file(i) => { root.remove-file(i); } remove-season(i) => { root.remove-season(i); } remove-entry => { root.remove-entry(); } }
         if root.page == "settings": SettingsView { sections: root.sections; section: root.section; settings: root.settings; tabs: root.tab-edits; files: root.files; file: root.file; body <=> root.body; body-dirty: root.body-dirty; file-note: root.file-note; file-shut: root.file-shut;

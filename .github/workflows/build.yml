@@ -59,8 +59,10 @@ jobs:
         with:
           cache-on-failure: true
 
+      - name: Formatting
+        run: cargo fmt --check
+
       # Likely bugs and slow code fail the build. Unused code only warns, and style is left alone:
-      # possible_missing_else is about line breaks, and this code puts several statements on a line.
       - name: Lint
         run: cargo clippy --release --all-targets --locked -- -D clippy::correctness -D clippy::suspicious -D clippy::perf -A clippy::possible_missing_else -A clippy::style -A clippy::complexity
 

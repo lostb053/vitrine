@@ -74,7 +74,7 @@ export component SettingsView inherits Rectangle {
                 if root.sections[root.section] != "About": Title { text: root.sections[root.section]; font-size: 32px; }
                 if root.sections[root.section] == "About": HorizontalLayout { alignment: start; spacing: 18px;
                     Image { width: 84px; height: 84px; source: @image-url("../assets/icon.png"); accessible-role: image; accessible-label: "Vitrine icon"; }
-                    VerticalLayout { alignment: center; spacing: 4px; Title { text: "Vitrine"; font-size: 32px; } Label { text: "A lit cabinet for the films and shows on your own drives."; color: T.dim; } } }
+                    VerticalLayout { alignment: center; spacing: 4px; Title { text: "Vitrine"; font-size: 32px; } Label { text: "A lit cabinet for the movies and shows on your own drives."; color: T.dim; } } }
                 Rectangle { height: 16px; }
                 for s in root.settings: Row { s: s; change(k, v) => { root.change(k, v); } act(k) => { root.act(k); } }
                 if root.sections[root.section] == "About": VerticalLayout { padding-top: 22px; spacing: 22px;
@@ -84,11 +84,11 @@ export component SettingsView inherits Rectangle {
                         VerticalLayout { alignment: center; Btn { text: "Open TMDB"; clicked => { root.act("web https://www.themoviedb.org"); } } } }
                     HorizontalLayout { alignment: start; AboutSlint { width: 210px; height: 110px; } }
                 }
-                if root.section == 0: VerticalLayout { spacing: 16px; padding-top: 4px;
+                if root.sections[root.section] == "Shelves": VerticalLayout { spacing: 16px; padding-top: 4px;
                     for t[i] in root.tabs: Rectangle { border-radius: 10px; background: T.panel;
                         VerticalLayout { padding: 18px; spacing: 12px;
                             HorizontalLayout { spacing: 10px;
-                                Field { width: 210px; text: t.name; edited(x) => { Draft.key = "shelf " + t.id; Draft.value = x; } accepted(x) => { Draft.key = ""; if (x != t.name && x != "") { root.name-tab(t.id, x); } } }
+                                Field { min-width: 120px; preferred-width: 210px; max-width: 210px; text: t.name; edited(x) => { Draft.key = "shelf " + t.id; Draft.value = x; } accepted(x) => { Draft.key = ""; if (x != t.name && x != "") { root.name-tab(t.id, x); } } }
                                 Segments { options: root.kinds; current: t.kind; picked(k) => { root.kind-tab(t.id, k); } }
                                 Rectangle { horizontal-stretch: 1; }
                                 // the same arrows as for the sources: up is earlier
@@ -113,7 +113,7 @@ export component SettingsView inherits Rectangle {
                 Btn { text: "Save"; primary: true; enabled: root.body-dirty && !root.file-shut; clicked => { root.save-file(); } } }
             if root.file-note != "": Label { text: root.file-note; wrap: word-wrap; color: T.warn; }
             TextEdit { text <=> root.body; read-only: root.file-shut; font-size: 14px; wrap: no-wrap; vertical-stretch: 1; edited => { root.edited(); } }
-            HorizontalLayout { alignment: start; spacing: 8px; Btn { text: "Open config folder"; clicked => { root.act("open-config"); } } Btn { text: "Reset player to defaults"; danger: true; clicked => { root.act("reset-config"); } } }
+            HorizontalLayout { alignment: start; spacing: 8px; Btn { text: "Open player files"; clicked => { root.act("open-config"); } } Btn { text: "Reset player files"; danger: true; clicked => { root.act("reset-config"); } } }
         }
     }
 }
@@ -137,7 +137,7 @@ export component LogView inherits Rectangle {
     VerticalLayout { padding: 22px; padding-left: 34px; padding-right: 34px; padding-top: 16px; spacing: 10px;
         HorizontalLayout { alignment: start; padding-left: -10px; Quiet { text: "‹  Back"; clicked => { root.back(); } } }
         HorizontalLayout { Title { text: "Activity"; font-size: 32px; } Rectangle { horizontal-stretch: 1; } VerticalLayout { alignment: center; Quiet { text: "Open error log"; clicked => { root.errors(); } } } }
-        if root.lines.length == 0: Label { text: "Deletes, renames, match changes and resets will be listed here."; color: T.dim; }
+        if root.lines.length == 0: Label { text: "What Vitrine changes is listed here."; color: T.dim; }
         ListView { vertical-stretch: 1;
             for l in root.lines: Rectangle { height: 70px;
                 HorizontalLayout { spacing: 20px; padding-top: 10px; padding-bottom: 10px; padding-right: 16px;
