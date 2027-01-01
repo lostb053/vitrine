@@ -531,10 +531,10 @@ pub fn app_check() -> Result<Option<Update>> {
     if !newer(&version, env!("CARGO_PKG_VERSION")) {
         return Ok(None);
     }
-    let (n, url, digest) = asset(&r, &regex::Regex::new(r"(?i)^vitrine-setup[\w.-]*\.exe$")?)
-        .ok_or_else(|| {
-            anyhow!("Vitrine {version} is out, but its installer isn't there yet. Try again later.")
-        })?;
+    let installer = regex::Regex::new(r"(?i)^vitrine-setup[\w.-]*\.exe$")?;
+    let (n, url, digest) = asset(&r, &installer).ok_or_else(|| {
+        anyhow!("Vitrine {version} is out, but its installer isn't there yet. Try again later.")
+    })?;
     Ok(Some(Update {
         name: n.into(),
         url: url.into(),
