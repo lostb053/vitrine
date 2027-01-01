@@ -12,6 +12,9 @@ What's new in each version, newest first. The text of a release is taken from he
 - Opening and closing a video feels like one window. The video slides in over the shelf once it has a picture, and slides out again when you close it. With animations off, it's simply there.
 - The cross in the player closes the player. It used to close Vitrine.
 
+**Fixed**
+- Dragging along the time and volume bars follows the mouse. With a current mpv, the drag ended as soon as the mouse moved.
+
 ## 1.7.0
 
 **New**

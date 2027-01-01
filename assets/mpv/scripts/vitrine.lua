@@ -6,6 +6,10 @@ local INK, DIM, WALL, GLASS = 'E8ECE6', '9AA08D', '13140D', 'BFD68F' -- BGR
 local accent = GLASS
 local DISPLAY, TEXT = 'Bahnschrift', 'Bahnschrift'
 
+-- Newer mpv lets go of the mouse button as soon as the mouse moves, to drag its own window. That would end every drag in here.
+-- While Vitrine's window is dragged it is wanted: Windows keeps the real release to itself.
+local function mpv_lets_go(on) mp.set_property('input-builtin-dragging', on and 'yes' or 'no') end
+mpv_lets_go(false)
 local ov = mp.create_osd_overlay('ass-events')
 local W, H, S = 1280, 720, 1
 local mx, my, inside = -1, -1, false
@@ -894,13 +898,13 @@ function click(e)
       end
     end
     if menu then menu = nil; dragging = 'ui'; dirty = true; return end
-    if my < 60 and not mp.get_property_bool('fullscreen') then dragging = 'ui'; mp.commandv('script-message', 'vitrine-window', 'drag'); return end
+    if my < 60 and not mp.get_property_bool('fullscreen') then dragging = 'ui'; mpv_lets_go(true); mp.commandv('script-message', 'vitrine-window', 'drag'); return end
     dragging = nil; mp.commandv('cycle', 'pause')
   elseif e.event == 'up' then
     if dragging == 'seek' and p.dur > 0 then mp.commandv('seek', bar_time(mx), 'absolute+exact') end
     if (dragging == 'from' or dragging == 'to') and scene and scene.b then scene_drag(true) end
     if held then let_go() end
-    dragging = nil; dirty = true
+    mpv_lets_go(false); dragging = nil; dirty = true
   end
 end
 mp.add_forced_key_binding('MBTN_LEFT', 'click', click, { complex = true })
