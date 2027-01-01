@@ -54,9 +54,11 @@ Press **K** while something plays to see these in the player. That list shows th
 | Speed | Slower or faster, in steps of 0.1 | List. A right click sets it back to normal |
 | Audio, Subtitles | Previous or next track | List |
 | Chapters | Previous or next chapter | List |
-| An open list | Scroll | Choose |
+| An open list | Scroll | Choose. In the queue, drag a video up or down to change the order until the player closes |
 | Options: a timing | 0.1 seconds earlier or later | Right-click for in time |
 | Volume bar | Louder or quieter | Set it. The notch is 100% |
+| Arrow at the top left | | Back to the shelf. The video waits, paused, in a bar below it, and a click there makes it large again and plays it |
+| Cross at the top right | | Close the player |
 | Speaker | Louder or quieter | Mute |
 | Anywhere else | Back or forward 5 seconds | Play or pause, with either button. Double-click for full screen |
 

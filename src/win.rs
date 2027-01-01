@@ -1,6 +1,6 @@
 //! Win32 glue: a black child window that hosts mpv, focus forwarding, dark title bar, kill-on-close job.
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use windows::core::{w, BOOL};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
@@ -13,6 +13,11 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 static HOST: AtomicIsize = AtomicIsize::new(0);
+/// Where the video is, as the bits of two numbers from 0 to 1: how far it has shrunk into the bar below the shelf, and how far it has slid out at the bottom.
+static FOLD: AtomicU32 = AtomicU32::new(0);
+static SLIDE: AtomicU32 = AtomicU32::new(0);
+/// The video's place in that bar, in logical pixels: from the left, from the bottom of the window, width and height. `MiniBar` in mini.slint leaves room for it.
+const SPOT: [f32; 4] = [14.0, 90.0, 142.0, 80.0];
 
 fn hwnd(v: isize) -> HWND {
     HWND(v as *mut c_void)
@@ -39,12 +44,7 @@ unsafe extern "system" fn parent_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM,
         let host = HOST.load(Ordering::Relaxed);
         if host != 0 {
             match msg {
-                WM_SIZE => {
-                    let (w, hh) = ((lp.0 & 0xffff) as i32, ((lp.0 >> 16) & 0xffff) as i32);
-                    if w > 0 && hh > 0 {
-                        let _ = SetWindowPos(hwnd(host), None, 0, 0, w, hh, SWP_NOZORDER | SWP_NOACTIVATE);
-                    }
-                }
+                WM_SIZE => place(),
                 WM_SETFOCUS => {
                     focus_player();
                 }
@@ -83,20 +83,41 @@ pub fn create_host(parent: isize) -> anyhow::Result<isize> {
     }
 }
 
+/// Left, top, width and height of the video in a window of this size, in real pixels.
+fn spot((w, h): (i32, i32), scale: f32, fold: f32, slide: f32) -> [i32; 4] {
+    let (w, h) = (w as f32, h as f32); let [left, up, wide, tall] = SPOT.map(|v| v * scale);
+    let go = |from: f32, to: f32| from + (to - from) * fold;
+    [go(0.0, left), go(0.0, h - up) + h * slide, go(w, wide), go(h, tall)].map(|v| v.round() as i32)
+}
+/// Puts the video where it belongs in the window as it is now.
+fn place() {
+    let h = HOST.load(Ordering::Relaxed);
+    if h == 0 { return; }
+    unsafe {
+        let p = GetParent(hwnd(h)).unwrap_or_default(); let mut rc = RECT::default();
+        // A minimised window has no size.
+        if GetClientRect(p, &mut rc).is_err() || rc.right <= 0 || rc.bottom <= 0 { return; }
+        let (fold, slide) = lies(); let [x, y, w, t] = spot((rc.right, rc.bottom), GetDpiForWindow(p) as f32 / 96.0, fold, slide);
+        let _ = SetWindowPos(hwnd(h), None, x, y, w.max(1), t.max(1), SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+/// How far the video has shrunk, and how far it has slid away.
+pub fn lies() -> (f32, f32) { (f32::from_bits(FOLD.load(Ordering::Relaxed)), f32::from_bits(SLIDE.load(Ordering::Relaxed))) }
+pub fn lay((fold, slide): (f32, f32)) {
+    FOLD.store(fold.to_bits(), Ordering::Relaxed); SLIDE.store(slide.to_bits(), Ordering::Relaxed); place();
+}
 pub fn show_host(show: bool) {
     let h = HOST.load(Ordering::Relaxed);
     if h == 0 { return; }
     unsafe {
-        let p = GetParent(hwnd(h)).unwrap_or_default();
-        if show {
-            let mut rc = RECT::default();
-            let _ = GetClientRect(p, &mut rc);
-            let _ = SetWindowPos(hwnd(h), Some(HWND_TOP), 0, 0, rc.right, rc.bottom, SWP_SHOWWINDOW);
-        } else {
-            let _ = ShowWindow(hwnd(h), SW_HIDE);
-            let _ = SetFocus(Some(p));
-        }
+        if show { place(); let _ = SetWindowPos(hwnd(h), Some(HWND_TOP), 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); } else { let _ = ShowWindow(hwnd(h), SW_HIDE); }
     }
+}
+/// Whether the video takes the mouse and the keys. Without them, both go to the shelf behind it.
+pub fn listens(on: bool) {
+    let h = HOST.load(Ordering::Relaxed);
+    if h == 0 { return; }
+    unsafe { let _ = EnableWindow(hwnd(h), on); if !on { let _ = SetFocus(GetParent(hwnd(h)).ok()); } }
 }
 
 unsafe extern "system" fn first_child(h: HWND, lp: LPARAM) -> BOOL {
@@ -117,7 +138,7 @@ pub fn mpv_window() -> Option<isize> {
 pub fn focus_player() -> bool {
     let h = HOST.load(Ordering::Relaxed);
     unsafe {
-        if h == 0 || !IsWindowVisible(hwnd(h)).as_bool() { return false; }
+        if h == 0 || !IsWindowVisible(hwnd(h)).as_bool() || !IsWindowEnabled(hwnd(h)).as_bool() { return false; }
         match mpv_window() {
             Some(m) => {
                 // mpv disables its window when embedded and expects the host to forward input; let it take input itself.
@@ -164,7 +185,7 @@ unsafe extern "system" fn frame_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, 
             WM_EXITSIZEMOVE => {
                 // Moving the window swallows the button's release; hand it back to whoever saw the press.
                 let host = hwnd(HOST.load(Ordering::Relaxed));
-                let to = mpv_window().filter(|_| IsWindowVisible(host).as_bool()).map_or(h, hwnd);
+                let to = mpv_window().filter(|_| IsWindowVisible(host).as_bool() && IsWindowEnabled(host).as_bool()).map_or(h, hwnd);
                 let _ = PostMessageW(Some(to), WM_LBUTTONUP, WPARAM(0), LPARAM(0));
                 DefSubclassProc(h, msg, wp, lp)
             }
@@ -241,4 +262,15 @@ pub fn animations() -> bool {
     let mut on = windows::core::BOOL(1);
     unsafe { let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&raw mut on).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)); }
     on.as_bool()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn the_video_goes_from_the_whole_window_into_its_spot() {
+        let at = |fold, slide| spot((1280, 800), 1.0, fold, slide);
+        assert_eq!(at(0.0, 0.0), [0, 0, 1280, 800]); assert_eq!(at(1.0, 0.0), [14, 710, 142, 80]);
+        assert_eq!(at(0.0, 1.0), [0, 800, 1280, 800], "just out of sight, at its full size"); assert_eq!(at(0.5, 0.0), [7, 355, 711, 440]);
+        assert_eq!(spot((1920, 1200), 1.5, 1.0, 0.0), [21, 1065, 213, 120], "on a screen at 150%");
+    }
 }

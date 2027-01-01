@@ -6,6 +6,7 @@ use crate::track::Tracker;
 use anyhow::{bail, Result};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -60,10 +61,12 @@ pub fn resume_point(q: &[MediaFile]) -> usize {
 struct Asks { thumb: crossbeam_channel::Sender<f64>, scene: crossbeam_channel::Sender<(f64, f64)> }
 /// Where the first file starts.
 #[derive(Debug, Clone, Copy, PartialEq)] pub enum From { Resume, Start, Second(f64) }
-pub enum Signal { Fullscreen(bool), Window(String), Playing, /** Something to say once the player is gone. */ Note(String), /** Show the scene that was saved last. */ Scene, Closed(Option<String>) }
+pub enum Signal { Fullscreen(bool), Window(String), Playing, /** The first picture is there. */ Shown, /** Back to the shelf, with the video paused and small below it. */ Mini, /** Something to say once the player is gone. */ Note(String), /** Show the scene that was saved last. */ Scene, Closed(Option<String>) }
 
 pub struct Player { mpv: Mpv, thumbs: Arc<Mutex<Option<Thumbs>>>, closing: Arc<AtomicBool>, state: Arc<Mutex<State>>, db: Db, /** Its files stay where they are until this is gone. */ _here: Vec<crate::moving::Watching> }
-struct State { track: Tracker, queue: Vec<MediaFile>, speed: f64, loaded: bool, seen_any: bool, error: Option<String>, /** A file only opened to hear one line again keeps its place. */ visit: Option<i64>, /** The shelf that is being played. */ shelf: Option<i64> }
+/// What the small player below the shelf shows.
+#[derive(Debug, Clone, Default, PartialEq)] pub struct Now { pub entry: i64, pub file: i64, pub show: String, pub name: String, pub pos: f64, pub dur: f64, pub shelf: Option<i64> }
+struct State { /** What the titles are called. */ shows: HashMap<i64, String>, pos: f64, dur: f64, track: Tracker, queue: Vec<MediaFile>, speed: f64, loaded: bool, seen_any: bool, error: Option<String>, /** A file only opened to hear one line again keeps its place. */ visit: Option<i64>, /** The shelf that is being played. */ shelf: Option<i64> }
 
 pub struct Setup<'a> { pub exe: &'a Path, pub config: &'a Path, pub cache: &'a Path, pub wid: isize, pub extra: Vec<String>, /** The app itself is full screen. */ pub full: bool, /** A whole shelf is played, and its place is kept. */ pub shelf: Option<crate::run::Shelf> }
 
@@ -76,7 +79,7 @@ impl Player {
         let (parts, mut at) = line_up(titles, start, !db.on("skip_specials")); let q = whole(&parts); let mut from = from;
         if q.is_empty() { bail!("Nothing to play. The drive may not be connected."); }
         if let Some(s) = &set.shelf { match crate::run::begin(db, s, &q)? { Some(i) => at = i, None => (at, from) = (0, From::Start) } }
-        let state = Arc::new(Mutex::new(State { track: Tracker::new(db.num("threshold") / 100.0), queue: q.clone(), speed: 1.0, loaded: false, seen_any: false, error: None, visit: matches!(from, From::Second(_)).then_some(q[at].id), shelf: set.shelf.as_ref().map(|s| s.tab) }));
+        let state = Arc::new(Mutex::new(State { shows: parts.iter().map(|p| (p.entry.id, p.entry.title.clone())).collect(), pos: 0.0, dur: 0.0, track: Tracker::new(db.num("threshold") / 100.0), queue: q.clone(), speed: 1.0, loaded: false, seen_any: false, error: None, visit: matches!(from, From::Second(_)).then_some(q[at].id), shelf: set.shelf.as_ref().map(|s| s.tab) }));
         let closing = Arc::new(AtomicBool::new(false));
         let thumbs: Arc<Mutex<Option<Thumbs>>> = Arc::default();
         let (thumb, rx) = crossbeam_channel::unbounded::<f64>(); let (scene, cuts) = crossbeam_channel::unbounded(); let asks = Asks { thumb, scene };
@@ -88,7 +91,7 @@ impl Player {
         mpv.set("user-data/vitrine", overlay(db, &parts, set.full)?)?;
         load(&mpv, &parts, at, from)?;
 
-        let job = Cutter { mpv: mpv.clone(), db: db.clone(), titles: parts.into_iter().map(|p| p.entry).collect(), queue: q, closing: closing.clone() };
+        let job = Cutter { mpv: mpv.clone(), db: db.clone(), titles: parts.into_iter().map(|p| p.entry).collect(), state: state.clone(), closing: closing.clone() };
         std::thread::spawn(move || while let Ok((a, b)) = cuts.recv() { job.cut(a, b, signal.clone()); });
 
         // Thumbnails are fetched on their own thread; only the newest request matters.
@@ -105,15 +108,29 @@ impl Player {
         Ok(Self { mpv, thumbs, closing, state, db: db.clone(), _here: here })
     }
     pub fn mpv(&self) -> &Mpv { &self.mpv }
-    /// Saves where we are, then stops mpv.
-    pub fn close(&self) {
+    /// What is playing, and how far it is.
+    pub fn now(&self) -> Option<Now> {
+        let s = self.state.lock(); let f = s.file()?; let name = if f.title.is_empty() || f.kind == "movie" { label(f) } else { format!("{}  {}", label(f), f.title) };
+        Some(Now { entry: f.entry_id, file: f.id, show: s.shows.get(&f.entry_id).cloned().unwrap_or_default(), name, pos: s.pos, dur: if s.dur > 0.0 { s.dur } else { f.duration }, shelf: s.shelf })
+    }
+    /// Sends mpv a command without waiting for it. Nothing is lost if mpv is just leaving.
+    pub fn tell(&self, c: Value) { let m = self.mpv.clone(); std::thread::spawn(move || { let _ = m.cmd(c); }); }
+    /// Whether this title is in the queue.
+    pub fn holds(&self, entry: i64) -> bool { self.state.lock().shows.contains_key(&entry) }
+    /// Saves where we are, and lets nothing after this count.
+    pub fn save(&self) {
         self.closing.store(true, Ordering::SeqCst);
         if let Some(p) = self.state.lock().track.close() { let _ = self.db.progress(&p); }
+    }
+    /// Saves where we are, then stops mpv.
+    pub fn close(&self) {
+        self.save();
         if let Some(v) = self.mpv.get("volume").ok().and_then(|v| v.as_f64()) { let _ = self.db.put("volume", &format!("{v:.0}")); }
         self.mpv.quit();
         self.thumbs.lock().take();
     }
 }
+impl State { fn file(&self) -> Option<&MediaFile> { let now = self.track.current()?; self.queue.iter().find(|f| f.id == now) } }
 /// What mpv is started with besides its config files.
 fn options(db: &Db, set: &Setup, parts: &[Part]) -> Vec<String> {
     let mut extra = set.extra.clone();
@@ -165,9 +182,11 @@ fn react(e: Event, s: &mut State, db: &Db, closing: &AtomicBool, asks: &Asks) ->
     match e {
         Event::Prop(n, v) => return react_prop(&n, &v, s, db, closing),
         Event::FileLoaded => { s.loaded = true; s.seen_any = true; s.error = None; return Some(Signal::Playing); }
+        Event::Shown => return Some(Signal::Shown),
         Event::EndFile(r) => if r == "error" { s.seen_any = true; s.error = Some("mpv could not open this file. It may be damaged or still downloading.".into()); },
         Event::Message(a) => match a.first().map(|x| x.as_str()) {
             Some("vitrine-close") => return first_close(closing).then_some(Signal::Closed(None)),
+            Some("vitrine-mini") => return Some(Signal::Mini),
             Some("vitrine-window") => return a.get(1).map(|w| Signal::Window(w.clone())),
             Some("vitrine-thumb") => if let Some(t) = a.get(1).and_then(|t| t.parse().ok()) { let _ = asks.thumb.send(t); },
             Some(k) if k.starts_with("vitrine-scene") => return on_scene(&a, asks),
@@ -190,10 +209,10 @@ fn on_scene(a: &[String], asks: &Asks) -> Option<Signal> {
 }
 fn react_prop(name: &str, v: &serde_json::Value, s: &mut State, db: &Db, closing: &AtomicBool) -> Option<Signal> {
     match name {
-        "path" => { save(db, s.track.close()); s.loaded = false; if let Some(p) = v.as_str() { opened(p, s, db); } }
-        "duration" => if let Some(d) = v.as_f64() { s.track.duration(d); },
+        "path" => { save(db, s.track.close()); s.loaded = false; (s.pos, s.dur) = (0.0, 0.0); if let Some(p) = v.as_str() { opened(p, s, db); } }
+        "duration" => if let Some(d) = v.as_f64() { s.dur = d; s.track.duration(d); },
         "speed" => s.speed = v.as_f64().unwrap_or(1.0),
-        "time-pos" => if let (true, Some(t)) = (s.loaded, v.as_f64()) { let sp = s.speed; save(db, s.track.tick(t, sp)); },
+        "time-pos" => if let (true, Some(t)) = (s.loaded, v.as_f64()) { let sp = s.speed; s.pos = t; save(db, s.track.tick(t, sp)); },
         "fullscreen" => return v.as_bool().map(Signal::Fullscreen),
         "idle-active" => if *v == json!(true) && s.seen_any && first_close(closing) { return Some(Signal::Closed(s.error.take())); },
         _ => {}
@@ -212,7 +231,7 @@ fn opened(path: &str, s: &mut State, db: &Db) {
 }
 
 /// Hands scenes over to be saved, and tells the player how that goes.
-struct Cutter { mpv: Mpv, db: Db, titles: Vec<Entry>, queue: Vec<MediaFile>, closing: Arc<AtomicBool> }
+struct Cutter { mpv: Mpv, db: Db, titles: Vec<Entry>, state: Arc<Mutex<State>>, closing: Arc<AtomicBool> }
 impl Cutter {
     fn cut(&self, from: f64, to: f64, signal: Arc<impl Fn(Signal) + Send + Sync + 'static>) {
         use crate::scenes::{enqueue, Word}; let (m, closing) = (self.mpv.clone(), self.closing.clone());
@@ -224,7 +243,8 @@ impl Cutter {
         match self.plan(from, to) { Ok(c) => enqueue(c, tell), Err(e) => { crate::note(&format!("saving a scene: {e:#}")); tell(Word::Failed(e.to_string())); } }
     }
     fn plan(&self, from: f64, to: f64) -> Result<crate::scenes::Cut> {
-        let at = self.mpv.get("playlist-pos")?.as_u64().unwrap_or(0) as usize; let Some((f, entry)) = self.queue.get(at).and_then(|f| Some((f, self.titles.iter().find(|e| e.id == f.entry_id)?))) else { bail!("Nothing is playing.") };
+        // Not by its place in mpv's list: that one can have been put in another order.
+        let now = self.state.lock().file().cloned(); let Some((f, entry)) = now.as_ref().and_then(|f| Some((f, self.titles.iter().find(|e| e.id == f.entry_id)?))) else { bail!("Nothing is playing.") };
         use crate::scenes::{ffmpeg, name, room, tracks, Cut};
         if crate::moving::busy(&self.db, entry.id)? { bail!("This title is being moved. Save the scene when that's done."); }
         let (exe, file) = (ffmpeg(&self.db)?, f.path()); let length = self.mpv.get("duration")?.as_f64().unwrap_or(0.0);

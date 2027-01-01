@@ -21,6 +21,8 @@ pub enum Event {
     Message(Vec<String>),
     StartFile,
     FileLoaded,
+    /// A picture is on screen, at the start or after a jump.
+    Shown,
     EndFile(String),
     Gone,
 }
@@ -84,6 +86,7 @@ impl Mpv {
                         a.iter().map(|x| x.as_str().unwrap_or("").to_string()).collect()).unwrap_or_default())),
                     Some("start-file") => on_event(Event::StartFile),
                     Some("file-loaded") => on_event(Event::FileLoaded),
+                    Some("playback-restart") => on_event(Event::Shown),
                     Some("end-file") => on_event(Event::EndFile(s("reason"))),
                     _ => {}
                 }

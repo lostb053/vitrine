@@ -1,0 +1,28 @@
+import { T, Label, Data, Press, PlayBtn } from "kit.slint";
+
+/// The video while it waits small below the shelf.
+export global Mini {
+    in property <bool> up; in property <string> title; in property <string> name; in property <string> time; in property <float> at;
+    in property <string> coming; // what is about to play, until it has a picture
+    callback open(); callback close();
+}
+
+/// The video itself is a window of its own over the black spot at the left, so win.rs has to know where that is (SPOT).
+export component MiniBar inherits Rectangle {
+    height: 104px; background: ta.has-hover ? T.raised : T.panel;
+    ta := TouchArea { mouse-cursor: pointer; clicked => { Mini.open(); } }
+    Rectangle { x: 14px; y: 14px; width: 142px; height: 80px; background: black; }
+    HorizontalLayout { x: 0; y: 4px; width: 100%; height: 100px; padding-left: 176px; padding-right: 28px; spacing: 14px;
+        VerticalLayout { alignment: center; spacing: 5px; horizontal-stretch: 1; min-width: 80px;
+            Text { text: Mini.title; font-family: T.display; font-size: 20px; color: T.ink; overflow: elide; }
+            Label { text: Mini.name; color: T.dim; overflow: elide; } }
+        Data { text: Mini.time; vertical-alignment: center; }
+        VerticalLayout { alignment: center; PlayBtn { label: "Go on with the video"; clicked => { Mini.open(); } } }
+        VerticalLayout { alignment: center; Rectangle { width: 36px; height: 36px; border-radius: 18px; background: ct.has-hover ? #ffffff1c : transparent;
+            accessible-role: button; accessible-label: "Close the player"; accessible-action-default => { Mini.close(); }
+            Path { width: 12px; height: 12px; viewbox-width: 12; viewbox-height: 12; stroke-width: 1.4px; stroke: T.ink; commands: "M 1.5 1.5 L 10.5 10.5 M 10.5 1.5 L 1.5 10.5"; }
+            Press { round: 18px; go => { Mini.close(); } }
+            ct := TouchArea { mouse-cursor: pointer; clicked => { Mini.close(); } } } } }
+    // how far the video is
+    Rectangle { y: 0; height: 3px; background: T.line; Rectangle { x: 0; width: parent.width * max(0, min(1, Mini.at)); background: T.light; } }
+}
