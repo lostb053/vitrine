@@ -517,9 +517,9 @@ pub struct Update {
     digest: String,
 }
 pub fn app_check() -> Result<Option<Update>> {
-    let r = match release(APP_REPO) {
+    let r: Value = match release(APP_REPO) {
         Err(e) if matches!(e.downcast_ref(), Some(ureq::Error::StatusCode(404))) => {
-            bail!("No version of Vitrine has been published yet.")
+            return Err(anyhow!("No version of Vitrine has been published yet."));
         }
         r => r?,
     };
