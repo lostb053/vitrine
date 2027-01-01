@@ -305,10 +305,10 @@ fn languages(t: Tally, files: usize) -> Vec<SpecLine> {
             let most = of.iter().map(|x| x.2).max().unwrap_or(0);
             let mut kinds: Vec<&str> = of.iter().map(|x| x.1.as_str()).collect();
             kinds.sort_unstable();
-            if kinds.len() > 1 {
-                if let Some(k) = kinds.first_mut().filter(|k| k.is_empty()) {
-                    *k = "full";
-                }
+            if kinds.len() > 1
+                && let Some(k) = kinds.first_mut().filter(|k| k.is_empty())
+            {
+                *k = "full";
             }
             let some = if most < files {
                 format!("{most} of {files}")

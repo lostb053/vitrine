@@ -594,10 +594,10 @@ pub fn order(db: &Db) -> Vec<&'static (&'static str, &'static str, &'static str)
 /// Moves one source up (-1) or down (1) and returns the new setting.
 pub fn reorder(db: &Db, key: &str, by: isize) -> String {
     let mut v: Vec<&str> = order(db).iter().map(|s| s.0).collect();
-    if let Some(i) = v.iter().position(|k| *k == key) {
-        if let Some(j) = i.checked_add_signed(by).filter(|j| *j < v.len()) {
-            v.swap(i, j);
-        }
+    if let Some(i) = v.iter().position(|k| *k == key)
+        && let Some(j) = i.checked_add_signed(by).filter(|j| *j < v.len())
+    {
+        v.swap(i, j);
     }
     v.join(",")
 }
@@ -699,14 +699,14 @@ pub fn identify(
         return Ok("manual");
     }
     let known = best(db, ses, e, first.as_deref(), tab_kind, &seasons);
-    if known.is_err() && e.poster.is_empty() {
-        if let Some(b) = first
+    if known.is_err()
+        && e.poster.is_empty()
+        && let Some(b) = first
             .as_deref()
             .and_then(local_poster)
             .and_then(|p| std::fs::read(p).ok())
-        {
-            let _ = save_poster(db, art, e.id, &b);
-        }
+    {
+        let _ = save_poster(db, art, e.id, &b);
     }
     let state = if let Some((m, state)) = known? {
         apply(db, art, e, &m, state, &first)?;
@@ -763,10 +763,9 @@ pub fn release_dates(db: &Db, again: bool) -> Result<()> {
     let films: Vec<(i64, i64, String, Option<i32>)> = {
         let c = db.lock();
         let mut s = c.prepare("SELECT f.id,f.entry_id,f.title,f.year FROM files f JOIN entries e ON e.id=f.entry_id WHERE f.kind='movie' AND e.kind='show' AND f.released='' AND f.missing=0")?;
-        let v = s
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-            .collect::<Result<_, _>>()?;
-        v
+
+        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<Result<_, _>>()?
     };
     let has_key = !db.get("tmdb_key").is_empty();
     for (id, entry, title, yr) in films {
@@ -776,10 +775,9 @@ pub fn release_dates(db: &Db, again: bool) -> Result<()> {
             let mut s = c.prepare(
                 "SELECT title,aired FROM episodes WHERE entry_id=?1 AND season=0 AND aired!=''",
             )?;
-            let v = s
-                .query_map([entry], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<Result<_, _>>()?;
-            v
+
+            s.query_map([entry], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?
         };
         let k = key(&title);
         let near = |d: &str| yr.is_none_or(|y| year(&json!(d)).is_some_and(|a| (a - y).abs() <= 1));
@@ -895,10 +893,10 @@ pub fn apply(
             )?;
         }
     }
-    if !m.backdrop.is_empty() {
-        if let Ok(b) = download(&m.backdrop) {
-            save_backdrop(db, art, e.id, &b)?;
-        }
+    if !m.backdrop.is_empty()
+        && let Ok(b) = download(&m.backdrop)
+    {
+        save_backdrop(db, art, e.id, &b)?;
     }
     Ok(())
 }

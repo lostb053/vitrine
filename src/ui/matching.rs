@@ -33,16 +33,16 @@ pub(super) fn settle_match(
         0,
         &undo,
     )?;
-    if l.changed || !l.moved.is_empty() {
-        if let Some(x) = d.entry(l.entry)?.filter(|x| x.kind == "show") {
-            let ses = if x.provider == "Sonarr" {
-                arr::Session::new(d)
-            } else {
-                arr::Session::default()
-            };
-            if let Err(err) = lists::refresh(d, &ses, &x) {
-                note(&format!("episodes of {}: {err:#}", x.title));
-            }
+    if (l.changed || !l.moved.is_empty())
+        && let Some(x) = d.entry(l.entry)?.filter(|x| x.kind == "show")
+    {
+        let ses = if x.provider == "Sonarr" {
+            arr::Session::new(d)
+        } else {
+            arr::Session::default()
+        };
+        if let Err(err) = lists::refresh(d, &ses, &x) {
+            note(&format!("episodes of {}: {err:#}", x.title));
         }
     }
     Ok(l)

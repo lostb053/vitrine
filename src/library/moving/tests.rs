@@ -728,8 +728,8 @@ impl Lab {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(line().is_empty());
-        let v = ends.lock().clone();
-        v
+
+        ends.lock().clone()
     }
     fn on(&self, entry: i64, l: &str) -> bool {
         self.db

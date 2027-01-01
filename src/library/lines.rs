@@ -139,8 +139,8 @@ impl Index {
         let had: Vec<i64> = {
             let c = self.c.lock();
             let mut s = c.prepare("SELECT file FROM seen")?;
-            let v = s.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
-            v
+
+            s.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
         };
         for id in had {
             if !db.lock().query_row(
@@ -535,7 +535,9 @@ impl Lines<'_> {
                 .filter(u8::is_ascii_hexdigit)
                 .collect();
             self.raw.extend(
-                h.chunks_exact(2)
+                h.as_chunks::<2>()
+                    .0
+                    .iter()
                     .filter_map(|c| u8::from_str_radix(std::str::from_utf8(c).ok()?, 16).ok()),
             );
         }
@@ -603,17 +605,16 @@ fn todo(db: &Db, ix: &Index) -> Result<Vec<MediaFile>> {
     let ids: Vec<i64> = {
         let c = db.lock();
         let mut s = c.prepare("SELECT f.id FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.missing=0 AND d.online=1 AND f.kind!='extra' AND f.probed=1 AND f.last_watched>=?1 AND (f.watched=1 OR (f.duration>0 AND f.played>=f.duration*0.4)) ORDER BY f.last_watched DESC")?;
-        let v = s
-            .query_map([from], |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
-        v
+
+        s.query_map([from], |r| r.get(0))?
+            .collect::<Result<_, _>>()?
     };
     let mut out = vec![];
     for i in ids {
-        if let Some(f) = db.file(i)? {
-            if !ix.has(&f)? {
-                out.push(f);
-            }
+        if let Some(f) = db.file(i)?
+            && !ix.has(&f)?
+        {
+            out.push(f);
         }
     }
     Ok(out)
@@ -682,10 +683,10 @@ pub fn start(db: Db, ix: std::sync::Arc<Index>, tell: impl Fn(usize) + Send + 's
         }
         while ix.heard.recv().is_ok() {
             let no = LET_GO.load(SeqCst);
-            if let Err(e) = pass(&db, &ix, &tell) {
-                if LET_GO.load(SeqCst) == no {
-                    crate::note(&format!("lines: {e:#}"));
-                }
+            if let Err(e) = pass(&db, &ix, &tell)
+                && LET_GO.load(SeqCst) == no
+            {
+                crate::note(&format!("lines: {e:#}"));
             }
             tell(0);
             if LET_GO.load(SeqCst) != no {

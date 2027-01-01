@@ -213,11 +213,11 @@ pub fn delete(
         let in_bin = |f: &Path| folder.join(f.file_name().unwrap_or_default());
         let r = discard(&p, permanent);
         // Trust the disk, not the return value.
-        if let Err(x) = r {
-            if p.exists() {
-                out.failed.push(format!("{}: {x}", p.display()));
-                continue;
-            }
+        if let Err(x) = r
+            && p.exists()
+        {
+            out.failed.push(format!("{}: {x}", p.display()));
+            continue;
         }
         if p.exists() {
             out.failed.push(format!("{} is still there", p.display()));
@@ -480,13 +480,13 @@ fn undo_rename(db: &Db, v: &serde_json::Value) -> Result<String> {
             .map(|(a, b)| (b.clone(), a.clone()))
             .collect::<Vec<_>>(),
     )?;
-    if let Some(f) = db.file(v["id"].as_i64().unwrap_or(0))? {
-        if let Ok(r) = m[0].0.strip_prefix(&f.root) {
-            db.lock().execute(
-                "UPDATE files SET rel=?2 WHERE id=?1",
-                rusqlite::params![f.id, r.to_string_lossy()],
-            )?;
-        }
+    if let Some(f) = db.file(v["id"].as_i64().unwrap_or(0))?
+        && let Ok(r) = m[0].0.strip_prefix(&f.root)
+    {
+        db.lock().execute(
+            "UPDATE files SET rel=?2 WHERE id=?1",
+            rusqlite::params![f.id, r.to_string_lossy()],
+        )?;
     }
     Ok("Old name restored.".into())
 }

@@ -376,21 +376,20 @@ pub struct Spot {
 /// Finds or makes the entry for a file. A title picked by hand for a name like this one comes first.
 pub fn place(c: &Connection, tab: i64, rel: &str, kind: Kind) -> Result<Spot> {
     let mut p = parse(rel, kind);
-    if kind != Kind::Plain {
-        if let Some((k, name, n)) = recall(c, rel, kind, &p)? {
-            let own = entry_called(c, tab, &dated(&p))?;
-            // A title that is matched already keeps its files, whatever the same name means on another shelf.
-            if own.is_none_or(|e| {
-                is_same(c, e, &k).unwrap_or(false) || is_open(c, e).unwrap_or(false)
-            }) {
-                number_it(&mut p, n, &k);
-                let entry = home(c, tab, &p, &k, own)?;
-                return Ok(Spot {
-                    entry,
-                    by: (own != Some(entry)).then_some((name, k.title)),
-                    p,
-                });
-            }
+    if kind != Kind::Plain
+        && let Some((k, name, n)) = recall(c, rel, kind, &p)?
+    {
+        let own = entry_called(c, tab, &dated(&p))?;
+        // A title that is matched already keeps its files, whatever the same name means on another shelf.
+        if own.is_none_or(|e| is_same(c, e, &k).unwrap_or(false) || is_open(c, e).unwrap_or(false))
+        {
+            number_it(&mut p, n, &k);
+            let entry = home(c, tab, &p, &k, own)?;
+            return Ok(Spot {
+                entry,
+                by: (own != Some(entry)).then_some((name, k.title)),
+                p,
+            });
         }
     }
     Ok(Spot {
@@ -445,10 +444,10 @@ fn twin(c: &Connection, tab: i64, k: &Known, but: i64) -> Result<Option<i64>> {
     Ok(c.query_row(&format!("SELECT id FROM entries WHERE tab_id=?1 AND {SAME} AND id!=?7 ORDER BY (SELECT COUNT(*) FROM files WHERE entry_id=entries.id AND missing=0) DESC,id LIMIT 1"), params![tab, k.provider, k.id, k.tvdb, k.tmdb, k.kind, but], |r| r.get(0)).optional()?)
 }
 fn home(c: &Connection, tab: i64, p: &Parsed, k: &Known, own: Option<i64>) -> Result<i64> {
-    if let Some(e) = own {
-        if is_same(c, e, k)? {
-            return Ok(e);
-        }
+    if let Some(e) = own
+        && is_same(c, e, k)?
+    {
+        return Ok(e);
     }
     if let Some(e) = twin(c, tab, k, 0)? {
         return Ok(e);
@@ -552,23 +551,22 @@ pub fn catch_up(c: &Connection) -> Result<()> {
         let mut s = c.prepare(&format!(
             "SELECT id,{COLUMNS} FROM entries WHERE match='manual' AND provider_id!=''"
         ))?;
-        let v = s
-            .query_map([], |r| {
-                Ok((
-                    r.get(0)?,
-                    Known {
-                        provider: r.get(1)?,
-                        id: r.get(2)?,
-                        kind: r.get(3)?,
-                        title: r.get(4)?,
-                        year: r.get(5)?,
-                        tvdb: r.get(6)?,
-                        tmdb: r.get(7)?,
-                    },
-                ))
-            })?
-            .collect::<Result<_, _>>()?;
-        v
+
+        s.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                Known {
+                    provider: r.get(1)?,
+                    id: r.get(2)?,
+                    kind: r.get(3)?,
+                    title: r.get(4)?,
+                    year: r.get(5)?,
+                    tvdb: r.get(6)?,
+                    tmdb: r.get(7)?,
+                },
+            ))
+        })?
+        .collect::<Result<_, _>>()?
     };
     for (id, k) in all {
         let kind = shelf_of(c, id)?.1;

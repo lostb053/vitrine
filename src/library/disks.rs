@@ -277,19 +277,18 @@ pub fn all(db: &Db) -> Result<Vec<Shown>> {
     let sums: Vec<(i64, Held)> = {
         let c = db.lock();
         let mut s = c.prepare("SELECT f.folder_id,f.entry_id,SUM(f.size),COUNT(*) FROM files f JOIN entries e ON e.id=f.entry_id WHERE f.missing=0 GROUP BY 1,2 ORDER BY e.sort_title,e.id")?;
-        let v = s
-            .query_map([], |r| {
-                Ok((
-                    r.get(0)?,
-                    Held {
-                        entry: r.get(1)?,
-                        size: r.get(2)?,
-                        count: r.get(3)?,
-                    },
-                ))
-            })?
-            .collect::<Result<_, _>>()?;
-        v
+
+        s.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                Held {
+                    entry: r.get(1)?,
+                    size: r.get(2)?,
+                    count: r.get(3)?,
+                },
+            ))
+        })?
+        .collect::<Result<_, _>>()?
     };
     for (folder, h) in sums {
         let Some(id) = folders.iter().find(|f| f.id == folder).map(id) else {

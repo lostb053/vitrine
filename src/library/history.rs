@@ -117,10 +117,9 @@ pub fn keep(c: &Connection, id: i64) -> Result<()> {
         let mut s = c.prepare_cached(&format!(
             "{COPY} WHERE entry_id=?1 AND id!=?2 AND kind=?3 AND season IS ?4 AND episode IS ?5"
         ))?;
-        let v = s
-            .query_map(params![f.entry, id, f.kind, f.season, f.episode], copy)?
-            .collect::<Result<_, _>>()?;
-        v
+
+        s.query_map(params![f.entry, id, f.kind, f.season, f.episode], copy)?
+            .collect::<Result<_, _>>()?
     };
     for t in twins.iter().filter(|t| t.span() == span) {
         c.prepare_cached(
@@ -140,10 +139,10 @@ pub fn take(c: &Connection, id: i64) -> Result<()> {
         let mut found: Option<(i64, bool, String, f64, f64, i64)> = None;
         for t in &names {
             let r = c.prepare_cached("SELECT at,watched,span,position,played,last_watched FROM history WHERE title=?1 AND item=?2")?.query_row([t, &item], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).optional()?;
-            if let Some(r) = r {
-                if found.as_ref().is_none_or(|f| r.0 > f.0) {
-                    found = Some(r);
-                }
+            if let Some(r) = r
+                && found.as_ref().is_none_or(|f| r.0 > f.0)
+            {
+                found = Some(r);
             }
         }
         match found {
@@ -225,8 +224,8 @@ pub fn fill(c: &mut Connection) -> Result<()> {
         let mut s = t.prepare(&format!(
             "{COPY} WHERE watched=1 OR position>0 OR last_watched>0 ORDER BY last_watched,id"
         ))?;
-        let v = s.query_map([], copy)?.collect::<Result<_, _>>()?;
-        v
+
+        s.query_map([], copy)?.collect::<Result<_, _>>()?
     };
     for mut f in all {
         // A better copy that was only started doesn't take back that the episode was watched. One that was unmarked does.
@@ -255,8 +254,8 @@ pub fn fill(c: &mut Connection) -> Result<()> {
         let mut s = t.prepare(
             "SELECT id FROM files WHERE missing=0 AND watched=0 AND (position>0 OR last_watched=0)",
         )?;
-        let v = s.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
-        v
+
+        s.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
     };
     for id in bare {
         take(&t, id)?;

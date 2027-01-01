@@ -334,10 +334,9 @@ fn extras(db: &Db, f: &Folder, mine: &[&MediaFile], title: &str) -> Result<Vec<P
         let c = db.lock();
         let mut s =
             c.prepare("SELECT rel FROM files WHERE folder_id=?1 AND missing=0 AND entry_id!=?2")?;
-        let v = s
-            .query_map([f.id, mine[0].entry_id], |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
-        v
+
+        s.query_map([f.id, mine[0].entry_id], |r| r.get(0))?
+            .collect::<Result<_, _>>()?
     };
     let own = |top: &str| {
         let t = format!("{}\\", top.to_lowercase());
@@ -917,10 +916,10 @@ fn advance(n: i64, finishing: bool) {
 }
 /// Debug builds can copy slowly, to see what happens half way.
 fn slow() {
-    if cfg!(debug_assertions) {
-        if let Some(ms) = std::env::var(SLOW).ok().and_then(|s| s.parse().ok()) {
-            std::thread::sleep(std::time::Duration::from_millis(ms));
-        }
+    if cfg!(debug_assertions)
+        && let Some(ms) = std::env::var(SLOW).ok().and_then(|s| s.parse().ok())
+    {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
     }
 }
 
@@ -1007,17 +1006,16 @@ fn commit(db: &Db, id: i64, p: &Plan) -> Result<()> {
         // The shelf may know this folder under the letter its drive had before.
         let had: Vec<Folder> = {
             let mut s = t.prepare("SELECT id,path,volume FROM folders WHERE tab_id=?1")?;
-            let v = s
-                .query_map([p.tab], |r| {
-                    Ok(Folder {
-                        id: r.get(0)?,
-                        path: r.get(1)?,
-                        volume: r.get(2)?,
-                        ..Default::default()
-                    })
-                })?
-                .collect::<Result<_, _>>()?;
-            v
+
+            s.query_map([p.tab], |r| {
+                Ok(Folder {
+                    id: r.get(0)?,
+                    path: r.get(1)?,
+                    volume: r.get(2)?,
+                    ..Default::default()
+                })
+            })?
+            .collect::<Result<_, _>>()?
         };
         let alike = |a: &str| {
             a.eq_ignore_ascii_case(&path)

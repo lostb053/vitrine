@@ -156,10 +156,10 @@ fn film(mpv: &Mpv, ask_hdr: bool) -> Result<(f64, bool)> {
             .get("video-params/gamma")
             .ok()
             .and_then(|v| v.as_str().map(str::to_string));
-        if let Some(f) = fps {
-            if light.is_some() || !ask_hdr {
-                return Ok((f, light.is_some_and(|g| g == "pq" || g == "hlg")));
-            }
+        if let Some(f) = fps
+            && (light.is_some() || !ask_hdr)
+        {
+            return Ok((f, light.is_some_and(|g| g == "pq" || g == "hlg")));
         }
         std::thread::sleep(Duration::from_millis(100));
     }

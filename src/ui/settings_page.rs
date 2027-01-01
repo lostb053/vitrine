@@ -407,10 +407,9 @@ impl Ui {
                         .next()?
                         .to_string(),
                 )
-            }) {
-                if d.put(&format!("{}_key", n.to_lowercase()), &x).is_ok() {
-                    got.push(n);
-                }
+            }) && d.put(&format!("{}_key", n.to_lowercase()), &x).is_ok()
+            {
+                got.push(n);
             }
         }
         if got.is_empty() {

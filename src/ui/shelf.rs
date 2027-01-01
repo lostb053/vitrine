@@ -464,10 +464,10 @@ impl Ui {
         if sig == self.sig {
             for id in self.order.clone() {
                 let c = self.card(by[&id]);
-                if let Some((r, i)) = self.at.get(&id) {
-                    if self.rows[*r].row_data(*i).as_ref() != Some(&c) {
-                        self.rows[*r].set_row_data(*i, c);
-                    }
+                if let Some((r, i)) = self.at.get(&id)
+                    && self.rows[*r].row_data(*i).as_ref() != Some(&c)
+                {
+                    self.rows[*r].set_row_data(*i, c);
                 }
             }
         } else {
@@ -588,10 +588,11 @@ impl Ui {
             let d = self.db();
             std::thread::spawn(move || match meta::fetch_large(&d, &art, &e) {
                 Ok(true) => later(move |u| {
-                    if u.entry == e.id && u.app.get_poster_open() {
-                        if let Ok(i) = Image::load_from_path(&large) {
-                            u.app.set_large(i);
-                        }
+                    if u.entry == e.id
+                        && u.app.get_poster_open()
+                        && let Ok(i) = Image::load_from_path(&large)
+                    {
+                        u.app.set_large(i);
                     }
                 }),
                 Ok(false) => {}
@@ -652,23 +653,21 @@ impl Ui {
         self.selected = id;
         self.keyed = scroll;
         self.light_card(id);
-        if scroll {
-            if let Some((r, _)) = self.at.get(&id) {
-                let row = if self.app.get_spines() {
-                    372.0
-                } else {
-                    self.app.get_cover_width() * 1.5 + 84.0
-                };
-                let (top, view, y) = (
-                    *r as f32 * row,
-                    self.app.get_shelf_height(),
-                    -self.app.get_shelf_scroll(),
-                );
-                if top < y {
-                    self.app.invoke_scroll_to(-top);
-                } else if top + row > y + view {
-                    self.app.invoke_scroll_to(-(top + row - view));
-                }
+        if scroll && let Some((r, _)) = self.at.get(&id) {
+            let row = if self.app.get_spines() {
+                372.0
+            } else {
+                self.app.get_cover_width() * 1.5 + 84.0
+            };
+            let (top, view, y) = (
+                *r as f32 * row,
+                self.app.get_shelf_height(),
+                -self.app.get_shelf_scroll(),
+            );
+            if top < y {
+                self.app.invoke_scroll_to(-top);
+            } else if top + row > y + view {
+                self.app.invoke_scroll_to(-(top + row - view));
             }
         }
     }

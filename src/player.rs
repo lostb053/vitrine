@@ -33,10 +33,10 @@ pub fn label(f: &MediaFile) -> String {
 /// Everything "Play" lines up, in watching order, with one copy of each. Specials nobody placed can be left out.
 pub fn queue(files: &[MediaFile], start: Option<i64>, specials: bool) -> (Vec<MediaFile>, usize) {
     let chosen = files.iter().find(|f| Some(f.id) == start);
-    if let Some(f) = chosen {
-        if f.kind == "extra" {
-            return (vec![f.clone()], 0);
-        }
+    if let Some(f) = chosen
+        && f.kind == "extra"
+    {
+        return (vec![f.clone()], 0);
     }
     let specials = specials || chosen.is_some_and(order::special);
     let show = files.iter().any(|f| f.kind == "episode");
@@ -310,17 +310,17 @@ impl Player {
                         .map_err(|e| crate::note(&format!("thumbnails: {e:#}")))
                         .ok();
                 }
-                if let Some(x) = g.as_mut() {
-                    if let Some((w, h, p)) = x.at(t) {
-                        let _ = m2.cmd(json!([
-                            "script-message-to",
-                            "vitrine",
-                            "vitrine-thumb-ready",
-                            w.to_string(),
-                            h.to_string(),
-                            p.to_string_lossy()
-                        ]));
-                    }
+                if let Some(x) = g.as_mut()
+                    && let Some((w, h, p)) = x.at(t)
+                {
+                    let _ = m2.cmd(json!([
+                        "script-message-to",
+                        "vitrine",
+                        "vitrine-thumb-ready",
+                        w.to_string(),
+                        h.to_string(),
+                        p.to_string_lossy()
+                    ]));
                 }
             }
         });
@@ -498,10 +498,10 @@ fn on_event(
     }
 }
 fn save(db: &Db, p: Option<crate::player::track::Progress>) {
-    if let Some(p) = p {
-        if let Err(e) = db.progress(&p) {
-            crate::note(&format!("saving progress: {e:#}"));
-        }
+    if let Some(p) = p
+        && let Err(e) = db.progress(&p)
+    {
+        crate::note(&format!("saving progress: {e:#}"));
     }
 }
 /// True for the first caller only, so the player is closed once.
@@ -607,10 +607,8 @@ fn react_prop(
             }
         }
         "fullscreen" => return v.as_bool().map(Signal::Fullscreen),
-        "idle-active" => {
-            if *v == json!(true) && s.seen_any && first_close(closing) {
-                return Some(Signal::Closed(s.error.take()));
-            }
+        "idle-active" if *v == json!(true) && s.seen_any && first_close(closing) => {
+            return Some(Signal::Closed(s.error.take()));
         }
         _ => {}
     }
@@ -626,10 +624,10 @@ fn opened(path: &str, s: &mut State, db: &Db) {
         if s.visit.take() == Some(s.queue[i].id) {
             return;
         }
-        if let Some(tab) = s.shelf {
-            if let Err(e) = crate::library::shelf_position::reached(db, tab, s.queue[i].id) {
-                crate::note(&format!("keeping the shelf's place: {e:#}"));
-            }
+        if let Some(tab) = s.shelf
+            && let Err(e) = crate::library::shelf_position::reached(db, tab, s.queue[i].id)
+        {
+            crate::note(&format!("keeping the shelf's place: {e:#}"));
         }
         // Fresh numbers: the same episode may have been played earlier in this session.
         let f = db

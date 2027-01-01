@@ -396,13 +396,11 @@ pub fn already_running() -> bool {
         let m = CreateMutexW(None, false, w!("VitrineSingleInstance"));
         let taken = GetLastError() == ERROR_ALREADY_EXISTS;
         std::mem::forget(m);
-        if taken {
-            if let Ok(h) = FindWindowW(None, w!("Vitrine")) {
-                if IsIconic(h).as_bool() {
-                    let _ = ShowWindow(h, SW_RESTORE);
-                }
-                let _ = SetForegroundWindow(h);
+        if taken && let Ok(h) = FindWindowW(None, w!("Vitrine")) {
+            if IsIconic(h).as_bool() {
+                let _ = ShowWindow(h, SW_RESTORE);
             }
+            let _ = SetForegroundWindow(h);
         }
         taken
     }

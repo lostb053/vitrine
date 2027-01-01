@@ -46,10 +46,10 @@ impl Tracker {
         });
     }
     pub fn duration(&mut self, d: f64) {
-        if let Some(c) = &mut self.cur {
-            if d > 0.0 {
-                c.duration = d;
-            }
+        if let Some(c) = &mut self.cur
+            && d > 0.0
+        {
+            c.duration = d;
         }
     }
 

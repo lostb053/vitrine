@@ -123,10 +123,8 @@ fn seal_keys(c: &Connection) -> Result<()> {
         }
     }
     // The file would keep the old text in its unused parts otherwise. If this fails, the keys still work.
-    if any {
-        if let Err(e) = c.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);") {
-            crate::note(&format!("tidying the library: {e}"));
-        }
+    if any && let Err(e) = c.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);") {
+        crate::note(&format!("tidying the library: {e}"));
     }
     Ok(())
 }

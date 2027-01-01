@@ -363,6 +363,38 @@ pub fn upsert_entry(
     Ok(c.last_insert_rowid())
 }
 
+/// Reads every name in a shelf again after its type changed. Watch history goes along.
+pub fn reparse(db: &Db, tab: i64) -> Result<()> {
+    let kind = db
+        .tabs()?
+        .into_iter()
+        .find(|t| t.id == tab)
+        .map(|t| Kind::from_str(&t.kind))
+        .unwrap_or(Kind::Mixed);
+    let mut c = db.lock();
+    let tx = c.transaction()?;
+    let files: Vec<(i64, String)> = {
+        let mut s = tx.prepare(
+            "SELECT f.id,f.rel FROM files f JOIN folders d ON d.id=f.folder_id WHERE d.tab_id=?1",
+        )?;
+
+        s.query_map([tab], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?
+    };
+    for (id, rel) in files {
+        let s = crate::library::names::place(&tx, tab, &rel, kind)?;
+        tx.execute(
+            "UPDATE entries SET kind=?2,tried=0 WHERE id=?1 AND match!='manual'",
+            params![s.entry, s.p.entry_kind],
+        )?;
+        crate::library::names::assign(&tx, id, &s)?;
+    }
+    crate::library::order::settle(&tx)?;
+    tx.commit()?;
+    drop(c);
+    db.prune()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -488,37 +520,4 @@ mod tests {
         drop(db);
         let _ = std::fs::remove_dir_all(d);
     }
-}
-
-/// Reads every name in a shelf again after its type changed. Watch history goes along.
-pub fn reparse(db: &Db, tab: i64) -> Result<()> {
-    let kind = db
-        .tabs()?
-        .into_iter()
-        .find(|t| t.id == tab)
-        .map(|t| Kind::from_str(&t.kind))
-        .unwrap_or(Kind::Mixed);
-    let mut c = db.lock();
-    let tx = c.transaction()?;
-    let files: Vec<(i64, String)> = {
-        let mut s = tx.prepare(
-            "SELECT f.id,f.rel FROM files f JOIN folders d ON d.id=f.folder_id WHERE d.tab_id=?1",
-        )?;
-        let v = s
-            .query_map([tab], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<_, _>>()?;
-        v
-    };
-    for (id, rel) in files {
-        let s = crate::library::names::place(&tx, tab, &rel, kind)?;
-        tx.execute(
-            "UPDATE entries SET kind=?2,tried=0 WHERE id=?1 AND match!='manual'",
-            params![s.entry, s.p.entry_kind],
-        )?;
-        crate::library::names::assign(&tx, id, &s)?;
-    }
-    crate::library::order::settle(&tx)?;
-    tx.commit()?;
-    drop(c);
-    db.prune()
 }

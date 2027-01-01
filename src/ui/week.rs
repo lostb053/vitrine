@@ -110,10 +110,10 @@ fn until(s: i64) -> String {
 /// The sentence for the placard.
 fn facts(s: &Space, on: Date, now: i64) -> String {
     let mut v = vec![codes(s)];
-    if let [p] = &s.parts[..] {
-        if !p.title.is_empty() {
-            v.push(p.title.clone());
-        }
+    if let [p] = &s.parts[..]
+        && !p.title.is_empty()
+    {
+        v.push(p.title.clone());
     }
     if let Some(t) = s.at.filter(|_| !s.came) {
         let d = week::local(t);
@@ -390,11 +390,11 @@ impl Ui {
             .and_then(|n| n.parse().ok());
         self.app.set_home("week".into());
         self.open(s.entry);
-        if let Some(n) = season {
-            if self.entry != 0 {
-                self.season = n;
-                self.show_info();
-            }
+        if let Some(n) = season
+            && self.entry != 0
+        {
+            self.season = n;
+            self.show_info();
         }
     }
 }

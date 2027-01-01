@@ -312,10 +312,9 @@ fn daily_backup(cx: &Cx) {
             .and_then(|t| t.elapsed().ok())
             .is_none_or(|e| e > Duration::from_secs(86400))
             && !d.tabs().unwrap_or_default().is_empty()
+            && let Err(e) = d.backup(&p.backups(), 10)
         {
-            if let Err(e) = d.backup(&p.backups(), 10) {
-                note(&format!("backup: {e:#}"));
-            }
+            note(&format!("backup: {e:#}"));
         }
     });
 }
@@ -563,10 +562,8 @@ impl Ui {
                 if let Some(s) = u.ok(r) {
                     u.say(&s);
                 }
-                if u.app.get_page() == "settings" {
-                    if !u.at_section(Section::PlayerFiles) {
-                        u.same_section();
-                    }
+                if u.app.get_page() == "settings" && !u.at_section(Section::PlayerFiles) {
+                    u.same_section();
                 }
             });
         });

@@ -231,10 +231,10 @@ mod tests {
         let (mut seen, mut next) = (std::collections::HashSet::from([0usize]), vec![0usize]);
         while let Some(i) = next.pop() {
             for k in ["left", "right", "up", "down"] {
-                if let Some(j) = toward(&all, i, k) {
-                    if seen.insert(j) {
-                        next.push(j);
-                    }
+                if let Some(j) = toward(&all, i, k)
+                    && seen.insert(j)
+                {
+                    next.push(j);
                 }
             }
         }

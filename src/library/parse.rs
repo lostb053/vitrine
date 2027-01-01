@@ -120,32 +120,30 @@ pub fn words(raw: &str) -> String {
 pub fn clean_title(raw: &str) -> String {
     let mut t = tidy(&bare(raw));
     // Dotted release names carry the year without brackets: "Title.2017.1080p".
-    if !raw.trim().contains(' ') {
-        if let Some((a, b)) = t.rsplit_once(' ') {
-            if year_of(&format!(" {b}")).is_some() && !a.is_empty() {
-                t = a.to_string();
-            }
-        }
+    if !raw.trim().contains(' ')
+        && let Some((a, b)) = t.rsplit_once(' ')
+        && year_of(&format!(" {b}")).is_some()
+        && !a.is_empty()
+    {
+        t = a.to_string();
     }
     let t2 = YEAR_TAIL.replace(&t, "").to_string();
     let mut t = if t2.trim().is_empty() { t } else { t2 };
-    if !t.contains('.') {
-        if let (Some(y), true) = (year_of(&format!(" {t}")), t.len() > 6) {
-            if let Some(p) = t.rfind(&format!("({y})")) {
-                t = t[..p].to_string();
-            }
-        }
+    if !t.contains('.')
+        && let (Some(y), true) = (year_of(&format!(" {t}")), t.len() > 6)
+        && let Some(p) = t.rfind(&format!("({y})"))
+    {
+        t = t[..p].to_string();
     }
     let t = tidy(&t);
     // "AX paper moon": a short uploader tag in front of an otherwise lowercase name.
-    if let Some((a, b)) = t.split_once(' ') {
-        if (2..=4).contains(&a.len())
-            && a.chars().all(|c| c.is_ascii_uppercase())
-            && b.chars().any(|c| c.is_alphabetic())
-            && b == b.to_lowercase()
-        {
-            return title_case(b);
-        }
+    if let Some((a, b)) = t.split_once(' ')
+        && (2..=4).contains(&a.len())
+        && a.chars().all(|c| c.is_ascii_uppercase())
+        && b.chars().any(|c| c.is_alphabetic())
+        && b == b.to_lowercase()
+    {
+        return title_case(b);
     }
     if t == t.to_lowercase() {
         title_case(&t)
@@ -182,10 +180,10 @@ pub fn key(s: &str) -> String {
 pub fn sort_key(s: &str) -> String {
     let k = key(s);
     for a in ["the ", "a ", "an "] {
-        if let Some(r) = k.strip_prefix(a) {
-            if !r.is_empty() {
-                return r.to_string();
-            }
+        if let Some(r) = k.strip_prefix(a)
+            && !r.is_empty()
+        {
+            return r.to_string();
         }
     }
     k

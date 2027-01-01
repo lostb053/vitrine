@@ -497,17 +497,17 @@ impl Ui {
     fn drives_drop(&mut self, keep: bool) {
         let (held, aim) = (self.drives.held.take(), self.drives.aim.take());
         self.app.global::<Drives>().set_target("".into());
-        if let (true, Some(h), Some(a)) = (keep, held, aim) {
-            if h.1 != a {
-                match self.verdict(h, a) {
-                    (true, _) if h.0 < 0 => self.take_back(-h.0),
-                    (true, _) => {
-                        let id = |i: usize| self.drives.stands[i].disk.disk.id.clone();
-                        let (f, t) = (id(h.1), id(a));
-                        self.ask_move(h.0, &f, &t);
-                    }
-                    (false, why) => self.say(&format!("{why}.")),
+        if let (true, Some(h), Some(a)) = (keep, held, aim)
+            && h.1 != a
+        {
+            match self.verdict(h, a) {
+                (true, _) if h.0 < 0 => self.take_back(-h.0),
+                (true, _) => {
+                    let id = |i: usize| self.drives.stands[i].disk.disk.id.clone();
+                    let (f, t) = (id(h.1), id(a));
+                    self.ask_move(h.0, &f, &t);
                 }
+                (false, why) => self.say(&format!("{why}.")),
             }
         }
         self.show_drives();

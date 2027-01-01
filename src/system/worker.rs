@@ -122,10 +122,10 @@ pub fn start(cx: Cx, rx: Receiver<Job>, tell: impl Fn(News) + Send + Sync + 'sta
                 }
             })
             .collect();
-        if !due.is_empty() {
-            if let Err(e) = refresh_lists(&c, due.contains(&true), t) {
-                crate::note(&format!("episode lists: {e:#}"));
-            }
+        if !due.is_empty()
+            && let Err(e) = refresh_lists(&c, due.contains(&true), t)
+        {
+            crate::note(&format!("episode lists: {e:#}"));
         }
     });
     let (c, l) = (cx.clone(), lists.clone());
@@ -335,10 +335,9 @@ fn unnamed(cx: &Cx, rematch: bool) -> Result<(Vec<crate::library::db::Entry>, Ha
     let tried: HashMap<i64, i64> = {
         let c = cx.db.lock();
         let mut s = c.prepare("SELECT id,tried FROM entries")?;
-        let v = s
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<_, _>>()?;
-        v
+
+        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?
     };
     // Sonarr and Radarr are exact, so their titles are only redone when something else is preferred.
     let arr_first = meta::order(&cx.db)[0].0 == "arr";
@@ -676,10 +675,8 @@ fn watch(cx: Cx, board: Arc<Board>) {
             .ok();
             if let Some(w) = &mut w {
                 for (_, p, on) in &state {
-                    if *on {
-                        if let Err(e) = w.watch(p.as_ref(), RecursiveMode::Recursive) {
-                            crate::note(&format!("watching {p}: {e}"));
-                        }
+                    if *on && let Err(e) = w.watch(p.as_ref(), RecursiveMode::Recursive) {
+                        crate::note(&format!("watching {p}: {e}"));
                     }
                 }
             }

@@ -178,10 +178,9 @@ fn merge(db: &Db, entry: i64, l: &List) -> Result<()> {
         let listed: std::collections::HashSet<i32> = there.iter().map(|x| x.0).collect();
         let had: Vec<(i32, i32)> = {
             let mut s = t.prepare("SELECT season,episode FROM episodes p WHERE entry_id=?1 AND NOT EXISTS(SELECT 1 FROM files f WHERE f.entry_id=p.entry_id AND f.season=p.season AND p.episode BETWEEN f.episode AND COALESCE(f.episode_end,f.episode))")?;
-            let v = s
-                .query_map([entry], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<Result<_, _>>()?;
-            v
+
+            s.query_map([entry], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?
         };
         for (s, e) in had {
             if listed.contains(&s) && !there.contains(&(s, e)) {
@@ -360,12 +359,11 @@ mod tests {
             let mut s = c
                 .prepare("SELECT episode,title,plot,aired FROM episodes ORDER BY episode")
                 .unwrap();
-            let v = s
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+
+            s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
                 .unwrap()
                 .map(Result::unwrap)
-                .collect();
-            v
+                .collect()
         };
         assert_eq!(
             rows.iter()
