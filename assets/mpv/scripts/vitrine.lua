@@ -24,6 +24,7 @@ local p = { pos = 0, dur = 0, pause = false, vol = 100, vol_max = 200, mute = fa
 local data = { queue = {}, upnext = 10, autoplay = true }
 local mini = false -- Vitrine shows the video small and paused below its shelf
 local held = nil -- the row of the queue that is being dragged
+local put_back = -1 -- when another key ended such a drag: newer mpv reports that before the key itself
 
 local bar = {}
 -- The volume at a point of its bar. It holds on to 100% a little, because that is what people aim for.
@@ -903,7 +904,7 @@ function click(e)
   elseif e.event == 'up' then
     if dragging == 'seek' and p.dur > 0 then mp.commandv('seek', bar_time(mx), 'absolute+exact') end
     if (dragging == 'from' or dragging == 'to') and scene and scene.b then scene_drag(true) end
-    if held then let_go() end
+    if held and e.canceled then held = nil; put_back = mp.get_time() elseif held then let_go() end
     mpv_lets_go(false); dragging = nil; dirty = true
   end
 end
@@ -927,7 +928,7 @@ local function wheel(d, name)
 end
 wheel(1, 'WHEEL_UP'); wheel(-1, 'WHEEL_DOWN')
 mp.add_forced_key_binding('ESC', 'escape', function()
-  if held then held = nil; dirty = true elseif panel then panel = nil; dirty = true elseif menu then menu = nil; dirty = true elseif scene then scene_off() elseif mp.get_property_bool('fullscreen') and not data.full then mp.set_property_bool('fullscreen', false) else mp.commandv('script-message', 'vitrine-close') end
+  if held or mp.get_time() - put_back < .2 then held = nil; put_back = -1; dirty = true elseif panel then panel = nil; dirty = true elseif menu then menu = nil; dirty = true elseif scene then scene_off() elseif mp.get_property_bool('fullscreen') and not data.full then mp.set_property_bool('fullscreen', false) else mp.commandv('script-message', 'vitrine-close') end
 end)
 mp.add_key_binding(nil, 'audio', function() open('audio') end)
 mp.add_key_binding(nil, 'subs', function() open('sub') end)
