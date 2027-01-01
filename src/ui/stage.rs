@@ -71,7 +71,7 @@ impl Ui {
             let host = match self.host { Some(h) => h, None => { let p = win::slint_hwnd(self.app.window()).ok_or_else(|| anyhow::anyhow!("no window handle"))?; win::create_host(p)? } }; Ok((exe, host)) })();
         let Some((exe, host)) = self.ok(r) else { return };
         // Something else may still be waiting in the bar.
-        let last = self.player.take(); self.set_bar(false); self.stage.glide.stop(); self.stage.no += 1; self.stage.shown = false; let no = self.stage.no;
+        let last = self.player.take(); self.set_bar(false); self.stage.glide.stop(); self.stage.no += 1; self.stage.shown = false; self.filled = false; let no = self.stage.no;
         // The video waits below the window until it has a picture, and the name of the title stands there until then.
         self.host = Some(host); win::lay(Way::Out.end()); win::show_host(true); win::listens(true); crate::lines::let_go();
         self.app.global::<Mini>().set_coming(if let [e] = titles.as_slice() { e.title.as_str().into() } else { SharedString::default() }); self.app.set_playing(true);
