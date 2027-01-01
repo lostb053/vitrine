@@ -1,7 +1,8 @@
 //! The drives page: each drive is a cabinet, and a title dragged to another one moves there.
 use super::*;
-use crate::cabinet::{self, Book};
-use crate::{disks, moving};
+use crate::library::disks;
+use crate::library::moving;
+use crate::ui::drive_shelf::{self, Book};
 
 const PAD: f32 = 14.0;
 const TOP: f32 = 24.0;
@@ -11,7 +12,7 @@ const GAP: f32 = 34.0;
 struct Stand {
     disk: disks::Shown,
     x: f32,
-    case: cabinet::Case,
+    case: drive_shelf::Case,
 }
 #[derive(Default)]
 pub struct State {
@@ -151,7 +152,7 @@ impl Ui {
             };
             let arrived: i64 = coming.map(|m| m.done / 2).sum();
             let other = (s.disk.total - s.disk.free - mine - arrived).max(0);
-            let case = cabinet::fill(&books, other, total, iw, ih);
+            let case = drive_shelf::fill(&books, other, total, iw, ih);
             let spines: Vec<DriveSpine> = case
                 .spines
                 .iter()
@@ -195,7 +196,7 @@ impl Ui {
     }
     fn drive_spine(
         &self,
-        p: &cabinet::Spine,
+        p: &drive_shelf::Spine,
         s: &disks::Shown,
         line: &[moving::Progress],
     ) -> DriveSpine {
@@ -537,7 +538,7 @@ impl Ui {
         self.app.set_menu(model(v));
     }
     fn drives_key(&mut self, k: &str) -> bool {
-        let all: Vec<(f32, cabinet::Spine)> = self
+        let all: Vec<(f32, drive_shelf::Spine)> = self
             .drives
             .stands
             .iter()
@@ -550,7 +551,7 @@ impl Ui {
             })
             .collect();
         let hot = self.drives.hot;
-        let at = |s: &(f32, cabinet::Spine)| {
+        let at = |s: &(f32, drive_shelf::Spine)| {
             self.drives
                 .stands
                 .iter()
@@ -561,7 +562,7 @@ impl Ui {
             .iter()
             .position(|s| s.1.entry == hot.0 && at(s) == hot.1)
         {
-            Some(i) => cabinet::toward(&all, i, k),
+            Some(i) => drive_shelf::toward(&all, i, k),
             None => (!all.is_empty()).then_some(0),
         };
         let Some(i) = to else { return false };
@@ -779,7 +780,7 @@ fn soon(s: f64) -> String {
 /// What the dialog says: the message, and the warning if there is one.
 fn move_words(
     p: &moving::Plan,
-    who: &Result<Vec<crate::arr::Home>>,
+    who: &Result<Vec<crate::online::arr::Home>>,
     left: i64,
 ) -> (String, String) {
     let others = p.items.len() - p.videos();

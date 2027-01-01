@@ -1,6 +1,6 @@
 //! The pages that show what changed in each version, and the privacy policy.
 use super::*;
-use crate::changelog::{self, Kind, Line, Version};
+use crate::online::changelog::{self, Kind, Line, Version};
 
 /// Anything Slint can't lay out is shown as it was written.
 fn styled(text: &str) -> slint::StyledText {

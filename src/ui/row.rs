@@ -1,8 +1,8 @@
 //! The order row on a show's page: seasons with films and specials between them.
 use super::*;
-use crate::db::Place;
-use crate::order::{self, Step};
-use crate::ribbon::{self, Drag, Kind, Piece};
+use crate::library::db::Place;
+use crate::library::order::{self, Step};
+use crate::ui::ribbon::{self, Drag, Kind, Piece};
 
 #[derive(Default)]
 pub struct Row {

@@ -1,8 +1,14 @@
 //! One viewing session: builds the queue, runs embedded mpv, records progress, serves seek thumbnails.
-use crate::db::{Db, Entry, MediaFile};
-use crate::mpv::{Event, Mpv};
-use crate::order;
-use crate::track::Tracker;
+pub mod mpv;
+pub mod probe;
+pub mod scenes;
+pub mod screen;
+pub mod track;
+
+use crate::library::db::{Db, Entry, MediaFile};
+use crate::library::order;
+use crate::player::mpv::{Event, Mpv};
+use crate::player::track::Tracker;
 use anyhow::{Result, bail};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -147,7 +153,7 @@ pub struct Player {
     state: Arc<Mutex<State>>,
     db: Db,
     /** Its files stay where they are until this is gone. */
-    _here: Vec<crate::moving::Watching>,
+    _here: Vec<crate::library::moving::Watching>,
 }
 /// What the small player below the shelf shows.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -186,7 +192,7 @@ pub struct Setup<'a> {
     /** The app itself is full screen. */
     pub full: bool,
     /** A whole shelf is played, and its place is kept. */
-    pub shelf: Option<crate::run::Shelf>,
+    pub shelf: Option<crate::library::shelf_position::Shelf>,
 }
 
 impl Player {
@@ -201,7 +207,7 @@ impl Player {
     ) -> Result<Self> {
         let here = titles
             .iter()
-            .map(|e| crate::moving::watching(e.id))
+            .map(|e| crate::library::moving::watching(e.id))
             .collect();
         let titles = titles
             .into_iter()
@@ -224,7 +230,7 @@ impl Player {
             bail!("Nothing to play. The drive may not be connected.");
         }
         if let Some(s) = &set.shelf {
-            match crate::run::begin(db, s, &q)? {
+            match crate::library::shelf_position::begin(db, s, &q)? {
                 Some(i) => at = i,
                 None => (at, from) = (0, From::Start),
             }
@@ -413,20 +419,20 @@ fn overlay(db: &Db, parts: &[Part], full: bool) -> Result<Value> {
     for p in parts {
         items.extend(controls(
             p,
-            &crate::next::gaps(&p.files, &db.listing(p.entry.id)?, specials, &p.queue),
+            &crate::library::up_next::gaps(&p.files, &db.listing(p.entry.id)?, specials, &p.queue),
             if p.entry.kind == "movie" {
-                crate::stings::of(db, p.entry.id)
+                crate::online::credits_scenes::of(db, p.entry.id)
             } else {
                 ""
             },
         ));
     }
     Ok(
-        json!({"queue": items, "shelf": parts.len() > 1, "upnext": db.num("upnext"), "autoplay": db.on("autoplay"), "motion": db.on("motion") && crate::win::animations(), "full": full}),
+        json!({"queue": items, "shelf": parts.len() > 1, "upnext": db.num("upnext"), "autoplay": db.on("autoplay"), "motion": db.on("motion") && crate::system::win::animations(), "full": full}),
     )
 }
 /// One title's part of the queue, as the controls want it.
-fn controls(p: &Part, gaps: &[Option<crate::next::Gap>], sting: &str) -> Vec<Value> {
+fn controls(p: &Part, gaps: &[Option<crate::library::up_next::Gap>], sting: &str) -> Vec<Value> {
     let (entry, c) = (&p.entry, p.entry.color);
     let accent = if c == 0 {
         "BFD68F".into()
@@ -438,9 +444,9 @@ fn controls(p: &Part, gaps: &[Option<crate::next::Gap>], sting: &str) -> Vec<Val
             (c >> 16) & 255
         )
     };
-    let left = |g: &Option<crate::next::Gap>| match g {
-        Some(crate::next::Gap::Missing(c, _)) => format!("{c} missing"),
-        Some(crate::next::Gap::Away(c, _)) => format!("{c} unplugged"),
+    let left = |g: &Option<crate::library::up_next::Gap>| match g {
+        Some(crate::library::up_next::Gap::Missing(c, _)) => format!("{c} missing"),
+        Some(crate::library::up_next::Gap::Away(c, _)) => format!("{c} unplugged"),
         None => String::default(),
     };
     p.queue.iter().zip(gaps).map(|(f, g)| json!({"entry": entry.id, "accent": accent, "alang": entry.alang, "slang": entry.slang, "gap": left(g), "sting": if f.kind == "movie" { sting } else { "" }, "label": label(f), "title": if f.title.is_empty() && f.kind != "episode" { stem(f) } else { f.title.clone() }, "show": entry.title, "season": f.season.unwrap_or(-1), "dur": f.duration, "watched": f.watched})).collect()
@@ -491,7 +497,7 @@ fn on_event(
         signal(x);
     }
 }
-fn save(db: &Db, p: Option<crate::track::Progress>) {
+fn save(db: &Db, p: Option<crate::player::track::Progress>) {
     if let Some(p) = p {
         if let Err(e) = db.progress(&p) {
             crate::note(&format!("saving progress: {e:#}"));
@@ -560,7 +566,7 @@ fn react(e: Event, s: &mut State, db: &Db, closing: &AtomicBool, asks: &Asks) ->
 fn on_scene(a: &[String], asks: &Asks) -> Option<Signal> {
     let n = |i: usize| a.get(i).and_then(|t| t.parse::<f64>().ok());
     match a[0].as_str() {
-        "vitrine-scene-stop" => crate::scenes::stop(),
+        "vitrine-scene-stop" => crate::player::scenes::stop(),
         "vitrine-scene-show" => return Some(Signal::Scene),
         _ => {
             if let (Some(from), Some(to)) = (n(1), n(2)) {
@@ -621,7 +627,7 @@ fn opened(path: &str, s: &mut State, db: &Db) {
             return;
         }
         if let Some(tab) = s.shelf {
-            if let Err(e) = crate::run::reached(db, tab, s.queue[i].id) {
+            if let Err(e) = crate::library::shelf_position::reached(db, tab, s.queue[i].id) {
                 crate::note(&format!("keeping the shelf's place: {e:#}"));
             }
         }
@@ -645,7 +651,7 @@ struct Cutter {
 }
 impl Cutter {
     fn cut(&self, from: f64, to: f64, signal: Arc<impl Fn(Signal) + Send + Sync + 'static>) {
-        use crate::scenes::{Word, enqueue};
+        use crate::player::scenes::{Word, enqueue};
         let (m, closing) = (self.mpv.clone(), self.closing.clone());
         let tell = move |w: Word| {
             let (kind, what, more) = match w {
@@ -684,7 +690,7 @@ impl Cutter {
             }
         }
     }
-    fn plan(&self, from: f64, to: f64) -> Result<crate::scenes::Cut> {
+    fn plan(&self, from: f64, to: f64) -> Result<crate::player::scenes::Cut> {
         // Not by its place in mpv's list: that one can have been put in another order.
         let now = self.state.lock().file().cloned();
         let Some((f, entry)) = now
@@ -693,8 +699,8 @@ impl Cutter {
         else {
             bail!("Nothing is playing.")
         };
-        use crate::scenes::{Cut, ffmpeg, name, room, tracks};
-        if crate::moving::busy(&self.db, entry.id)? {
+        use crate::player::scenes::{Cut, ffmpeg, name, room, tracks};
+        if crate::library::moving::busy(&self.db, entry.id)? {
             bail!("This title is being moved. Save the scene when that's done.");
         }
         let (exe, file) = (ffmpeg(&self.db)?, f.path());
@@ -702,11 +708,11 @@ impl Cutter {
         room(
             &file,
             (to - from) / length.max(1.0),
-            crate::disks::of(&file.to_string_lossy()),
+            crate::library::disks::of(&file.to_string_lossy()),
         )?;
         Ok(Cut {
             exe,
-            probe: crate::probe::ffprobe(&self.db),
+            probe: crate::player::probe::ffprobe(&self.db),
             db: self.db.clone(),
             entry: entry.id,
             from,
@@ -714,7 +720,7 @@ impl Cutter {
             name: name(&entry.title, &label(f), from),
             audio: tracks(&self.mpv, "audio")?,
             subs: tracks(&self.mpv, "sub")?,
-            _here: crate::moving::watching(entry.id),
+            _here: crate::library::moving::watching(entry.id),
             file,
         })
     }
@@ -851,7 +857,7 @@ mod tests {
         assert_eq!((q.len(), q[at].id), (4, 4));
         // A special that was given a place plays there, whatever the setting says.
         let mut v = v;
-        v[3].place = Some(crate::db::Place {
+        v[3].place = Some(crate::library::db::Place {
             season: 1,
             episode: 2,
             rank: 0.0,

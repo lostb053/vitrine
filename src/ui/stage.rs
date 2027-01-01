@@ -169,7 +169,7 @@ impl Ui {
         titles: Vec<Entry>,
         first: Option<i64>,
         from: player::From,
-        shelf: Option<run::Shelf>,
+        shelf: Option<shelf_position::Shelf>,
     ) {
         if self.app.get_playing() {
             return;
@@ -213,7 +213,7 @@ impl Ui {
         win::lay(Way::Out.end());
         win::show_host(true);
         win::listens(true);
-        crate::lines::let_go();
+        crate::library::lines::let_go();
         self.app
             .global::<Mini>()
             .set_coming(if let [e] = titles.as_slice() {
@@ -315,7 +315,7 @@ impl Ui {
                 }
             }
             Signal::Scene => {
-                if let Some(p) = crate::scenes::last() {
+                if let Some(p) = crate::player::scenes::last() {
                     explore(&p, true);
                 }
             }

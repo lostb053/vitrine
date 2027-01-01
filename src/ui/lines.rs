@@ -1,6 +1,6 @@
 //! The page where a remembered line is looked up.
 use super::*;
-use crate::lines::{self, Hit};
+use crate::library::lines::{self, Hit};
 
 #[derive(Default)]
 pub struct State {

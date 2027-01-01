@@ -1,8 +1,12 @@
 //! Connects the interface to the library. Everything here runs on the UI thread unless it says otherwise.
-use crate::db::{Db, Entry, MediaFile, Tab};
+use crate::library::db::{Db, Entry, MediaFile, Tab};
+use crate::library::{moving, names, ops, parse, scan, shelf_position, up_next};
+use crate::online::{arr, lists, meta};
+use crate::player::screen;
 use crate::player::{self, Player, Signal};
-use crate::update::{self, Paths};
-use crate::worker::{self, Cx, Job, News};
+use crate::system::update::{self, Paths};
+use crate::system::win;
+use crate::system::worker::{self, Cx, Job, News};
 use crate::*;
 use anyhow::Result;
 use slint::{
@@ -14,11 +18,15 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
-mod care;
 mod changelog;
+mod details;
+mod drive_shelf;
 mod drives;
 mod lines;
+mod maintenance;
+mod ribbon;
 mod row;
+mod settings;
 mod stage;
 mod week;
 
@@ -56,7 +64,7 @@ enum Pending {
     Restore(std::path::PathBuf),
     Update(update::Update),
     Restart,
-    Leave(care::Goal),
+    Leave(maintenance::Goal),
     /** A title, the address of the poster it could have, and that poster once it's here. */
     Poster(i64, String, Option<Vec<u8>>),
 }
@@ -96,7 +104,7 @@ struct Ui {
     week: week::State,
     lines: lines::State,
     screen: screen::Screen,
-    care: care::State,
+    maintenance: maintenance::State,
     /** The video fills the screen. */
     filled: bool,
     pending: Pending,
@@ -182,7 +190,9 @@ fn plural(n: i64, w: &str) -> String {
     format!("{n} {w}{}", if n == 1 { "" } else { "s" })
 }
 fn day(t: i64) -> String {
-    crate::week::local(t).strftime("%-d %b %Y").to_string()
+    crate::library::week::local(t)
+        .strftime("%-d %b %Y")
+        .to_string()
 }
 
 pub fn run(paths: Paths) -> Result<()> {
@@ -197,7 +207,7 @@ pub fn run(paths: Paths) -> Result<()> {
         db: db.clone(),
         paths: paths.clone(),
         jobs,
-        lines: Arc::new(crate::lines::open(&paths.lines())?),
+        lines: Arc::new(crate::library::lines::open(&paths.lines())?),
     };
     let dtx = decoders(&paths.art());
 
@@ -236,7 +246,7 @@ pub fn run(paths: Paths) -> Result<()> {
         week: week::State::default(),
         lines: lines::State::default(),
         screen: screen::Screen::new(paths.screen()),
-        care: care::State::default(),
+        maintenance: maintenance::State::default(),
         filled: false,
         pending: Pending::None,
         found: vec![],
@@ -284,7 +294,7 @@ pub fn run(paths: Paths) -> Result<()> {
             News::Update(v) => u.update_out(&v),
         })
     });
-    crate::lines::start(db.clone(), cx.lines.clone(), |n| {
+    crate::library::lines::start(db.clone(), cx.lines.clone(), |n| {
         later(move |u| u.lines_left(n))
     });
     cx.lines.wake();
@@ -362,7 +372,7 @@ fn closing() -> slint::CloseRequestResponse {
         }
         u.save_draft();
         if u.unsaved() {
-            u.leave(care::Goal::Close);
+            u.leave(maintenance::Goal::Close);
             return true;
         }
         let (what, why, yes) = if moving::now().is_some() {
@@ -378,7 +388,7 @@ fn closing() -> slint::CloseRequestResponse {
                 ),
                 "Stop and close",
             )
-        } else if crate::scenes::busy() {
+        } else if crate::player::scenes::busy() {
             (
                 "Close now?",
                 "A scene is still being saved. If you close now, you'll have to mark it again."
@@ -1135,7 +1145,7 @@ impl Ui {
         let now = next.map_or(0, |n| n.id);
         let show = seasons.iter().any(|s| *s > 0);
         let conv = |f: &MediaFile| FileInfo {
-            loose: show && crate::order::loose(f),
+            loose: show && crate::library::order::loose(f),
             ..file_info(f, hide && !f.watched, f.id == now && begun)
         };
         self.app.set_seasons(model(
@@ -1178,21 +1188,23 @@ impl Ui {
         self.app.set_season(self.season);
     }
     /// What "Continue" plays, and a sentence if something should have come before it.
-    fn ahead(&self, d: &Db, files: &[MediaFile]) -> (next::Next, String) {
-        let n = next::next(
+    fn ahead(&self, d: &Db, files: &[MediaFile]) -> (up_next::Next, String) {
+        let n = up_next::next(
             files,
             &d.listing(self.entry).unwrap_or_default(),
             !d.on("skip_specials"),
-            &crate::week::local(crate::db::now()).date().to_string(),
+            &crate::library::week::local(crate::library::db::now())
+                .date()
+                .to_string(),
         );
         let said = n
             .gap
             .as_ref()
             .map(|g| {
-                next::words(
+                up_next::words(
                     g,
-                    &if let next::Gap::Away(_, f) = g {
-                        crate::disks::called(d, *f)
+                    &if let up_next::Gap::Away(_, f) = g {
+                        crate::library::disks::called(d, *f)
                     } else {
                         String::default()
                     },
@@ -1262,10 +1274,11 @@ impl Ui {
             return;
         }
         // What a search found isn't a shelf, so nothing is remembered about it.
-        let shelf = (self.tab > 0 && parse::key(&self.query).is_empty()).then(|| run::Shelf {
-            tab: self.tab,
-            titles: self.order.clone(),
-        });
+        let shelf =
+            (self.tab > 0 && parse::key(&self.query).is_empty()).then(|| shelf_position::Shelf {
+                tab: self.tab,
+                titles: self.order.clone(),
+            });
         self.launch(v, None, player::From::Resume, shelf);
     }
     fn start(&mut self, titles: Vec<Entry>, first: Option<i64>, from: player::From) {
@@ -1921,7 +1934,7 @@ impl Ui {
         self.app.set_found(ModelRc::default());
         let d = self.db();
         std::thread::spawn(move || {
-            let (mut v, heard) = crate::web::first(|| meta::search_all(&d, &t, y, &e.kind));
+            let (mut v, heard) = crate::online::web::first(|| meta::search_all(&d, &t, y, &e.kind));
             v.truncate(20);
             later(move |u| {
                 if u.search_no == n {
@@ -1996,7 +2009,7 @@ impl Ui {
         self.search_no += 1;
         let (d, art) = (self.db(), self.cx.paths.art());
         std::thread::spawn(move || {
-            let r = crate::web::first(|| settle_match(&d, &art, &e, &c));
+            let r = crate::online::web::first(|| settle_match(&d, &art, &e, &c));
             later(move |u| {
                 u.app.set_status("".into());
                 let mut id = e.id;
@@ -2065,7 +2078,7 @@ impl Ui {
             &v,
             self.lacks(i),
             &held,
-            self.care.open.len(),
+            self.maintenance.open.len(),
         )
     }
     fn show_section(&mut self, i: i32) {
@@ -2314,7 +2327,7 @@ impl Ui {
     }
 }
 
-fn play_label(next: &next::Next, begun: bool, show: bool) -> String {
+fn play_label(next: &up_next::Next, begun: bool, show: bool) -> String {
     match &next.play {
         Some(_) if next.done => "Watch again".into(),
         Some(n) if next.gap.is_some() => format!(
@@ -2333,7 +2346,7 @@ fn play_label(next: &next::Next, begun: bool, show: bool) -> String {
             }
         }
         None => match &next.gap {
-            Some(next::Gap::Away(c, _)) => format!("Continue {c}"),
+            Some(up_next::Gap::Away(c, _)) => format!("Continue {c}"),
             _ => "Play".into(),
         },
         Some(_) if !begun => "Play".into(),
@@ -2688,7 +2701,7 @@ fn stays_lit(lit: i64, over: i64, keyed: bool) -> bool {
     lit != 0 && (keyed || lit == over)
 }
 fn wire(app: &App) {
-    care::wire(app);
+    maintenance::wire(app);
     row::wire(app);
     drives::wire(app);
     week::wire(app);
@@ -3243,7 +3256,7 @@ fn show_log(u: &mut Ui) {
                 let first = l.detail.lines().next().unwrap_or("").to_string();
                 LogLine {
                     id: l.id as i32,
-                    time: crate::week::local(l.ts)
+                    time: crate::library::week::local(l.ts)
                         .strftime("%-d %b, %H:%M")
                         .to_string()
                         .into(),
@@ -3532,7 +3545,7 @@ fn drive_act(x: &App, g: &dyn Fn(usize) -> String, n: i32) -> bool {
             let way = g(2);
             let (f, t) = way.split_once(' ').unwrap_or_default();
             ui(|u| {
-                let all = crate::disks::all(&u.cx.db).unwrap_or_default();
+                let all = crate::library::disks::all(&u.cx.db).unwrap_or_default();
                 let of = |l: &str| {
                     all.iter()
                         .find(|d| d.disk.letter.starts_with(l))

@@ -1,6 +1,6 @@
 //! The page for one week: a cabinet with a compartment for each day.
 use super::*;
-use crate::week::{self, Space, State as Is};
+use crate::library::week::{self, Space, State as Is};
 use jiff::{ToSpan, civil::Date};
 
 #[derive(Default)]
@@ -150,7 +150,7 @@ impl Ui {
             self.week.clock.stop();
             return;
         }
-        let now = crate::db::now();
+        let now = crate::library::db::now();
         let today = week::local(now).date();
         let this = week::monday(today);
         let first = self.week.first.unwrap_or(this);
@@ -298,7 +298,7 @@ impl Ui {
                 .unwrap_or_default()
                 .into(),
         );
-        let now = crate::db::now();
+        let now = crate::library::db::now();
         let first = self
             .week
             .first
@@ -315,7 +315,7 @@ impl Ui {
         g.set_hot_x(s.day as f32 * g.get_bay());
     }
     fn week_turn(&mut self, by: i32) {
-        let this = week::monday(week::local(crate::db::now()).date());
+        let this = week::monday(week::local(crate::library::db::now()).date());
         let at = self.week.first.unwrap_or(this);
         // A year either way is as far as anyone needs to look.
         let to = if by == 0 {
@@ -440,7 +440,7 @@ pub(super) fn wire(app: &App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::week::Part;
+    use crate::library::week::Part;
     fn part(c: &str, state: Is) -> Part {
         Part {
             code: c.into(),

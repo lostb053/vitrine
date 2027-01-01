@@ -1,43 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-mod arr;
-mod cabinet;
-mod changelog;
-mod db;
-mod details;
-mod disks;
-mod hands;
-mod history;
-mod lines;
-mod lists;
-mod meta;
-mod moving;
-mod mpv;
-mod names;
-mod next;
-mod ops;
-mod order;
-mod parse;
+mod library;
+mod online;
 mod player;
-mod probe;
-mod ribbon;
-mod run;
-mod scan;
-mod scenes;
-mod screen;
-mod secret;
-mod settings;
-mod stings;
-mod track;
+mod system;
 mod ui;
-mod update;
-mod web;
-mod week;
-mod win;
-mod worker;
 slint::include_modules!();
 
+use player::screen;
 use std::io::Write;
 use std::sync::OnceLock;
+use system::{update, win};
 
 static ERRORS: OnceLock<std::path::PathBuf> = OnceLock::new();
 /// Technical log, separate from the activity log.
