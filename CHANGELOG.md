@@ -2,6 +2,16 @@
 
 What's new in each version, newest first. The text of a release is taken from here.
 
+## 1.8.0
+
+**New**
+- **Look something up without losing your place.** The arrow at the top left of the player brings the shelf back, and the video waits below it, small and paused. Click it and it's large again and plays on. Play something else and that takes its place.
+- **Put the queue in another order.** Open Queue or Episodes in the player and drag a video up or down. The new order lasts until the player closes.
+
+**Changed**
+- Opening and closing a video feels like one window. The video slides in over the shelf once it has a picture, and slides out again when you close it. With animations off, it's simply there.
+- The cross in the player closes the player. It used to close Vitrine.
+
 ## 1.7.0
 
 **New**

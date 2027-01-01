@@ -18,6 +18,8 @@ local shelf = {} -- the scenes saved while this player is open
 local note = nil -- the note about a scene in the credits, while they run
 local p = { pos = 0, dur = 0, pause = false, vol = 100, vol_max = 200, mute = false, speed = 1, idx = 0, fs = false, chapters = {}, tracks = {}, cache = 0 }
 local data = { queue = {}, upnext = 10, autoplay = true }
+local mini = false -- Vitrine shows the video small and paused below its shelf
+local held = nil -- the row of the queue that is being dragged
 
 local bar = {}
 -- The volume at a point of its bar. It holds on to 100% a little, because that is what people aim for.
@@ -256,6 +258,58 @@ local TITLES = { audio = 'Audio', sub = 'Subtitles', speed = 'Speed', chapters =
 -- The lists that the menu button's menu leads to.
 local UNDER = { second = true, device = true, shape = true }
 local function menu_page() return math.max(3, math.floor((H - 210) / 44)) end
+
+-- putting the queue in another order ---------------------------------------
+-- mpv's list and the one shown here change together. It lasts until the player closes.
+local function requeue(from, to)
+  if from == to or not data.queue[from] or not data.queue[to] then return end
+  mp.commandv('playlist-move', from - 1, to > from and to or to - 1)
+  local now = item(); local q = table.remove(data.queue, from); table.insert(data.queue, to, q)
+  -- What is said to be missing before a video was about the one that used to come before it.
+  for _, i in ipairs { from, from + 1, to, to + 1 } do if data.queue[i] then data.queue[i].gap = '' end end
+  for i, e in ipairs(data.queue) do if e == now then p.idx = i - 1 end end
+end
+-- Where the list begins on screen, and how many rows it shows.
+local function list_top() local n = math.min(menu_page(), #data.queue); return H - 124 - n * 44, n end
+-- The place in the queue that the dragged row is over.
+local function drop_at()
+  local top, n = list_top(); local row = math.floor((my - held.off - top) / 44 + .5) + 1
+  return math.max(1, math.min(#data.queue, scroll + math.max(1, math.min(n, row))))
+end
+-- A press that hardly moves is a click, and plays that video.
+local function let_go()
+  if held.moved then requeue(held.i, drop_at()) else mp.set_property_number('playlist-pos', held.i - 1); menu = nil end
+  held = nil; dirty = true
+end
+-- At either end the list scrolls by itself.
+local function mind_drag()
+  if not held or not held.moved then return end
+  local top, n = list_top(); local d = my < top + 14 and -1 or my > top + n * 44 - 14 and 1 or 0
+  held.wait = d ~= 0 and held.wait + 1 or 0
+  if held.wait >= 5 then held.wait = 0; scroll = math.max(0, math.min(scroll + d, #data.queue - n)) end
+  dirty = true
+end
+-- The rows in the order they'd have if the dragged one were dropped now. They slide out of its way.
+local function draw_queue(r, x1, x2, y1, n)
+  local order = {}; for i = 1, #r do order[i] = i end
+  if held and held.moved then table.remove(order, held.i); table.insert(order, drop_at(), held.i) end
+  local function row(i, y, o)
+    local e = r[i]
+    if o then box(x1 + 8, y, x2 - 8, y + 42, o == 'held' and '2E3322' or INK, o == 'held' and 1 or .1, 8) end
+    if e[3] then box(x1 + 8, y + 9, x1 + 11, y + 33, accent, 1, 1) end
+    text(x1 + 22, y + 21, 4, 18, clip(e[1], 26), e[3] and accent or (e[5] and DIM or INK))
+    text(x1 + 104, y + 21, 4, 17, clip(e[2], data.shelf and 48 or 29), e[5] and DIM or INK, .9)
+    if o then for k = -1, 1 do box(x2 - 32, y + 20 + k * 5, x2 - 20, y + 21.5 + k * 5, o == 'held' and accent or DIM, 1) end end
+  end
+  for k = 1, n do
+    local i = order[k + scroll]; local y = y1 + 46 + (k - 1) * 44
+    if held and held.moved then
+      local was = held.at[i]; if was and data.motion and math.abs(was - y) > .5 and math.abs(was - y) < 60 then y = was + (y - was) * .4 end; held.at[i] = y
+      if i ~= held.i then row(i, y) end
+    else row(i, y, add({ x1 + 8, y, x2 - 8, y + 42 }, 'row', { i = i, y = y })) end
+  end
+  if held and held.moved then row(held.i, math.max(y1 + 30, math.min(y1 + 60 + (n - 1) * 44, my - held.off)), 'held') end
+end
 local function open(m)
   if panel == 'keys' then panel = nil end
   if menu == m then menu = nil else
@@ -336,16 +390,14 @@ local function draw_menu()
     local o = add({ x1 + 8, y1 + 8, x2 - 8, y1 + 44 }, function() open('more') end); shape(x1 + 10, y1 + 16, I.left, o and accent or INK); text(x1 + 40, y1 + 28, 4, 24, TITLES[menu], o and accent or INK, 1, DISPLAY)
   else text(x1 + 20, y1 + 28, 4, 24, TITLES[menu], INK, 1, DISPLAY) end
   if #r == 0 then text(x1 + 20, y1 + 68, 4, 17, menu == 'sub' and 'No subtitles in this file' or 'Nothing here', DIM) end
-  for k = 1, math.min(n, #r) do
+  if menu == 'episodes' then draw_queue(r, x1, x2, y1, math.min(n, #r)) else for k = 1, math.min(n, #r) do
     local e = r[k + scroll]; local y = y1 + 46 + (k - 1) * 44
     local o = add({ x1 + 8, y, x2 - 8, y + 42 }, function() e[4](); menu = nil end)
     if o then box(x1 + 8, y, x2 - 8, y + 42, INK, .1, 8) end
     if e[3] then box(x1 + 8, y + 9, x1 + 11, y + 33, accent, 1, 1) end
-    local label_w = menu == 'episodes' and 82 or 0
     text(x1 + 22, y + 21, 4, 18, clip(e[1], 26), e[3] and accent or (e[5] and DIM or INK))
-    if label_w > 0 then text(x1 + 22 + label_w, y + 21, 4, 17, clip(e[2], data.shelf and 50 or 31), e[5] and DIM or INK, .9)
-    else text(x2 - 22, y + 21, 6, 15, clip(e[2], 24), DIM) end
-  end
+    text(x2 - 22, y + 21, 6, 15, clip(e[2], 24), DIM)
+  end end
   if #r > page then
     local h = n * 44; local b = h * page / #r; local t = y1 + 46 + (h - b) * scroll / (#r - page)
     box(x2 - 5, t, x2 - 2, t + b, DIM, .7, 1)
@@ -624,15 +676,15 @@ end
 local function draw_controls(q, left)
   box(-80, H - 120, W + 80, H + 80, '000000', .78, 0, 40)
   box(-80, -80, W + 80, 60, '000000', .6, 0, 40)
-  -- top: back, title
-  icon('back', 44, 44, function() mp.commandv('script-message', 'vitrine-close') end)
+  -- top: back to the shelf with the video small below it, title
+  icon('back', 44, 44, function() mp.commandv('script-message', 'vitrine-mini') end)
   if q then
     text(76, q.title ~= '' and 34 or 44, 4, 27, clip(q.show or q.label, 60), INK, 1, DISPLAY)
     if q.title ~= '' then text(77, 60, 4, 16, q.label .. '  ' .. clip(q.title, 70), DIM) end
   end
   local clock = 'Ends at ' .. os.date('%H:%M', os.time() + math.floor(math.max(0, left) / math.max(p.speed, .1)))
   icon('min', W - 88, 44, function() mp.commandv('script-message', 'vitrine-window', 'min') end, .7)
-  icon('close', W - 44, 44, function() mp.commandv('script-message', 'vitrine-window', 'close') end, .7)
+  icon('close', W - 44, 44, function() mp.commandv('script-message', 'vitrine-close') end, .7)
   if p.dur > 0 then text(W - 122, 44, 6, 16, clock, DIM) end
 
   -- seek bar, cut at chapters
@@ -716,6 +768,7 @@ end
 local function draw()
   dirty = false
   hot = {}
+  if mini then hide_thumb(); ov:remove(); return end
   ass = assdraw.ass_new()
   local real = visible
   local q, nxt = item(), item(p.idx + 1)
@@ -766,6 +819,7 @@ end
 mp.add_periodic_timer(1 / 30, function()
   local want = (mp.get_time() - last_move < 2.2 or busy()) and 1 or 0
   if not inside and not p.pause and not menu then want = mp.get_time() - last_move < .6 and 1 or 0 end
+  if mini then want = 0 end
   if want ~= visible then
     visible = want == 1 and math.min(1, visible + .25) or math.max(0, visible - .12); dirty = true
     -- lift plain subtitles above the controls while they are showing
@@ -773,7 +827,7 @@ mp.add_periodic_timer(1 / 30, function()
       sub_base = mp.get_property_number('sub-pos', 100); mp.set_property_number('sub-pos', math.min(sub_base, 82))
     elseif visible == 0 and sub_base then mp.set_property_number('sub-pos', sub_base); sub_base = nil end
   end
-  mind_note(); mind_scene(); mind_info()
+  mind_note(); mind_scene(); mind_info(); mind_drag()
   if dirty then draw() end
 end)
 
@@ -791,6 +845,7 @@ mp.observe_property('mouse-pos', 'native', function(_, m)
   mx, my, inside = x, y, m.hover; last_move = mp.get_time(); dirty = true
   if dragging == 'seek' and p.dur > 0 then mp.commandv('seek', bar_time(mx), 'absolute+keyframes') end
   if (dragging == 'from' or dragging == 'to') and scene and scene.b then scene_drag(false) end
+  if held and not held.moved and math.abs(y - held.y) > 6 then held.moved = true end
   if dragging == 'volume' then mp.set_property_number('volume', bar_volume(mx)) end
 end)
 local function obs(name, kind, f) mp.observe_property(name, kind, function(_, v) f(v); if visible > 0 or panel then dirty = true end end) end
@@ -805,12 +860,22 @@ obs('volume-max', 'number', function(v) p.vol_max = v or 100 end)
 obs('volume', 'number', function(v) p.vol = v or 0; last_move = mp.get_time() end)
 obs('mute', 'bool', function(v) p.mute = v end)
 obs('speed', 'number', function(v) p.speed = v or 1 end)
-obs('playlist-pos', 'number', function(v) p.idx = v or 0; accent = (item() or {}).accent or GLASS; menu = nil; forget_wheel(); facts = nil; rates = {}; last_ask = -1; hide_thumb(); thumb = nil; last_move = mp.get_time() end)
+obs('playlist-pos', 'number', function(v)
+  if v == p.idx then return end -- the queue was only put in another order
+  held = nil; p.idx = v or 0; accent = (item() or {}).accent or GLASS; menu = nil; forget_wheel(); facts = nil; rates = {}; last_ask = -1; hide_thumb(); thumb = nil; last_move = mp.get_time()
+end)
 obs('chapter-list', 'native', function(v) p.chapters = v or {} end)
 obs('track-list', 'native', function(v) p.tracks = v or {} end)
 obs('demuxer-cache-time', 'number', function(v) p.cache = v or 0 end)
 mp.observe_property('user-data/vitrine', 'native', function(_, v) take(v); accent = (item() or {}).accent or GLASS end)
 mp.register_script_message('vitrine-thumb-ready', function(w, h, file) thumb = { w = tonumber(w), h = tonumber(h), file = file }; dirty = true end)
+
+-- Small below the shelf, the video waits without controls, and nothing stays open. It goes on once it's large again.
+mp.register_script_message('vitrine-mini', function(on, full)
+  mini = on == 'yes'; mp.set_property_bool('pause', mini); menu = nil; panel = nil; held = nil; dragging = nil; if scene then scene_off() end
+  if full then data.full = full == 'yes' end
+  last_move = mp.get_time(); dirty = true
+end)
 
 local click
 function click(e)
@@ -823,6 +888,7 @@ function click(e)
         if a == 'seek' then dragging = 'seek'; mp.commandv('seek', bar_time(mx), 'absolute+exact')
         elseif a == 'volume' then dragging = 'volume'; mp.set_property_number('volume', bar_volume(mx))
         elseif a == 'from' or a == 'to' then dragging = a
+        elseif a == 'row' then dragging = 'row'; local r = hot[i].extra; held = { i = r.i, y = my, off = my - r.y, at = {}, wait = 0 }
         else dragging = 'ui'; a() end
         dirty = true; return
       end
@@ -833,6 +899,7 @@ function click(e)
   elseif e.event == 'up' then
     if dragging == 'seek' and p.dur > 0 then mp.commandv('seek', bar_time(mx), 'absolute+exact') end
     if (dragging == 'from' or dragging == 'to') and scene and scene.b then scene_drag(true) end
+    if held then let_go() end
     dragging = nil; dirty = true
   end
 end
@@ -856,7 +923,7 @@ local function wheel(d, name)
 end
 wheel(1, 'WHEEL_UP'); wheel(-1, 'WHEEL_DOWN')
 mp.add_forced_key_binding('ESC', 'escape', function()
-  if panel then panel = nil; dirty = true elseif menu then menu = nil; dirty = true elseif scene then scene_off() elseif mp.get_property_bool('fullscreen') and not data.full then mp.set_property_bool('fullscreen', false) else mp.commandv('script-message', 'vitrine-close') end
+  if held then held = nil; dirty = true elseif panel then panel = nil; dirty = true elseif menu then menu = nil; dirty = true elseif scene then scene_off() elseif mp.get_property_bool('fullscreen') and not data.full then mp.set_property_bool('fullscreen', false) else mp.commandv('script-message', 'vitrine-close') end
 end)
 mp.add_key_binding(nil, 'audio', function() open('audio') end)
 mp.add_key_binding(nil, 'subs', function() open('sub') end)

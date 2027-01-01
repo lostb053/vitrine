@@ -6,8 +6,9 @@ import { DrivesView, Drives, DriveCase, DriveSpine } from "drives.slint";
 import { WeekView, Week, WeekDay, WeekSpace } from "week.slint";
 import { LinesView, Said, LineHit, LineWord } from "lines.slint";
 import { ChangelogView, PrivacyView, Changelog, Release, Change } from "changelog.slint";
+import { Mini, MiniBar } from "mini.slint";
 import { SettingsView, LogView, LicencesView, Dialog } from "pages.slint";
-export { T, Draft, Keyboard, Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine, MenuItem, OrderPiece, OrderTick, Drives, DriveCase, DriveSpine, Week, WeekDay, WeekSpace, Said, LineHit, LineWord, Changelog, Release, Change }
+export { T, Mini, Draft, Keyboard, Card, Shelf, TabInfo, FolderInfo, TabEdit, Info, SeasonInfo, FileInfo, Found, LogLine, Setting, Spec, SpecLine, PathLine, MenuItem, OrderPiece, OrderTick, Drives, DriveCase, DriveSpine, Week, WeekDay, WeekSpace, Said, LineHit, LineWord, Changelog, Release, Change }
 
 component Menu inherits Rectangle {
     in property <[string]> options; in property <int> current; in property <int> at: -1; // where the arrow keys are
@@ -142,6 +143,8 @@ export component App inherits Window {
             reject
         }
 
+        // Everything but the small player, which takes its room from the bottom.
+        Rectangle { y: 0; height: parent.height - (Mini.up ? 104px : 0px);
         // ---------------- shelf
         Rectangle {
             visible: root.page == "shelf";
@@ -241,7 +244,7 @@ export component App inherits Window {
         if root.page == "privacy": PrivacyView { back => { root.go-back(); } }
         if root.page == "log": LogView { lines: root.lines; back => { root.page = root.before; root.focus-shelf(); } undo(i) => { root.undo(i); } errors => { root.open-errors(); } }
         if root.menu.length > 0: TouchArea { pointer-event(e) => { if (e.kind == PointerEventKind.down) { root.menu = []; } } scroll-event(e) => { root.menu = []; accept } }
-        if root.menu.length > 0: CardMenu { x: min(root.menu-x, root.width - self.width - 8px); y: min(root.menu-y, root.height - self.height - 8px); items: root.menu; at: root.menu-at; act(k) => { root.menu = []; root.menu-act(k); } }
+        if root.menu.length > 0: CardMenu { x: min(root.menu-x, root.width - self.width - 8px); y: min(root.menu-y, parent.height - self.height - 8px); items: root.menu; at: root.menu-at; act(k) => { root.menu = []; root.menu-act(k); } }
         if root.dialog != "": Dialog { kind: root.dialog; heading: root.dlg-heading; message: root.dlg-message; warning: root.dlg-warning; action: root.dlg-action; offer-arr: root.dlg-arr-offer; arr-label: root.dlg-arr-label; arr <=> root.dlg-arr; input <=> root.dlg-input; input2 <=> root.dlg-input2; found: root.found; searching: root.searching; cancel-label: root.dlg-cancel-label; other: root.dlg-other; old-poster: root.dlg-old; new-poster: root.dlg-new; poster-note: root.dlg-note; other-act => { root.dlg-other-act(); }
             cancel => { root.dlg-cancel(); root.dialog = ""; root.focus-shelf(); } confirm => { root.dlg-accept(); } search => { root.dlg-search(); } choose(i) => { root.dlg-choose(i); } }
         if root.page == "info": Rectangle { background: #050908e8; opacity: root.poster-open ? 1 : 0; visible: self.opacity > 0; animate opacity { duration: T.quick; easing: Curve.soft; }
@@ -255,6 +258,11 @@ export component App inherits Window {
         if root.page == "info": Rectangle { x: parent.width - 146px; y: 14px; width: 132px; height: 38px; border-radius: 19px; background: #0d1413a0; }
         WinBtns { x: parent.width - 142px; y: 16px; width: 124px; height: 34px; full: root.full; act(a) => { root.win-act(a); } }
         if root.toast != "": Rectangle { width: min(parent.width - 60px, tl.preferred-width + 40px); height: 46px; x: (parent.width - self.width) / 2; y: parent.height - 122px; border-radius: 10px; background: T.ink; tl := Text { text: root.toast; color: T.wall; font-family: T.text; font-size: 14px; font-weight: 600; } }
+        }
+        if Mini.up: MiniBar { y: parent.height - self.height; }
     }
-    if root.playing: Rectangle { background: black; TouchArea { } }
+    // What is behind the video. The title stands there until the first picture slides over it.
+    Rectangle { background: black; opacity: root.playing ? 1 : 0; visible: self.opacity > 0; animate opacity { duration: T.glide; easing: Curve.soft; }
+        Title { text: root.playing ? Mini.coming : ""; font-size: 30px; color: T.ink.with-alpha(0.7); horizontal-alignment: center; vertical-alignment: center; overflow: elide; x: 60px; width: parent.width - 120px; }
+        TouchArea { enabled: root.playing; } }
 }

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 mod care; mod changelog; mod drives;
 mod row;
-mod lines; mod week;
+mod lines; mod stage; mod week;
 
 const KINDS: [&str; 5] = ["movies", "shows", "anime", "mixed", "plain"];
 const NEW_SHELF: &str = "New shelf";
@@ -30,7 +30,7 @@ enum Pending { None, Delete(Vec<Doomed>, String), Rename(i64), Place(i64), Tab(i
 struct Ui {
     app: App, cx: Cx, tabs: Vec<Tab>, tab: i64, query: String, entries: Vec<Entry>, order: Vec<i64>, rows: Vec<Rc<VecModel<Card>>>, at: HashMap<i64, (usize, usize)>, cols: usize, sig: u64,
     images: HashMap<i64, (String, Image)>, lru: VecDeque<i64>, asked: HashSet<i64>, /** Posters whose large copy was looked for already. */ large_asked: HashSet<String>, decode: crossbeam_channel::Sender<(i64, String)>, wants: Vec<i64>, /** Where the arrow keys are on the shelf. */ selected: i64, /** The title that is lit, or 0. */ lit: i64, /** The title under the pointer, or 0. */ over: i64, /** The keys lit it, so it stays lit without the pointer. */ keyed: bool, glow: String,
-    entry: i64, season: i32, row: row::Row, drives: drives::State, week: week::State, lines: lines::State, screen: screen::Screen, care: care::State, /** The video fills the screen. */ filled: bool, pending: Pending, found: Vec<meta::Candidate>, search_no: u64, have_seen: bool, host: Option<isize>, player: Option<Arc<Player>>, toast_no: u64, seed: u64, picked: HashSet<i64>, anchor: i64, /** Opened full screen and never been a window yet. */ unsized_yet: bool,
+    entry: i64, season: i32, row: row::Row, drives: drives::State, week: week::State, lines: lines::State, screen: screen::Screen, care: care::State, /** The video fills the screen. */ filled: bool, pending: Pending, found: Vec<meta::Candidate>, search_no: u64, have_seen: bool, host: Option<isize>, stage: stage::State, player: Option<Arc<Player>>, toast_no: u64, seed: u64, picked: HashSet<i64>, anchor: i64, /** Opened full screen and never been a window yet. */ unsized_yet: bool,
 }
 thread_local! { static UI: RefCell<Option<Ui>> = const { RefCell::new(None) }; }
 fn ui<R>(f: impl FnOnce(&mut Ui) -> R) -> Option<R> { UI.with(|u| match u.try_borrow_mut() { Ok(mut g) => g.as_mut().map(f), Err(_) => { note("interface was busy"); None } }) }
@@ -60,7 +60,7 @@ pub fn run(paths: Paths) -> Result<()> {
     let last: i64 = db.get("tab").parse().unwrap_or(1);
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64);
     let mut u = Ui { app: app.clone_strong(), cx: cx.clone(), tabs: vec![], tab: last, query: String::default(), entries: vec![], order: vec![], rows: vec![], at: HashMap::new(), cols: 0, sig: 0, images: HashMap::new(), lru: VecDeque::new(), asked: HashSet::new(), large_asked: HashSet::new(), decode: dtx, wants: vec![],
-        selected: 0, lit: 0, over: 0, keyed: false, glow: String::default(), entry: 0, season: -1, row: row::Row::default(), drives: drives::State::default(), week: week::State::default(), lines: lines::State::default(), screen: screen::Screen::new(paths.screen()), care: care::State::default(), filled: false, pending: Pending::None, found: vec![], search_no: 0, have_seen: false, host: None, player: None, toast_no: 0, seed, picked: HashSet::new(), anchor: 0, unsized_yet: db.on("fullscreen") };
+        selected: 0, lit: 0, over: 0, keyed: false, glow: String::default(), entry: 0, season: -1, row: row::Row::default(), drives: drives::State::default(), week: week::State::default(), lines: lines::State::default(), screen: screen::Screen::new(paths.screen()), care: care::State::default(), filled: false, pending: Pending::None, found: vec![], search_no: 0, have_seen: false, host: None, stage: stage::State::default(), player: None, toast_no: 0, seed, picked: HashSet::new(), anchor: 0, unsized_yet: db.on("fullscreen") };
     u.look(); u.reload();
     let found = db.get("update_found"); if db.on("update_check") && update::newer(&found, env!("CARGO_PKG_VERSION")) { u.update_out(&found); }
     UI.with(|c| *c.borrow_mut() = Some(u));
@@ -109,7 +109,7 @@ fn closing() -> slint::CloseRequestResponse {
             ("Stop the move and close?", format!("A title is on its way to another drive. Closing stops that. Nothing is lost: it stays complete where it was.{more}"), "Stop and close")
         } else if crate::scenes::busy() { ("Close now?", "A scene is still being saved. If you close now, you'll have to mark it again.".into(), "Close") } else { return false };
         // The question would be behind the video.
-        if u.player.is_some() { u.stop(None); }
+        if u.app.get_playing() { u.stop(None); }
         u.ask("confirm", what, &why, "", yes, Pending::Quit); true
     }) == Some(true) { return slint::CloseRequestResponse::KeepWindowShown; }
     ui(|u| if let Some(p) = u.player.take() { p.close(); }); let _ = slint::quit_event_loop(); slint::CloseRequestResponse::HideWindow
@@ -356,39 +356,10 @@ impl Ui {
         self.launch(v, None, player::From::Resume, shelf);
     }
     fn start(&mut self, titles: Vec<Entry>, first: Option<i64>, from: player::From) { self.launch(titles, first, from, None); }
-    fn launch(&mut self, titles: Vec<Entry>, first: Option<i64>, from: player::From, shelf: Option<run::Shelf>) {
-        if self.player.is_some() || self.app.get_playing() { return; }
-        let d = self.db();
-        let r = (|| -> Result<_> { let exe = update::mpv_exe(&d, &self.cx.paths)?; update::ensure_config(&d, &self.cx.paths)?;
-            let host = match self.host { Some(h) => h, None => { let p = win::slint_hwnd(self.app.window()).ok_or_else(|| anyhow::anyhow!("no window handle"))?; win::create_host(p)? } }; Ok((exe, host)) })();
-        let Some((exe, host)) = self.ok(r) else { return };
-        self.host = Some(host); self.app.set_playing(true); win::show_host(true); crate::lines::let_go();
-        let paths = self.cx.paths.clone(); let full = self.app.get_full();
-        std::thread::spawn(move || {
-            let r = Player::play(&d, player::Setup { exe: &exe, config: &paths.config(), cache: &paths.cache(), wid: host, extra: vec![], full, shelf }, titles, first, from, |s| later(move |u| u.heard(s)));
-            later(move |u| match r { Ok(p) => { if u.app.get_playing() { u.player = Some(Arc::new(p)); win::focus_player(); u.match_screen(); } else { std::thread::spawn(move || p.close()); } } Err(e) => { note(&format!("play: {e:#}")); u.stop(Some(e.to_string())); } });
-        });
-    }
     /// What this screen can't do, for the page about video.
     fn lacks(&self, section: i32) -> (bool, bool) { if section != 4 { return (false, false); } win::slint_hwnd(self.app.window()).and_then(screen::here).map_or((false, false), |s| screen::lacks(&s)) }
-    /// Lets the screen follow the film for as long as the video fills it.
-    fn match_screen(&self) {
-        let (d, w) = (&self.cx.db, self.app.window()); let f = screen::Follow { rate: d.on("screen_rate"), hdr: d.on("screen_hdr") };
-        match (&self.player, win::slint_hwnd(w).and_then(screen::here)) { (Some(p), Some(s)) if self.filled && (f.rate || f.hdr) => self.screen.follow(s, p.mpv().clone(), f), _ => self.screen.rest() }
-    }
-    /// What the player has to say.
-    fn heard(&mut self, s: player::Signal) {
-        match s {
-            Signal::Playing => { win::focus_player(); self.match_screen(); }
-            Signal::Window(a) => self.window(&a),
-            Signal::Fullscreen(b) => { self.filled = b; self.match_screen(); self.app.window().set_fullscreen(b); if !b && std::mem::take(&mut self.unsized_yet) { self.app.window().set_size(slint::LogicalSize::new(1280.0, 800.0)); } Timer::single_shot(Duration::from_millis(80), || { win::focus_player(); }); }
-            Signal::Note(t) => self.say(&t),
-            Signal::Scene => if let Some(p) = crate::scenes::last() { explore(&p, true); },
-            Signal::Closed(err) => self.stop(err),
-        }
-    }
     fn set_full(&mut self, on: bool) {
-        self.app.set_full(on); self.app.window().set_fullscreen(on);
+        self.app.set_full(on); self.app.window().set_fullscreen(on); self.filled = on;
         if !on && std::mem::take(&mut self.unsized_yet) { Timer::single_shot(Duration::from_millis(60), || { ui(|u| u.app.window().set_size(slint::LogicalSize::new(1280.0, 800.0))); }); }
     }
     /// What the title bar's buttons used to do, asked for by the shelf or by the player.
@@ -400,14 +371,6 @@ impl Ui {
     fn deepen(&mut self, files: &[MediaFile]) {
         if !self.app.get_deep() { return; }
         self.app.set_specs(model(details::specs(files))); self.app.set_paths(model(details::paths(files)));
-    }
-    fn stop(&mut self, err: Option<String>) {
-        win::show_host(false); self.season = -1; self.filled = false; self.screen.rest();
-        if self.app.window().is_fullscreen() != self.app.get_full() { self.app.window().set_fullscreen(self.app.get_full()); }
-        self.app.set_playing(false);
-        if let Some(p) = self.player.take() { std::thread::spawn(move || { { let p = p; p.close(); } later(|u| u.changed()); }); } else { self.changed(); }
-        if let Some(e) = err { self.say(&e); }
-        self.app.invoke_focus_shelf();
     }
     fn files_of(&self, season: Option<i32>) -> Vec<MediaFile> { self.db().files(self.entry).unwrap_or_default().into_iter().filter(|f| season.is_none() || (f.kind == "episode" && f.season == season)).collect() }
     fn mark(&mut self, files: Vec<MediaFile>, what: String, w: bool) { let r = ops::mark(&self.db(), &what, &files, w); self.ok(r); self.changed(); }
@@ -448,9 +411,11 @@ impl Ui {
         self.app.set_dlg_arr_label("Also remove from Sonarr/Radarr".into()); self.app.set_dlg_arr_offer(arr); self.app.set_dlg_arr(arr && d.on("arr_delete"));
     }
     fn run_delete(&mut self, jobs: Vec<Doomed>, what: String) {
+        let playing = self.let_go_of(&jobs.iter().map(|j| j.entry).collect::<Vec<_>>());
         self.app.set_dialog("".into()); self.app.set_status("Deleting…".into());
         let arr = self.app.get_dlg_arr_offer() && self.app.get_dlg_arr(); let d = self.db();
         std::thread::spawn(move || {
+            if let Some(p) = playing { p.close(); }
             let (total, mut done, mut bytes, mut failed) = (jobs.len(), 0, 0, vec![]);
             for (i, j) in jobs.into_iter().enumerate() {
                 if total > 1 { later(move |u| u.app.set_status(format!("Deleting {} of {total}…", i + 1).into())); }
@@ -561,11 +526,12 @@ impl Ui {
     /// False when the new name can't be used, so that it can be changed.
     fn rename_file(&mut self, id: i64) -> bool {
         let d = self.db(); let n = self.app.get_dlg_input().trim().to_string(); let Ok(Some(f)) = d.file(id) else { return true };
+        if let Some(p) = self.let_go_of(&[f.entry_id]) { p.close(); }
         let r = ops::rename(&d, &f, &n); let fine = self.ok(r).is_some(); if fine { self.say("Renamed."); } fine
     }
     fn start_move(&mut self, mut p: moving::Plan) { if !(self.app.get_dlg_arr_offer() && self.app.get_dlg_arr()) { p.tell = None; } self.run_move(p); }
     fn reset_player(&mut self) { let r = update::reset_config(&self.db(), &self.cx.paths); if self.ok(r).is_some() { self.say("Player reset. Your previous files are in the backups folder."); self.reload_file(); } }
-    fn restore_backup(&mut self, p: &std::path::Path) { if moving::now().is_some() { self.say(NOT_NOW); return; } let r = restore(&self.cx, p); if self.ok(r).is_some() { self.say("Backup restored."); self.look(); } }
+    fn restore_backup(&mut self, p: &std::path::Path) { if moving::now().is_some() { self.say(NOT_NOW); return; } if let Some(p) = self.end() { p.close(); } let r = restore(&self.cx, p); if self.ok(r).is_some() { self.say("Backup restored."); self.look(); } }
     fn drop_tab(&mut self, id: i64) { let d = self.db(); let n = self.tabs.iter().find(|t| t.id == id).map(|t| t.name.clone()).unwrap_or_default(); let r = d.remove_tab(id); if self.ok(r).is_some() { let _ = d.log("Removed", &format!("Shelf {n}"), "Files on disk were not touched.", 0, ""); } }
     fn drop_folder(&mut self, id: i64) { let d = self.db(); let n = d.folders(None).unwrap_or_default().into_iter().find(|f| f.id == id).map(|f| f.path).unwrap_or_default(); let r = d.remove_folder(id); if self.ok(r).is_some() { let _ = d.log("Removed", &format!("Folder {n} from its shelf"), "Files on disk were not touched.", 0, ""); } }
     fn search_match(&mut self) {
@@ -658,7 +624,8 @@ impl Ui {
         match k {
             "rematch" => { let _ = self.cx.jobs.send(Job::Rematch); self.say("Looking titles up again."); }
             k if k.starts_with("arr-") => self.act_arr(k),
-            "mpv-update" => { if self.player.is_some() { return; } self.background("Checking mpv…", move || update::mpv_update(&d, &p)) }
+            "mpv-update" | "mpv-rollback" if self.player.is_some() => self.say("Close the player first."),
+            "mpv-update" => { self.background("Checking mpv…", move || update::mpv_update(&d, &p)) }
             "mpv-rollback" => self.background("Switching…", move || update::mpv_rollback(&d, &p)),
             "app-update" => self.find_update(), "changelog" => self.open_changelog(), "privacy" => self.open_privacy(),
             "licences" => { if self.app.get_licences().row_count() == 0 { self.app.set_licences(model(licence_lines())); } self.app.set_page("licences".into()); }
@@ -792,7 +759,7 @@ fn usual_folders(places: &[std::path::PathBuf]) -> Vec<(String, &'static str, Ve
 
 /// Whether a title stays lit: while the pointer is on it, or for as long as the keys are in charge.
 fn stays_lit(lit: i64, over: i64, keyed: bool) -> bool { lit != 0 && (keyed || lit == over) }
-fn wire(app: &App) { care::wire(app); row::wire(app); drives::wire(app); week::wire(app); lines::wire(app); changelog::wire(app); wire_shelf(app); wire_info(app); wire_settings(app); wire_log(app); }
+fn wire(app: &App) { care::wire(app); row::wire(app); drives::wire(app); week::wire(app); lines::wire(app); stage::wire(app); changelog::wire(app); wire_shelf(app); wire_info(app); wire_settings(app); wire_log(app); }
 fn wire_shelf(app: &App) {
     app.on_pick_tab(|i| { ui(|u| { u.tab = i as i64; let _ = u.cx.db.put("tab", &i.to_string()); u.query.clear(); u.app.set_query("".into()); u.app.invoke_scroll_to(0.0); u.reload(); u.app.invoke_focus_shelf(); }); });
     app.on_open(|i| { ui(|u| u.open(i as i64)); });
