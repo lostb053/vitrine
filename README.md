@@ -57,6 +57,7 @@ For a portable copy, put a folder named `data` next to `vitrine.exe`, somewhere 
 ## More
 
 - [What's new in each version](CHANGELOG.md)
+- [How much processor and memory it needs](docs/resources.md)
 - [Report a problem or ask a question](https://github.com/lostb053/vitrine/issues)
 - [Build it yourself](CONTRIBUTING.md)
 
